@@ -234,8 +234,11 @@ describe('Experiment setup (#36)', () => {
   })
 
   it('retries a source list error and handles an expired session', async () => {
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 503 }))
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }))
+    const fallback = fetchMock.getMockImplementation()
+    let attempts = 0
+    fetchMock.mockImplementation(async (url) => url.endsWith('/sources')
+      ? new Response(null, { status: attempts++ === 0 ? 503 : 401 })
+      : fallback(url))
     await renderWizard()
     await vi.waitFor(() => expect(get('[role=alert]').textContent).toContain('Could not load Python sources'))
     await act(async () => button('Retry').click())

@@ -351,6 +351,12 @@ export async function listExperimentSnapshots(accessToken, projectId, experiment
 }
 
 // --- UC-11 Results dashboard, history and filters (S7, FR-RPT-001/002/003) ---
+export async function getProjectRunCount(accessToken, projectId, signal) {
+  const data = await request(`/projects/${encodeURIComponent(projectId)}/reports/summary`, { accessToken, signal })
+  if (!Number.isInteger(data?.total_runs) || data.total_runs < 0) throw new Error('Invalid report run count')
+  return data.total_runs
+}
+
 /**
  * FR-RPT-001/002/003: every run of the project (generation outcome + evaluated metrics) with the summary.
  * Metric values are numbers or the state strings 'N/A' | 'FAILED' | 'TIMEOUT' (never coerced to 0).

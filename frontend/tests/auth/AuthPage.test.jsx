@@ -121,10 +121,11 @@ describe('protected routing and session UX', () => {
   const accessToken = 'test-access'
 
   function mockSession({ projects = () => Response.json([{ id: 'project-1', name: 'Private workspace' }]),
-    logoutStatus = 200 } = {}) {
+    runCount = 0, logoutStatus = 200 } = {}) {
     fetchMock.mockImplementation(async (url) => {
       if (url.endsWith('/auth/login')) return Response.json({ access_token: accessToken })
       if (url.endsWith('/projects')) return projects()
+      if (url.endsWith('/reports/summary')) return Response.json({ total_runs: runCount })
       if (url.endsWith('/auth/me')) return Response.json({ display_name: 'Preview User', email: 'user@example.test' })
       if (url.endsWith('/auth/logout')) return new Response(null, { status: logoutStatus })
       throw new Error('Unexpected request')
@@ -148,15 +149,55 @@ describe('protected routing and session UX', () => {
     expect(sidebar.querySelector('[aria-current="page"]').textContent).toBe('Projects')
   })
 
-  it('keeps the workspace header free of project search and loads account details on demand', async () => {
+  it('shows projects by last update and keeps shortcuts scoped to the newest project', async () => {
+    mockSession({ projects: () => Response.json([
+      { id: 'old', name: 'Old project', current_revision: 1, updated_at: '2026-11-01T12:00:00Z' },
+      { id: 'recent', name: 'Recent project', current_revision: 2, updated_at: '2026-11-20T12:00:00Z', experiment_count: 4 },
+    ]), runCount: 2 })
+    await open('/login')
+    await submit(credentials)
+
+    const recent = () => [...container.querySelectorAll('section[aria-labelledby="recent-projects-heading"] li a')]
+    await vi.waitFor(() => expect(recent().map((link) => link.getAttribute('href')))
+      .toEqual(['/projects/recent', '/projects/old']))
+    await vi.waitFor(() => expect(container.querySelector('aside[aria-labelledby="resume-heading"] a[href="/projects/recent/results"]')).not.toBeNull())
+    expect(recent()[0].textContent).toContain('v2')
+    expect(recent()[0].textContent).toContain('4 experiments')
+    expect([...container.querySelectorAll('main header dl dd')].map((item) => item.textContent)).toEqual(['2', '—', '1'])
+  })
+
+  it('shows a setup shortcut and disables reports when there are no runs', async () => {
+    mockSession({ projects: () => Response.json([{ id: 'first', name: '123', current_revision: 1, experiment_count: 0 }]) })
+    await open('/login')
+    await submit(credentials)
+
+    const shortcuts = () => container.querySelector('aside[aria-labelledby="resume-heading"]')
+    await vi.waitFor(() => expect(shortcuts()?.textContent).toContain('No runs yet'))
+    expect(shortcuts().querySelector('header a').textContent).toContain('123· v1')
+    expect(shortcuts().querySelector('a[href="/projects/first/results"]')).toBeNull()
+    expect(container.querySelector('main header dl a[href="/projects/first/experiments/new"]').textContent.trim())
+      .toBe('Set up experiment')
+  })
+
+  it('shows the account initial while keeping personal details inside the account panel', async () => {
     mockSession()
     await open('/login')
     await submit(credentials)
     expect(container.querySelector('header [type=search]')).toBeNull()
-    expect(fetchMock.mock.calls.some(([url]) => url.endsWith('/auth/me'))).toBe(false)
+    await vi.waitFor(() => expect(container.querySelector('[aria-label=Account]').textContent).toBe('P'))
+    expect(container.textContent).not.toContain('user@example.test')
 
     await act(async () => container.querySelector('[aria-label=Account]').click())
     await vi.waitFor(() => expect(container.querySelector('#workspace-header-panel')?.textContent).toContain('user@example.test'))
+  })
+
+  it('opens project creation with Alt+N from the overview', async () => {
+    mockSession()
+    await open('/login')
+    await submit(credentials)
+    expect(container.querySelector('[aria-keyshortcuts="Alt+N"]')).not.toBeNull()
+    await act(async () => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', altKey: true, cancelable: true })))
+    await vi.waitFor(() => expect(container.querySelector('h1')?.textContent).toBe('Create new project'))
   })
 
   it('redirects guests without requesting projects', async () => {

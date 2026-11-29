@@ -450,6 +450,35 @@ describe('ProjectEditorPage', () => {
     })
   })
 
+  it.each([
+    [true, { ctrlKey: true }, 'Python source'],
+    [false, { metaKey: true }, 'Unit Test Benchmark'],
+  ])('creates a project from a template and follows the quick setup option (%s)', async (openSource, modifier, heading) => {
+    const created = { id: 'preset-project', name: 'Unit Test Benchmark', current_revision: 1 }
+    fetchMock.mockImplementation(async (url, options) => {
+      if (options?.method === 'POST') return Response.json(created, { status: 201 })
+      if (url.endsWith('/projects/preset-project')) return Response.json(created)
+      return Response.json([])
+    })
+    await renderWorkspace('/projects/new')
+    const template = [...container.querySelectorAll('button')].find((button) => button.textContent.includes('Unit Test Benchmark'))
+    await act(async () => template.click())
+
+    const name = container.querySelector('[name=name]')
+    const description = container.querySelector('[name=description]')
+    const checkbox = container.querySelector('[name=open-source]')
+    expect(name.value).toBe(created.name)
+    expect(description.value).toContain('assertion quality')
+    expect(checkbox.checked).toBe(true)
+    if (!openSource) await act(async () => checkbox.click())
+
+    await act(async () => description.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', ...modifier, bubbles: true, cancelable: true,
+    })))
+    await vi.waitFor(() => expect(container.querySelector('h1')?.textContent).toBe(heading))
+    expect(fetchMock.mock.calls.filter(([, options]) => options?.method === 'POST')).toHaveLength(1)
+  })
+
   it('redirects the legacy Executions tab URL to its sidebar page', async () => {
     fetchMock.mockImplementation(async (url) => {
       if (url.includes('/api/v1/projects/p-1/executions')) {
