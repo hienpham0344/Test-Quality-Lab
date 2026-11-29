@@ -1,4 +1,4 @@
-import { Activity, Braces, FlaskConical, Folder, LayoutDashboard, LogOut, Settings2, TrendingUp } from 'lucide-react'
+import { Activity, Braces, Database, FlaskConical, Folder, LayoutDashboard, ListChecks, LogOut, Settings2, TestTubes, TrendingUp } from 'lucide-react'
 import { NavLink, Outlet, useMatch } from 'react-router-dom'
 import { APP_CONFIG } from '../../config'
 import WorkspaceHeader from './WorkspaceHeader'
@@ -45,9 +45,12 @@ export default function WorkspaceLayout({ session, signingOut, onSignOut }) {
               <div className="flex flex-wrap gap-1 lg:flex-col">
                 <WorkspaceLink to={projectPath} end icon={Folder}>Project details</WorkspaceLink>
                 <WorkspaceLink to={projectPath + '/sources/new'} end icon={Braces}>Python source</WorkspaceLink>
+                <WorkspaceLink to={projectPath + '/datasets'} end icon={Database}>Datasets</WorkspaceLink>
                 <WorkspaceLink to={projectPath + '/ai-config'} end icon={Settings2}>AI configuration</WorkspaceLink>
+                <WorkspaceLink to={projectPath + '/experiments'} end icon={TestTubes}>Experiments</WorkspaceLink>
                 <WorkspaceLink to={projectPath + '/experiments/new'} end icon={FlaskConical}>Set up experiment</WorkspaceLink>
                 <WorkspaceLink to={projectPath + '/generation'} icon={Activity}>Generation</WorkspaceLink>
+                <WorkspaceLink to={projectPath + '/executions'} end icon={ListChecks}>Executions</WorkspaceLink>
                 <WorkspaceLink to={projectPath + '/results'} end icon={TrendingUp}>Results & Reports</WorkspaceLink>
               </div>
             </div>

@@ -12,7 +12,7 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react'
-import { AuthApiError, getProject, getProjectResults } from '../../services/api'
+import { AuthApiError, getProject, getProjectResults, listExperimentSnapshots } from '../../services/api'
 import {
   assessComparability,
   computeStrategyComparison,
@@ -32,6 +32,7 @@ import { ExecutionDetailModal } from '../executions/ExecutionDetailModal'
 export function ResultsDashboardPage({ session, onExpire }) {
   const { projectId } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
+  const experimentId = searchParams.get('experiment')
 
   // Tab State: 'history' (FR-RPT-001/002/003) or 'comparison' (FR-RPT-004/005)
   const activeTab = searchParams.get('tab') === 'comparison' ? 'comparison' : 'history'
@@ -83,8 +84,17 @@ export function ResultsDashboardPage({ session, onExpire }) {
 
   // Query project results (FR-RPT-001/002/003): every generation run with its evaluated metrics.
   const resultsQuery = useQuery({
-    queryKey: ['private', 'report-results', projectId],
-    queryFn: ({ signal }) => getProjectResults(session?.accessToken, projectId, signal),
+    queryKey: ['private', 'report-results', projectId, experimentId],
+    queryFn: async ({ signal }) => {
+      const results = getProjectResults(session?.accessToken, projectId, signal)
+      if (!experimentId) return results
+      const [data, snapshots] = await Promise.all([
+        results,
+        listExperimentSnapshots(session?.accessToken, projectId, experimentId, signal),
+      ])
+      const snapshotIds = new Set(snapshots.map(({ id }) => id))
+      return { ...data, runs: data.runs.filter((run) => snapshotIds.has(run.snapshot_id)) }
+    },
     enabled: Boolean(session?.accessToken && projectId),
     retry: false,
     gcTime: 0,
@@ -209,7 +219,9 @@ export function ResultsDashboardPage({ session, onExpire }) {
                 Results Dashboard & History
               </h1>
               <p className="text-xs text-slate-400">
-                Evaluation results, quality metrics history, and filtering for project {projectName} (FR-RPT-001/002/003/004/005).
+                {experimentId
+                  ? 'Run history and quality metrics for the selected experiment.'
+                  : `Run history and quality metrics for ${projectName}.`}
               </p>
             </div>
           </div>
@@ -232,11 +244,11 @@ export function ResultsDashboardPage({ session, onExpire }) {
             <span>{resultsQuery.isFetching ? 'Refreshing...' : 'Refresh'}</span>
           </button>
           <Link
-            to={`/projects/${projectId}`}
+            to={`/projects/${projectId}${experimentId ? '/experiments' : ''}`}
             className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition"
           >
             <Folder size={14} />
-            <span>Project Editor</span>
+            <span>{experimentId ? 'Back to experiments' : 'Project Editor'}</span>
           </Link>
         </div>
       </div>

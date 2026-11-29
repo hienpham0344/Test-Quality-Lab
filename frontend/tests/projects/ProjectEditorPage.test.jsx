@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProjectEditorPage } from '../../src/features/projects/ProjectEditorPage'
+import AppRoutes from '../../src/routes'
 
 HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
 HTMLDialogElement.prototype.close ??= function () { this.open = false }
@@ -52,6 +53,16 @@ async function renderEditor(initialPath = '/projects/p-1', mode = 'edit') {
             element={<ProjectEditorPage session={session} onExpire={onExpire} mode="create" />}
           />
         </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  ))
+}
+
+async function renderWorkspace(initialPath = '/projects/p-1') {
+  await act(async () => root.render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[initialPath]}>
+        <AppRoutes session={session} onExpire={onExpire} />
       </MemoryRouter>
     </QueryClientProvider>,
   ))
@@ -202,6 +213,66 @@ describe('ProjectEditorPage', () => {
     expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/projects/p-1'))).toHaveLength(1)
   })
 
+  it('opens Experiments from the sidebar and shows server counts, status, and result links', async () => {
+    const createdAt = '2026-11-24T10:00:00Z'
+    const completed = { id: 'e-1', name: 'Baseline', status: 'COMPLETED', created_at: createdAt,
+      runs_total: 5, runs_done: 4, runs_failed: 1 }
+    const draft = { id: 'e-2', name: 'New draft', status: 'DRAFT', created_at: createdAt,
+      runs_total: 0, runs_done: 0, runs_failed: 0 }
+    fetchMock.mockImplementation(async (url) => {
+      const params = new URL(url).searchParams
+      if (!url.includes('/p-1/experiments?')) return Response.json(mockProject)
+      const items = params.get('status') === 'DRAFT' ? [draft] : [completed, draft]
+      return Response.json(items, { headers: { 'X-Total-Count': String(items.length) } })
+    })
+
+    await renderWorkspace()
+    await vi.waitFor(() => expect(container.querySelector('h1')?.textContent).toBe('Edit project'))
+    expect([...container.querySelectorAll('main button[aria-pressed]')].map((button) => button.textContent))
+      .toEqual(['Project settings', 'History'])
+    await vi.waitFor(() => expect(container.querySelector('#edit-project-name')?.value).toBe(mockProject.name))
+    const nav = container.querySelector('nav[aria-label="Workspace"]')
+    const experimentsLink = nav.querySelector('a[href="/projects/p-1/experiments"]')
+    expect(nav.querySelector('a[href="/projects/p-1/datasets"]')?.textContent).toBe('Datasets')
+    expect(nav.querySelector('a[href="/projects/p-1/executions"]')?.textContent).toBe('Executions')
+    expect(nav.querySelector('a[href="/projects/p-1/results"]')?.textContent).toBe('Results & Reports')
+    await act(async () => experimentsLink.click())
+    await vi.waitFor(() => expect(container.querySelector('tbody')?.rows).toHaveLength(2))
+    expect(container.querySelector('nav a[href="/projects/p-1/experiments"]')?.getAttribute('aria-current')).toBe('page')
+    const [resultRow, draftRow] = container.querySelector('tbody').rows
+    expect([...resultRow.cells].slice(3).map((cell) => cell.textContent)).toEqual(['5', '4', '1'])
+    expect(resultRow.querySelector('time').dateTime).toBe(createdAt)
+    expect(resultRow.querySelector('a').getAttribute('href')).toBe('/projects/p-1/results?experiment=e-1')
+    expect(draftRow.querySelector('a')).toBeNull()
+
+    const [status, order] = container.querySelectorAll('select')
+    await act(async () => {
+      status.value = 'DRAFT'
+      status.dispatchEvent(new Event('change', { bubbles: true }))
+      order.value = 'asc'
+      order.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await vi.waitFor(() => expect(container.querySelector('tbody')?.rows).toHaveLength(1))
+    expect(container.querySelector('tbody').textContent).toContain('New draft')
+    expect(fetchMock.mock.calls.some(([url]) => url.includes('status=DRAFT&order=asc&limit=20'))).toBe(true)
+  })
+
+  it('offers setup on an empty experiment list and retries a failed request', async () => {
+    let attempts = 0
+    fetchMock.mockImplementation(async (url) => {
+      if (!url.includes('/p-1/experiments?')) return Response.json(mockProject)
+      attempts += 1
+      return attempts === 1 ? new Response(null, { status: 503 }) : Response.json([])
+    })
+    await renderWorkspace('/projects/p-1/experiments')
+    await vi.waitFor(() => expect(container.querySelector('[role=alert]')?.textContent).toBe('Could not load experiments.'))
+    const retry = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Try again')
+    await act(async () => retry.click())
+    await vi.waitFor(() => expect(container.textContent).toContain('No experiments yet'))
+    expect(container.querySelector('section a[href="/projects/p-1/experiments/new"]')).not.toBeNull()
+    expect(attempts).toBe(2)
+  })
+
   it('keeps edits on dismissal and discards only after confirming a tab switch', async () => {
     fetchMock.mockImplementation(async (url) => Response.json(url.endsWith('/history') ? mockHistory : url.endsWith('/datasets') ? [] : mockProject))
     await renderEditor()
@@ -211,15 +282,15 @@ describe('ProjectEditorPage', () => {
     await act(async () => setInputValue(name, 'Unsaved name'))
     const unload = new Event('beforeunload', { cancelable: true })
     expect(window.dispatchEvent(unload)).toBe(false)
-    await act(async () => button('Datasets (CSV)').click())
+    await act(async () => button('History').click())
     expect(container.querySelector('dialog').open).toBe(true)
     expect(document.activeElement).toBe(button('Keep editing'))
     await act(async () => button('Keep editing').click())
     expect(name.value).toBe('Unsaved name')
-    await act(async () => button('Datasets (CSV)').click())
+    await act(async () => button('History').click())
     await act(async () => button('Discard changes').click())
     expect(container.querySelector('dialog')).toBeNull()
-    expect(button('Datasets (CSV)').getAttribute('aria-pressed')).toBe('true')
+    expect(button('History').getAttribute('aria-pressed')).toBe('true')
     await act(async () => button('Project settings').click())
     expect(container.querySelector('#edit-project-name').value).toBe(mockProject.name)
     expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
@@ -379,7 +450,7 @@ describe('ProjectEditorPage', () => {
     })
   })
 
-  it('switches to Executions (UC-08) tab and displays execution management UI', async () => {
+  it('redirects the legacy Executions tab URL to its sidebar page', async () => {
     fetchMock.mockImplementation(async (url) => {
       if (url.includes('/api/v1/projects/p-1/executions')) {
         return { ok: true, json: async () => [] }
@@ -393,7 +464,7 @@ describe('ProjectEditorPage', () => {
       return { ok: true, json: async () => [] }
     })
 
-    await renderEditor('/projects/p-1?tab=executions', 'edit')
+    await renderWorkspace('/projects/p-1?tab=executions')
 
     await vi.waitFor(() => {
       expect(container.textContent).toContain('Sandbox Security Gate & Untrusted Execution Policy (UC-08)')

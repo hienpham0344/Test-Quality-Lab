@@ -1,4 +1,4 @@
-import { ArrowLeft, Braces, Check, FlaskConical, History, Info, Plus, RotateCcw, Save, Settings2, X } from 'lucide-react'
+import { ArrowLeft, Check, History, Info, Plus, RotateCcw, Save, Settings2, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { AuthApiError } from '../../services/api'
@@ -7,17 +7,11 @@ import { projectErrorMessage, projectFieldErrors } from './messages'
 import { Badge } from '../../components/common'
 import { ProjectBackLink } from '../../components/projects/ProjectBackLink'
 import { ProjectHistoryList } from '../../components/projects/ProjectHistoryList'
-import { DatasetsManager } from '../datasets'
-import { ExecutionsManager } from '../executions'
-import { ResultsDashboardPage } from '../reports'
 import { formatDate } from '../../lib/format-date'
 
 const projectTabs = [
   ['settings', 'Project settings'],
   ['history', 'History'],
-  ['datasets', 'Datasets (CSV)'],
-  ['executions', 'Executions (UC-08)'],
-  ['results', 'Results & Reports (FR-RPT)'],
 ]
 
 function UnsavedChangesDialog({ onKeepEditing, onDiscard }) {
@@ -308,34 +302,25 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
         </div>
       )}
 
-      <header className="flex flex-wrap items-center justify-between gap-4">
-        <div className="min-w-0 space-y-2">
-          <div className="flex flex-wrap items-center gap-3">
-            <h1 className="text-2xl font-semibold tracking-tight text-white">
-              {mode === 'create' ? 'Create new project' : 'Edit project'}
-            </h1>
-            {project && <Badge variant="info">Revision {project.current_revision}</Badge>}
-          </div>
-          {project && (
-            <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
-              {[
-                ['Created', project.created_at],
-                ['Last modified', project.updated_at],
-              ].filter(([, date]) => date).map(([label, date]) => (
-                <div key={label} className="flex flex-wrap gap-x-1.5">
-                  <dt>{label}</dt>
-                  <dd className="text-slate-200"><time dateTime={date}>{formatDate(date)}</time></dd>
-                </div>
-              ))}
-            </dl>
-          )}
+      <header className="min-w-0 space-y-2">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-2xl font-semibold tracking-tight text-white">
+            {mode === 'create' ? 'Create new project' : 'Edit project'}
+          </h1>
+          {project && <Badge variant="info">Revision {project.current_revision}</Badge>}
         </div>
         {project && (
-          <div className="flex flex-wrap items-center gap-3">
-            <Link to={`/projects/${projectId}/sources/new`} className="inline-flex min-h-10 items-center rounded-lg border border-slate-600 px-3 text-sm text-indigo-300 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-300 gap-2"><Braces size={16} aria-hidden="true" className="shrink-0" /> Python source</Link>
-            <Link to={`/projects/${projectId}/ai-config`} className="inline-flex min-h-10 items-center rounded-lg border border-slate-600 px-3 text-sm text-indigo-300 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-300 gap-2"><Settings2 size={16} aria-hidden="true" className="shrink-0" /> AI configuration</Link>
-            <Link to={`/projects/${encodeURIComponent(projectId)}/experiments/new`} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-indigo-600 px-3 text-sm font-medium text-white hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-indigo-300"><FlaskConical size={16} aria-hidden="true" /> Set up experiment</Link>
-          </div>
+          <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
+            {[
+              ['Created', project.created_at],
+              ['Last modified', project.updated_at],
+            ].filter(([, date]) => date).map(([label, date]) => (
+              <div key={label} className="flex flex-wrap gap-x-1.5">
+                <dt>{label}</dt>
+                <dd className="text-slate-200"><time dateTime={date}>{formatDate(date)}</time></dd>
+              </div>
+            ))}
+          </dl>
         )}
       </header>
 
@@ -353,24 +338,6 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
         </div>
       )}
 
-      {/* Tab: Executions & Sandbox Status */}
-      {mode === 'edit' && activeTab === 'executions' && (
-        <ExecutionsManager
-          session={session}
-          projectId={projectId}
-          onExpire={onExpire}
-        />
-      )}
-
-      {/* Tab: Datasets & CSV Import */}
-      {mode === 'edit' && activeTab === 'datasets' && (
-        <DatasetsManager
-          session={session}
-          projectId={projectId}
-          onExpire={onExpire}
-        />
-      )}
-
       {mode === 'edit' && activeTab === 'history' && (
         <section aria-labelledby="revision-history-title" className="rounded-xl border border-slate-800 bg-slate-900">
           <h2 id="revision-history-title" className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">
@@ -385,14 +352,6 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
             />
           </div>
         </section>
-      )}
-
-      {/* Tab: Results & Reports (FR-RPT) */}
-      {mode === 'edit' && activeTab === 'results' && (
-        <ResultsDashboardPage
-          session={session}
-          onExpire={onExpire}
-        />
       )}
 
       {/* Tab: Settings (or create mode) */}

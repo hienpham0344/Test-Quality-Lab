@@ -81,11 +81,11 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function renderPage() {
+async function renderPage(path = '/projects/proj-123/results') {
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
-        <MemoryRouter initialEntries={['/projects/proj-123/results']}>
+        <MemoryRouter initialEntries={[path]}>
           <Routes>
             <Route
               path="/projects/:projectId/results"
@@ -105,6 +105,21 @@ function changeInput(element, value) {
 }
 
 describe('ResultsDashboardPage integration (FR-RPT-001, FR-RPT-002, FR-RPT-003)', () => {
+  it('shows only the runs in the selected experiment snapshots', async () => {
+    fetchMock.mockImplementation(async (url) => {
+      if (url.endsWith('/experiments/experiment-1/snapshots')) return Response.json([{ id: 'snapshot-1' }])
+      if (url.endsWith('/reports/results')) {
+        return Response.json({ runs: mockRuns.map((run, index) => ({ ...run, snapshot_id: `snapshot-${index + 1}` })) })
+      }
+      return Response.json({ name: 'Project' })
+    })
+
+    await renderPage('/projects/proj-123/results?experiment=experiment-1')
+    await vi.waitFor(() => expect(container.querySelector('tbody')?.textContent).toContain('HumanEval Baseline Run'))
+    expect(container.querySelector('tbody').textContent).not.toContain('MBPP Failing Run')
+    expect(container.querySelector('a[href="/projects/proj-123/experiments"]')?.textContent).toBe('Back to experiments')
+  })
+
   it('renders title, breadcrumbs, progress overview, and history table', async () => {
     fetchMock.mockImplementation(async (url) => {
       if (url.includes('/api/v1/projects/proj-123/reports/results')) {
