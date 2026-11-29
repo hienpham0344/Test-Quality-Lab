@@ -20,7 +20,7 @@ export function ProvenanceAuditCard({ execution }) {
         <div className="flex items-center gap-2">
           <ShieldCheck size={18} className="text-emerald-400" />
           <h4 className="text-sm font-semibold text-white tracking-tight">
-            Source Provenance & Metric Integrity Audit (DoD)
+            Source provenance & metric integrity
           </h4>
         </div>
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium bg-emerald-950/60 text-emerald-300 border border-emerald-800/80 font-mono">

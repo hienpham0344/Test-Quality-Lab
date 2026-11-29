@@ -1,3 +1,4 @@
+import { Modal } from '../../components/common/Modal'
 import { useState, useMemo } from 'react'
 import {
   AlertOctagon,
@@ -79,13 +80,8 @@ export function ExecutionDetailModal({ execution, onClose, onCancelClick }) {
 
   return (
     <>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="execution-detail-title"
-        className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm"
-      >
-        <div className="relative w-full max-w-4xl max-h-[90vh] overflow-hidden flex flex-col rounded-xl border border-slate-800 bg-slate-900 shadow-2xl">
+      <Modal labelledBy="execution-detail-title" onClose={onClose} className="max-w-4xl border-slate-800">
+        <div className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden">
           {/* Header */}
           <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4 bg-slate-950/40">
             <div className="flex items-center gap-3">
@@ -109,7 +105,7 @@ export function ExecutionDetailModal({ execution, onClose, onCancelClick }) {
               <button
                 type="button"
                 onClick={onClose}
-                aria-label="Close dialog"
+                aria-label="Close dialog" data-initial-focus
                 className="text-slate-400 hover:text-white transition p-1"
               >
                 <X size={20} />
@@ -143,7 +139,7 @@ export function ExecutionDetailModal({ execution, onClose, onCancelClick }) {
               }`}
             >
               <Dna size={13} className="text-violet-400" />
-              <span>Quality Evaluation (UC-10)</span>
+              <span>Quality evaluation</span>
             </button>
             <button
               type="button"
@@ -526,7 +522,7 @@ export function ExecutionDetailModal({ execution, onClose, onCancelClick }) {
             </button>
           </div>
         </div>
-      </div>
+      </Modal>
 
       {/* Individual Test Case Detail Modal */}
       {selectedTestCase && (

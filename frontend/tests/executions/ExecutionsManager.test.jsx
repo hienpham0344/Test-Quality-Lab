@@ -200,7 +200,7 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
   it('displays sandbox security notice indicating untrusted code is disabled', async () => {
     await renderExecutionsManager()
 
-    expect(container.textContent).toContain('Sandbox Security Gate & Untrusted Execution Policy (UC-08)')
+    expect(container.textContent).toContain('Sandbox execution policy')
     expect(container.textContent).toContain('Untrusted code execution is currently DISABLED')
     expect(container.textContent).toContain('60s hard timeout')
   })

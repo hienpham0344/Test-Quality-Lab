@@ -83,7 +83,7 @@ export function StrategyComparabilityNotice({ comparability, onSelectModel: _onS
               >
                 {label}
               </span>
-              <span className="text-xs text-slate-400 font-mono">FR-RPT-004 Scientific Controls</span>
+              <span className="text-xs text-slate-400 font-mono">Comparison controls</span>
             </div>
             <p className="mt-1 text-xs sm:text-sm text-slate-200">{summary}</p>
           </div>

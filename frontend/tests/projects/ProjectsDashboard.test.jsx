@@ -7,9 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProjectsPage } from '../../src/features/projects/ProjectsPage'
 import { ProjectEditorPage } from '../../src/features/projects/ProjectEditorPage'
 
-HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
-HTMLDialogElement.prototype.close ??= function () { this.open = false }
-
 let container
 let root
 let fetchMock
@@ -134,12 +131,16 @@ describe('ProjectsDashboard', () => {
     expect(container.textContent).toContain('Benchmark Beta')
     expect(container.querySelector('a[href="/projects/p-2?edit=description"]').textContent.trim()).toBe('+ Add description')
     expect(container.textContent).toContain('No run data')
-    expect(container.textContent).toContain('No data yet')
+    expect(container.textContent).not.toContain('No data yet')
     expect(container.textContent).toContain('v1')
 
     const openLinks = [...container.querySelectorAll('a')].filter((link) => link.textContent.trim() === 'Open project')
     expect(openLinks.map((link) => link.getAttribute('href'))).toEqual(['/projects/p-1', '/projects/p-2'])
+    expect(container.querySelector('a[href="/projects/p-1/sources/new"]')).toBeNull()
+    await act(async () => container.querySelector('button[aria-label="Actions for Evaluation Suite Alpha"]').click())
     expect(container.querySelector('a[href="/projects/p-1/sources/new"]').textContent.trim()).toBe('Open source')
+    expect(container.textContent).toContain('Copy ID')
+    expect(container.textContent).not.toContain('Unavailable')
   })
 
   it('preserves filters when switching to table view and duplicates project metadata', async () => {
@@ -218,7 +219,7 @@ describe('ProjectsDashboard', () => {
     await vi.waitFor(() => expect(container.textContent).toContain('No projects match'))
 
     // Click reset
-    const resetButton = [...container.querySelectorAll('button')].find((b) => b.textContent.includes('Reset search'))
+    const resetButton = [...container.querySelectorAll('button')].find((b) => b.textContent.includes('Clear filters'))
     await act(async () => resetButton.click())
     await vi.waitFor(() => expect(container.textContent).toContain('Alpha Suite'))
     expect(container.textContent).toContain('Beta Runner')

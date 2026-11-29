@@ -1,13 +1,14 @@
 import { AlertCircle, ArrowLeft, ArrowRight, Braces, Calculator, Check, CircleCheck, ClipboardList, FileCode2, Save, SlidersHorizontal } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link, useParams } from 'react-router-dom'
-import { ProjectBackLink } from '../../components/projects/ProjectBackLink'
-import { AuthApiError, getPythonSource, listPythonSources } from '../../services/api'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
+import { AuthApiError, getProjectExperiment, getPythonSource, listPythonSources } from '../../services/api'
 import { storedFilename } from '../sources/UploadedFiles'
+import { STRATEGY_TAXONOMY } from '../reports/report-metrics'
 import { ExperimentMatrixPreview } from './ExperimentMatrixPreview'
 
-const strategies = ['L1', 'L2', 'L3', 'L4', 'L5']
+const strategies = STRATEGY_TAXONOMY.map(({ key }) => key)
 const steps = [
   { label: 'Source', title: 'Source and functions', hint: 'Choose a saved Python file and the functions to test.', icon: FileCode2 },
   { label: 'Configure', title: 'Run configuration', hint: 'Choose the models, strategies, and repeats for the comparison.', icon: SlidersHorizontal },
@@ -46,17 +47,20 @@ function SourceState({ query, label }) {
   )
 }
 
-function ExperimentWizard({ projectId, session, onExpire }) {
+function ExperimentWizard({ projectId, session, onExpire, sourceId, experiment }) {
   const path = '/projects/' + encodeURIComponent(projectId)
-  const storageKey = 'test-quality-lab:experiment-draft:' + projectId
+  const storageKey = 'test-quality-lab:experiment-draft:' + projectId + (experiment ? ':' + experiment.id : '')
+  const config = experiment?.config
   const [draft] = useState(() => readDraft(storageKey))
   const [step, setStep] = useState(0)
-  const [selectedSource, setSelectedSource] = useState(draft?.source ?? null)
-  const [functionKeys, setFunctionKeys] = useState(draft?.functions?.map(keyFor) ?? [])
-  const [modelsText, setModelsText] = useState(draft?.models?.join('\n') ?? '')
-  const [selectedStrategies, setSelectedStrategies] = useState(draft?.strategies ?? [])
-  const [repeatsText, setRepeatsText] = useState(String(draft?.repeats ?? 1))
+  const [sourceSelection, setSelectedSource] = useState(sourceId ? { id: sourceId } : draft?.source ?? (config ? { id: config.source_id, revision: config.source_revision } : null))
+  const [functionKeys, setFunctionKeys] = useState(sourceId ? [] : draft?.functions?.map(keyFor) ?? config?.function_names ?? [])
+  const [modelTags, setModelTags] = useState(draft?.models ?? config?.models.map(({ model }) => model) ?? [])
+  const [modelsText, setModelsText] = useState('')
+  const [selectedStrategies, setSelectedStrategies] = useState(draft?.strategies ?? config?.strategies ?? [])
+  const [repeatsText, setRepeatsText] = useState(String(draft?.repeats ?? config?.repeats ?? 1))
   const [feedback, setFeedback] = useState('')
+  const [fieldError, setFieldError] = useState(null)
   const [saved, setSaved] = useState(false)
   const heading = useRef(null)
 
@@ -70,7 +74,8 @@ function ExperimentWizard({ projectId, session, onExpire }) {
     retry: false,
     gcTime: 0,
   })
-  const selectedFile = sources.data?.find(({ id }) => id === selectedSource?.id)
+  const selectedFile = sources.data?.find(({ id }) => id === sourceSelection?.id)
+  const selectedSource = sourceSelection && { id: sourceSelection.id, revision: sourceSelection.revision ?? selectedFile?.current_revision }
   const sourceVersion = useQuery({
     queryKey: ['private', 'experiment-source', projectId, selectedSource?.id, selectedSource?.revision],
     queryFn: ({ signal }) => getPythonSource(session.accessToken, projectId, {
@@ -88,8 +93,9 @@ function ExperimentWizard({ projectId, session, onExpire }) {
   }, [expired, onExpire, session])
 
   const availableFunctions = sourceVersion.data?.functions ?? []
-  const selectedFunctions = availableFunctions.filter((item) => functionKeys.includes(keyFor(item)))
-  const models = [...new Set(modelsText.split('\n').map((name) => name.trim()).filter(Boolean))]
+  const hasFunction = (item) => functionKeys.includes(keyFor(item)) || functionKeys.includes(item.name)
+  const selectedFunctions = availableFunctions.filter(hasFunction)
+  const models = [...new Set([...modelTags, modelsText.trim()].filter(Boolean))]
   const chosenStrategies = strategies.filter((strategy) => selectedStrategies.includes(strategy))
   const repeats = /^\d+$/.test(repeatsText) ? Number(repeatsText) : 0
   const repeatsValid = Number.isSafeInteger(repeats) && repeats > 0 && repeats <= runLimit
@@ -102,6 +108,7 @@ function ExperimentWizard({ projectId, session, onExpire }) {
 
   function goTo(next) {
     setFeedback('')
+    setFieldError(null)
     setSaved(false)
     setStep(next)
     heading.current?.focus()
@@ -111,6 +118,7 @@ function ExperimentWizard({ projectId, session, onExpire }) {
     const source = sources.data.find((item) => item.id === id)
     setSelectedSource(source ? { id: source.id, revision: source.current_revision } : null)
     setFunctionKeys([])
+    setFieldError(null)
     setFeedback('')
   }
 
@@ -119,11 +127,20 @@ function ExperimentWizard({ projectId, session, onExpire }) {
     setFeedback('')
   }
 
+  function fail(targetStep, id, message) {
+    setStep(targetStep)
+    setFieldError({ id, message })
+    requestAnimationFrame(() => document.getElementById(id)?.focus())
+  }
+
+  function showError(id) {
+    return fieldError?.id === id && <p id={id + '-error'} role="alert" className="text-sm text-rose-300">{fieldError.message}</p>
+  }
+
   function advance(event) {
     event.preventDefault()
     if (!sourceReady) {
-      setStep(0)
-      setFeedback('Choose a Python source and at least one available function.')
+      fail(0, selectedFile ? 'experiment-functions' : 'experiment-source', 'Choose a Python source and at least one available function.')
       return
     }
     if (step === 0) {
@@ -131,23 +148,17 @@ function ExperimentWizard({ projectId, session, onExpire }) {
       return
     }
     if (!configurationReady) {
-      setStep(1)
-      if (expectedRuns > runLimit) {
-        setFeedback('The matrix exceeds 1,000 runs. Reduce the number of selections or repeats.')
-      } else if (models.length === 0) {
-        setFeedback('Enter at least one model identifier (up to 120 characters each).')
-      } else if (modelsTooLong) {
-        setFeedback('Each model identifier must be 120 characters or fewer.')
-      } else if (chosenStrategies.length === 0) {
-        setFeedback('Select at least one prompt strategy (L1–L5).')
-      } else if (!repeatsValid) {
-        setFeedback('Enter a whole repeat count from 1 to 1,000.')
-      } else {
-        setFeedback('Enter model identifiers, select at least one strategy, and use a whole repeat count from 1 to 1,000.')
-      }
+      if (!modelsValid) fail(1, 'experiment-models', modelsTooLong
+        ? 'Each model identifier must be 120 characters or fewer.'
+        : 'Enter at least one model identifier.')
+      else if (!chosenStrategies.length) fail(1, 'experiment-strategies', 'Select at least one prompt strategy (L1–L5).')
+      else if (!repeatsValid) fail(1, 'experiment-repeats', 'Enter a whole repeat count from 1 to 1,000.')
+      else fail(1, 'experiment-repeats', 'The matrix exceeds 1,000 runs. Reduce the number of selections or repeats.')
       return
     }
     if (step === 1) {
+      setModelTags(models)
+      setModelsText('')
       goTo(2)
       return
     }
@@ -173,10 +184,7 @@ function ExperimentWizard({ projectId, session, onExpire }) {
 
   return (
     <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
-      <ProjectBackLink projectId={projectId} />
-      <header>
-        <h1 className="text-2xl font-semibold tracking-tight text-white">Set up experiment</h1>
-      </header>
+      <ProjectPageHeader projectId={projectId} title="Set up experiment" description={experiment ? `Editing a local draft of ${experiment.name}.` : undefined} />
       <div className="rounded-xl border border-slate-800 bg-slate-900">
         <ol aria-label="Setup steps" className="grid grid-cols-3 gap-1 rounded-t-xl border-b border-slate-800 bg-slate-950/40 p-2 sm:gap-2 sm:p-3">
           {steps.map(({ label, icon: Icon }, index) => {
@@ -193,7 +201,7 @@ function ExperimentWizard({ projectId, session, onExpire }) {
             )
           })}
         </ol>
-        <div className="grid min-w-0 lg:grid-cols-[minmax(0,1fr)_19rem] xl:grid-cols-[minmax(0,1fr)_22rem]">
+        <div className={`grid min-w-0 ${step < 2 ? 'lg:grid-cols-[minmax(0,1fr)_19rem] xl:grid-cols-[minmax(0,1fr)_22rem]' : ''}`}>
           <form noValidate onSubmit={advance} className="flex min-w-0 flex-col">
             <div className="space-y-5 p-4 sm:p-6">
               <div className="border-b border-slate-800 pb-4">
@@ -214,10 +222,11 @@ function ExperimentWizard({ projectId, session, onExpire }) {
                   {sources.isSuccess && sources.data.length > 0 && (
                     <div className="space-y-2">
                       <label htmlFor="experiment-source" className="block text-sm font-medium text-slate-200">Python source</label>
-                      <select id="experiment-source" value={selectedFile?.id ?? ''} onChange={(event) => changeSource(event.target.value)} className={inputClass}>
+                      <select id="experiment-source" value={selectedFile?.id ?? ''} aria-describedby={fieldError?.id === 'experiment-source' ? 'experiment-source-error' : undefined} onChange={(event) => changeSource(event.target.value)} className={inputClass}>
                         <option value="">Choose a source</option>
                         {sources.data.map((file) => <option value={file.id} key={file.id}>{sourceLabel(file)}</option>)}
                       </select>
+                      {showError('experiment-source')}
                       {selectedSource && !selectedFile && <p role="alert" className="text-sm text-rose-300">The source in the saved draft is unavailable. Choose a different source.</p>}
                       {selectedFile && <p className="text-xs text-slate-400">Revision {selectedSource.revision}</p>}
                       {selectedFile && selectedFile.current_revision !== selectedSource.revision && (
@@ -229,7 +238,7 @@ function ExperimentWizard({ projectId, session, onExpire }) {
                   )}
                   {selectedFile && <SourceState query={sourceVersion} label="source functions" />}
                   {selectedFile && sourceVersion.isSuccess && (
-                    <fieldset className="min-w-0">
+                    <fieldset id="experiment-functions" tabIndex={-1} aria-describedby={fieldError?.id === 'experiment-functions' ? 'experiment-functions-error' : undefined} className="min-w-0">
                       <legend className="mb-2 flex items-center gap-2 text-sm font-medium text-slate-200"><Braces size={16} aria-hidden="true" className="text-slate-400" /> Target functions</legend>
                       {availableFunctions.length === 0 ? <p className="text-sm text-slate-400">This source has no selectable functions.</p> : (
                         <>
@@ -244,8 +253,12 @@ function ExperimentWizard({ projectId, session, onExpire }) {
                           <div className="max-h-60 divide-y divide-slate-800 overflow-y-auto rounded-lg border border-slate-800 bg-slate-950/40">
                             {availableFunctions.map((item) => (
                               <label key={keyFor(item)} className="flex min-h-11 cursor-pointer items-center gap-3 px-3 py-2 text-sm hover:bg-slate-800 has-checked:bg-indigo-950/40">
-                                <input type="checkbox" className="size-4 shrink-0 accent-indigo-500" checked={functionKeys.includes(keyFor(item))}
-                                  onChange={() => toggle(setFunctionKeys, keyFor(item))} />
+                                <input type="checkbox" className="size-4 shrink-0 accent-indigo-500" checked={hasFunction(item)}
+                                  onChange={() => {
+                                    const selected = selectedFunctions.map(keyFor)
+                                    setFunctionKeys(hasFunction(item) ? selected.filter((key) => key !== keyFor(item)) : [...selected, keyFor(item)])
+                                    setFieldError(null)
+                                  }} />
                                 <code className="min-w-0 flex-1 break-all text-slate-100">{item.name}</code>
                                 <span className="shrink-0 text-xs text-slate-400">Line {item.line}</span>
                               </label>
@@ -253,6 +266,7 @@ function ExperimentWizard({ projectId, session, onExpire }) {
                           </div>
                         </>
                       )}
+                      {showError('experiment-functions')}
                     </fieldset>
                   )}
                 </div>
@@ -261,26 +275,54 @@ function ExperimentWizard({ projectId, session, onExpire }) {
                 <div className="space-y-5">
                   <div className="space-y-2">
                     <label htmlFor="experiment-models" className="block text-sm font-medium text-slate-200">Model identifiers</label>
-                    <textarea id="experiment-models" rows={3} aria-describedby="experiment-model-hint" value={modelsText}
-                      onChange={(event) => { setModelsText(event.target.value); setFeedback('') }} className={inputClass + ' py-2'} />
-                    <p id="experiment-model-hint" className="text-xs text-slate-400">Enter one model identifier per line, up to 120 characters each.</p>
+                    {modelTags.length > 0 && <ul className="flex flex-wrap gap-2">
+                      {modelTags.map((model) => <li key={model} className="max-w-full rounded-md bg-indigo-950 px-2 py-1 text-sm text-indigo-100">
+                        <button type="button" aria-label={`Remove ${model}`} className="break-all focus-visible:outline-2"
+                          onClick={() => setModelTags(modelTags.filter((tag) => tag !== model))}>{model} ×</button>
+                        {model.length > 120 && <span className="ml-1 text-rose-300">Too long</span>}
+                      </li>)}
+                    </ul>}
+                    <input id="experiment-models" aria-describedby={fieldError?.id === 'experiment-models' ? 'experiment-model-hint experiment-models-error' : 'experiment-model-hint'} value={modelsText}
+                      aria-invalid={modelsText.length > 120 || fieldError?.id === 'experiment-models'}
+                      onChange={(event) => { setModelsText(event.target.value); setFieldError(null) }}
+                      onPaste={(event) => {
+                        const values = event.clipboardData.getData('text').split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
+                        if (values.length < 2) return
+                        event.preventDefault()
+                        setModelTags([...new Set([...models, ...values])])
+                        setModelsText('')
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'Enter' || !modelsText.trim()) return
+                        event.preventDefault()
+                        setModelTags(models)
+                        setModelsText('')
+                      }} className={inputClass} />
+                    <p id="experiment-model-hint" className="text-xs text-slate-400">Press Enter to add a model. Each identifier can be up to 120 characters.</p>
+                    {modelsText.length > 120 && <p className="text-sm text-rose-300">This identifier exceeds 120 characters.</p>}
+                    {showError('experiment-models')}
                   </div>
-                  <fieldset>
+                  <fieldset id="experiment-strategies" tabIndex={-1} aria-describedby={fieldError?.id === 'experiment-strategies' ? 'experiment-strategies-error' : undefined}>
                     <legend className="mb-2 text-sm font-medium text-slate-200">Strategies</legend>
+                    <button type="button" onClick={() => { setSelectedStrategies(strategies); setFieldError(null) }}
+                      className="mb-2 text-sm text-indigo-300 hover:underline">Select all L1–L5</button>
                     <div className="flex flex-wrap gap-2">
-                      {strategies.map((strategy) => (
+                      {STRATEGY_TAXONOMY.map(({ key: strategy, label }) => (
                         <label key={strategy} className="flex min-h-11 min-w-16 cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-700 px-3 text-sm text-slate-200 hover:bg-slate-800 has-checked:border-indigo-500/70 has-checked:bg-indigo-950/50">
                           <input type="checkbox" className="size-4 accent-indigo-500" checked={selectedStrategies.includes(strategy)}
-                            onChange={() => toggle(setSelectedStrategies, strategy)} />{strategy}
+                            onChange={() => { toggle(setSelectedStrategies, strategy); setFieldError(null) }} />{label}
                         </label>
                       ))}
                     </div>
+                    {showError('experiment-strategies')}
                   </fieldset>
                   <div className="space-y-2">
                     <label htmlFor="experiment-repeats" className="block text-sm font-medium text-slate-200">Repeats per combination</label>
                     <input id="experiment-repeats" type="number" min="1" max={runLimit} step="1" value={repeatsText}
-                      aria-invalid={Boolean(repeatsText && !repeatsValid)}
-                      onChange={(event) => { setRepeatsText(event.target.value); setFeedback('') }} className={inputClass + ' max-w-44 tabular-nums'} />
+                      aria-invalid={Boolean(repeatsText && !repeatsValid) || fieldError?.id === 'experiment-repeats'}
+                      aria-describedby={fieldError?.id === 'experiment-repeats' ? 'experiment-repeats-error' : undefined}
+                      onChange={(event) => { setRepeatsText(event.target.value); setFieldError(null) }} className={inputClass + ' max-w-44 tabular-nums'} />
+                    {showError('experiment-repeats')}
                   </div>
                 </div>
               )}
@@ -296,23 +338,10 @@ function ExperimentWizard({ projectId, session, onExpire }) {
                     runLimit={runLimit}
                     onEditStep={(targetStep) => goTo(targetStep)}
                   />
-                  <dl className="divide-y divide-slate-800 rounded-lg border border-slate-800 bg-slate-950/30 text-sm">
-                    {[
-                      ['Source', selectedFile ? `${sourceLabel(selectedFile)} · Revision ${selectedSource.revision}` : 'Unavailable'],
-                      ['Functions', selectedFunctions.map(({ name, line }) => `${name} (line ${line})`).join(', ')],
-                      ['Models', models.join(', ')],
-                      ['Strategies', chosenStrategies.join(', ')],
-                      ['Repeats per combination', repeats],
-                    ].map(([label, value]) => (
-                      <div key={label} className="grid gap-1 px-4 py-3 sm:grid-cols-[11rem_minmax(0,1fr)] sm:gap-x-6">
-                        <dt className="text-slate-400">{label}</dt><dd className="min-w-0 break-words text-slate-100">{value}</dd>
-                      </div>
-                    ))}
-                  </dl>
                 </div>
               )}
               {feedback && <p role="alert" className="flex items-start gap-2 rounded-lg border border-rose-800/80 bg-rose-950/40 p-3 text-sm text-rose-300"><AlertCircle size={16} aria-hidden="true" className="mt-0.5 shrink-0" />{feedback}</p>}
-              {saved && <p role="status" className="flex items-center gap-2 rounded-lg border border-emerald-800/80 bg-emerald-950/40 p-3 text-sm text-emerald-300"><CircleCheck size={16} aria-hidden="true" />Draft saved in this tab.</p>}
+              {saved && <p role="status" className="flex items-center gap-2 rounded-lg border border-emerald-800/80 bg-emerald-950/40 p-3 text-sm text-emerald-300"><CircleCheck size={16} aria-hidden="true" />Draft saved in this tab. Generation requires an approved snapshot. <Link className="font-medium underline" to={path + '/generation'}>Go to Generation</Link></p>}
             </div>
             <footer className="mt-auto flex flex-wrap justify-end gap-2 border-t border-slate-800 bg-slate-950/25 px-4 py-3 sm:px-6">
               {step > 0 && <button type="button" className={secondary} onClick={() => goTo(step - 1)}><ArrowLeft size={16} aria-hidden="true" /> Previous</button>}
@@ -321,26 +350,29 @@ function ExperimentWizard({ projectId, session, onExpire }) {
               </button>
             </footer>
           </form>
-          <aside aria-label="Run estimate" className="space-y-4 rounded-b-xl border-t border-slate-800 bg-slate-950/40 p-4 sm:p-6 lg:rounded-bl-none lg:border-t-0 lg:border-l">
-            <div>
-              <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-200"><Calculator size={17} aria-hidden="true" className="text-indigo-300" /> Estimated runs</h2>
-              <p className={`mt-2 text-4xl font-semibold tracking-tight tabular-nums ${expectedRuns > runLimit ? 'text-rose-300' : 'text-indigo-200'}`}
-                aria-live="polite">{expectedRuns.toLocaleString()}</p>
-            </div>
-            <dl className="divide-y divide-slate-800 border-t border-slate-800 text-sm">
-              {[
-                ['Functions', selectedFunctions.length],
-                ['Models', models.length],
-                ['Strategies', chosenStrategies.length],
-                ['Repeats', repeatsValid ? repeats : '—'],
-              ].map(([label, value]) => (
-                <div key={label} className="flex justify-between gap-2 py-2">
-                  <dt className="text-slate-400">{label}</dt><dd className="tabular-nums text-slate-100">{value}</dd>
-                </div>
-              ))}
-            </dl>
-            <p className="text-xs leading-5 text-slate-400">Functions × models × strategies × repeats. Maximum 1,000 runs per draft.</p>
-          </aside>
+          {step < 2 && (
+            <aside aria-label="Run estimate" className="space-y-4 rounded-b-xl border-t border-slate-800 bg-slate-950/40 p-4 sm:p-6 lg:sticky lg:top-4 lg:self-start lg:rounded-bl-none lg:border-t-0 lg:border-l">
+              <div>
+                <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-200"><Calculator size={17} aria-hidden="true" className="text-slate-400" /> Estimated runs</h2>
+                <p className={`mt-2 text-4xl font-semibold tracking-tight tabular-nums ${expectedRuns > runLimit ? 'text-rose-300' : expectedRuns >= runLimit * 0.8 ? 'text-amber-300' : 'text-white'}`}
+                  aria-live="polite">{expectedRuns.toLocaleString()}</p>
+                {expectedRuns >= runLimit * 0.8 && <p className="mt-1 text-xs text-amber-200">{expectedRuns > runLimit ? 'Run limit exceeded' : 'Approaching the run limit'}</p>}
+              </div>
+              <dl className="divide-y divide-slate-800 border-t border-slate-800 text-sm">
+                {[
+                  ['Functions', selectedFunctions.length],
+                  ['Models', models.length],
+                  ['Strategies', chosenStrategies.length],
+                  ['Repeats', repeatsValid ? repeats : '—'],
+                ].map(([label, value]) => (
+                  <div key={label} className="flex justify-between gap-2 py-2">
+                    <dt className="text-slate-400">{label}</dt><dd className="tabular-nums text-slate-100">{value}</dd>
+                  </div>
+                ))}
+              </dl>
+              <p className="text-xs leading-5 text-slate-400">Functions × models × strategies × repeats. Maximum 1,000 runs per draft.</p>
+            </aside>
+          )}
         </div>
       </div>
     </section>
@@ -349,5 +381,29 @@ function ExperimentWizard({ projectId, session, onExpire }) {
 
 export function ExperimentSetupPage(props) {
   const { projectId } = useParams()
-  return <ExperimentWizard key={projectId} projectId={projectId} {...props} />
+  const [params] = useSearchParams()
+  const experimentId = params.get('experiment')
+  const sourceId = params.get('source')
+  const experiment = useQuery({
+    queryKey: ['private', 'experiment-draft', projectId, experimentId],
+    queryFn: ({ signal }) => getProjectExperiment(props.session.accessToken, projectId, experimentId, signal),
+    enabled: Boolean(experimentId),
+    retry: false,
+    gcTime: 0,
+  })
+  const expired = experiment.error instanceof AuthApiError && experiment.error.status === 401
+  const { session, onExpire } = props
+  useEffect(() => { if (expired) onExpire(session) }, [expired, onExpire, session])
+
+  if (experimentId && !experiment.isSuccess) {
+    return (
+      <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
+        <ProjectPageHeader projectId={projectId} title="Set up experiment" />
+        <SourceState query={experiment} label="experiment draft" />
+      </section>
+    )
+  }
+
+  return <ExperimentWizard key={JSON.stringify([projectId, experimentId, sourceId])}
+    projectId={projectId} sourceId={sourceId} experiment={experiment.data} {...props} />
 }

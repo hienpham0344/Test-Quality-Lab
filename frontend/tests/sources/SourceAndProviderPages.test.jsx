@@ -41,12 +41,12 @@ beforeEach(() => {
   onExpire.mockReset()
 })
 
-it.each(['sources/new', 'ai-config'])('links %s directly back to the current project', async (path) => {
+it.each([['sources/new', 'Python source'], ['ai-config', 'AI provider configuration']])('shows the project breadcrumb for %s', async (path, title) => {
   await renderScreen(path)
-  const links = [...container.querySelectorAll('a')]
-  expect(links).toHaveLength(1)
-  expect(links[0].textContent.trim()).toBe('Back to project')
-  expect(links[0].getAttribute('href')).toBe('/projects/project-1')
+  const breadcrumb = container.querySelector('nav[aria-label="Breadcrumb"]')
+  expect([...breadcrumb.querySelectorAll('a')].map((link) => link.getAttribute('href')))
+    .toEqual(['/projects', '/projects/project-1'])
+  expect(breadcrumb.querySelector('[aria-current="page"]').textContent).toBe(title)
 })
 
 afterEach(async () => {
@@ -87,7 +87,7 @@ describe('Python source (#27)', () => {
     expect(JSON.parse(options.body).code).toContain('def add')
     expect(url).toContain('/projects/project-1/sources')
     expect(container.textContent).toContain('Untitled source source-1')
-    expect(container.textContent).not.toContain('Available functions')
+    expect(container.querySelector('[aria-label="Detected functions"]').textContent).toContain('addLine 1')
   })
 
   it('saves multiple Python files and retries only the failed file', async () => {
@@ -126,6 +126,7 @@ describe('Python source (#27)', () => {
     await act(async () => typeInto(container.querySelector('#python-code'), 'def broken('))
     await act(async () => container.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
     await vi.waitFor(() => expect(container.querySelector('[role=alert]')?.textContent).toContain('Syntax error'))
+    expect(container.querySelector('.bg-rose-950.text-rose-200')?.textContent).toBe('1')
   })
 })
 
@@ -135,16 +136,15 @@ describe('AI provider configuration (#35)', () => {
     await act(async () => container.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
     expect(container.querySelectorAll('[role=alert]').length).toBe(3)
     expect(fetchMock).not.toHaveBeenCalled()
-    expect(container.querySelector('[role=note]')).toBeNull()
+    expect(container.querySelector('[role=note]').textContent).toContain('does not save settings')
   })
 
   it('clears a validated key without sending or storing it', async () => {
     await renderScreen('ai-config')
-    const provider = container.querySelector('#ai-provider')
+    const provider = container.querySelector('input[value=openai]')
     const key = container.querySelector('#ai-secret')
     await act(async () => {
-      provider.value = 'openai'
-      provider.dispatchEvent(new Event('change', { bubbles: true }))
+      provider.click()
       typeInto(container.querySelector('#ai-model'), 'test-model')
       typeInto(key, 'example-test-key')
     })

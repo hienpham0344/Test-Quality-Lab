@@ -27,7 +27,7 @@ export function CoverageVisualizationCard({ coverage, lineDetails, sourceName, s
         <div className="flex items-center gap-2.5">
           <FileCode size={18} className="text-cyan-400" />
           <h4 className="text-sm font-semibold text-white tracking-tight">
-            Line Coverage Visualization (UC-10)
+            Line coverage
           </h4>
           <span
             data-testid="coverage-status-pill"

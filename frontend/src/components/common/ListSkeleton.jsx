@@ -1,0 +1,17 @@
+export function ListSkeleton({ label, rows = 4, columns = 1, className = '', testId }) {
+  return (
+    <div role="status" className={className} data-testid={testId}>
+      <span className="sr-only">{label}</span>
+      <div aria-hidden="true" className="divide-y divide-slate-800 motion-safe:animate-pulse">
+        {Array.from({ length: rows }, (_, row) => (
+          <div key={row} className="grid min-h-12 items-center gap-4 px-4 py-3 sm:px-5"
+            style={{ gridTemplateColumns: columns === 1 ? '1fr' : `2fr repeat(${columns - 1}, minmax(0, 1fr))` }}>
+            {Array.from({ length: columns }, (_, column) => (
+              <span key={column} className={`h-3 rounded bg-slate-800 ${column === 0 ? 'w-3/4' : 'w-2/3'}`} />
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}

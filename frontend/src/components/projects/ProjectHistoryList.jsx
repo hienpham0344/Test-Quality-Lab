@@ -1,3 +1,4 @@
+import { ListSkeleton } from '../common/ListSkeleton'
 import { useState } from 'react'
 import { RotateCcw } from 'lucide-react'
 import { Badge } from '../common'
@@ -25,7 +26,7 @@ export function ProjectHistoryList({ history = [], isLoading, isError, onRetry }
   const [page, setPage] = useState(1)
 
   if (isLoading) {
-    return <p role="status" className="text-sm text-slate-400">Loading revision history…</p>
+    return <ListSkeleton label="Loading revision history…" columns={2} />
   }
 
   if (isError) {

@@ -151,7 +151,7 @@ describe('TestCaseDetailModal component (UC-09)', () => {
       root.render(<TestCaseDetailModal testCase={detailedCase} onClose={vi.fn()} />)
     })
 
-    expect(container.textContent).toContain('Per-Test Metric Impact & Trace Details (UC-10)')
+    expect(container.textContent).toContain('Metric impact & trace details')
     expect(container.textContent).toContain('Exercised Statements')
     expect(container.textContent).toContain('L1-L10, L15')
     expect(container.textContent).toContain('Killed Mutants')

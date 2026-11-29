@@ -40,3 +40,6 @@ Save draft keeps the selected source ID and revision, function names and lines, 
 strategy IDs, and repeats in the current browser tab (`sessionStorage`). The wizard uses the
 existing sources API and contains no API key or prompt template fields.
 Server-side experiment snapshots and execution remain outside this wizard.
+
+**Continue setup** loads the saved experiment configuration and keeps subsequent
+draft edits in this tab. The link to **Generation** opens the snapshot picker.

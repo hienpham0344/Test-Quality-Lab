@@ -1,4 +1,4 @@
-import { ArrowRight, Braces, Clock3, FlaskConical, MoreVertical } from 'lucide-react'
+import { ArrowRight, Clock3, FlaskConical, MoreVertical } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Badge } from '../common'
@@ -10,6 +10,7 @@ const menuItem = 'block w-full rounded-md px-3 py-2 text-left text-sm text-slate
 
 function ProjectActions({ project, onDuplicate }) {
   const [expanded, setExpanded] = useState(false)
+  const [copyStatus, setCopyStatus] = useState('')
   const container = useRef(null)
   const trigger = useRef(null)
 
@@ -34,20 +35,27 @@ function ProjectActions({ project, onDuplicate }) {
       }
     }}>
       <button ref={trigger} type="button" aria-label={`Actions for ${project.name}`} aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}
+        onClick={() => { setCopyStatus(''); setExpanded(!expanded) }}
         className={`grid size-10 place-items-center rounded-lg text-slate-300 hover:bg-slate-800 aria-expanded:bg-slate-800 ${focus}`}>
         <MoreVertical size={17} aria-hidden="true" />
       </button>
       {expanded && (
         <div className="absolute right-0 top-full z-10 mt-1 w-48 space-y-1 rounded-lg border border-slate-700 bg-slate-900 p-1.5 shadow-lg">
           <Link className={menuItem} to={projectPath(project.id)}>Edit settings</Link>
+          <Link className={menuItem} to={projectPath(project.id) + '/sources/new'}>Open source</Link>
           <button className={menuItem} type="button" onClick={() => {
             setExpanded(false)
             onDuplicate(project)
           }}>Duplicate</button>
-          <button className="block w-full rounded-md px-3 py-2 text-left text-sm text-slate-400" type="button" disabled>
-            Delete <span className="ml-1 text-xs">Unavailable</span>
-          </button>
+          <button className={menuItem} type="button" onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(project.id)
+              setCopyStatus('ID copied')
+            } catch {
+              setCopyStatus('Could not copy ID')
+            }
+          }}>Copy ID</button>
+          {copyStatus && <p role="status" className="px-3 py-1 text-xs text-slate-300">{copyStatus}</p>}
         </div>
       )}
     </div>
@@ -56,7 +64,7 @@ function ProjectActions({ project, onDuplicate }) {
 
 function ProjectDescription({ project }) {
   return project.description?.trim() ? (
-    <p className="line-clamp-3 break-words text-sm leading-5 text-slate-300">{project.description}</p>
+    <p className="line-clamp-2 break-words text-sm leading-5 text-slate-300">{project.description}</p>
   ) : (
     <Link to={projectPath(project.id) + '?edit=description'}
       className={`inline-flex min-h-9 items-center rounded-md text-sm font-medium text-indigo-300 hover:underline ${focus}`}>
@@ -72,9 +80,6 @@ function ProjectLinks({ project, compact = false }) {
     <div className={compact ? 'flex flex-col items-start gap-2 sm:flex-row' : 'flex flex-wrap items-center gap-2'}>
       <Link to={path} className={`inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-indigo-600 text-sm font-medium text-white hover:bg-indigo-500 ${padding} ${focus}`}>
         Open project {!compact && <ArrowRight size={16} aria-hidden="true" />}
-      </Link>
-      <Link to={path + '/sources/new'} className={`inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border border-slate-700 text-sm font-medium text-slate-200 hover:bg-slate-800 ${padding} ${focus}`}>
-        {!compact && <Braces size={16} aria-hidden="true" />} Open source
       </Link>
     </div>
   )
@@ -97,7 +102,6 @@ export function ProjectCard({ project, onDuplicate }) {
               <h2 className="min-w-0 break-words text-base font-semibold text-white">{project.name}</h2>
               <Badge variant="info">v{project.current_revision}</Badge>
             </div>
-            <p className="break-all font-mono text-xs text-slate-400">{project.id}</p>
           </div>
           <ProjectActions project={project} onDuplicate={onDuplicate} />
         </div>
@@ -137,7 +141,7 @@ export function ProjectTable({ projects, onDuplicate }) {
           <th scope="col" className="w-auto p-3 sm:px-4">Project</th>
           <th scope="col" className="hidden w-28 p-3 sm:table-cell">Experiments</th>
           <th scope="col" className="hidden w-32 p-3 lg:table-cell">Updated</th>
-          <th scope="col" className="w-42 px-2 py-3 sm:w-72 sm:px-3">Actions</th>
+          <th scope="col" className="w-40 px-2 py-3 sm:w-44 sm:px-3">Actions</th>
         </tr>
       </thead>
       <tbody className="divide-y divide-slate-800">

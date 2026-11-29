@@ -1,3 +1,4 @@
+import { Modal } from '../../components/common/Modal'
 import { useState } from 'react'
 import {
   AlertOctagon,
@@ -60,13 +61,8 @@ export function TestCaseDetailModal({ testCase, onClose, onViewInLogs }) {
   }
 
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="test-case-detail-title"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm"
-    >
-      <div className="relative w-full max-w-3xl max-h-[90vh] overflow-hidden flex flex-col rounded-xl border border-slate-800 bg-slate-900 shadow-2xl">
+    <Modal labelledBy="test-case-detail-title" onClose={onClose} className="max-w-3xl border-slate-800">
+      <div className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4 bg-slate-950/50">
           <div className="flex items-center gap-3">
@@ -102,7 +98,7 @@ export function TestCaseDetailModal({ testCase, onClose, onViewInLogs }) {
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close dialog"
+            aria-label="Close dialog" data-initial-focus
             className="text-slate-400 hover:text-white transition p-1"
           >
             <X size={20} />
@@ -166,7 +162,7 @@ export function TestCaseDetailModal({ testCase, onClose, onViewInLogs }) {
               <div className="flex items-center gap-2">
                 <FileCode size={15} className="text-cyan-400" />
                 <h4 className="font-semibold text-white">
-                  Per-Test Metric Impact & Trace Details (UC-10)
+                  Metric impact & trace details
                 </h4>
               </div>
               <button
@@ -435,7 +431,7 @@ export function TestCaseDetailModal({ testCase, onClose, onViewInLogs }) {
           </button>
         </div>
       </div>
-    </div>
+    </Modal>
   )
 }
 

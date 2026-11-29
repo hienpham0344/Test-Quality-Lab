@@ -101,7 +101,7 @@ export function StrategyComparisonMatrix({
           <div className="flex items-center gap-2">
             <Layers size={18} className="text-indigo-400" />
             <h3 className="text-sm font-semibold text-white tracking-tight">
-              Strategy Performance Benchmark Matrix (FR-RPT-004)
+              Strategy comparison table
             </h3>
           </div>
           <p className="mt-0.5 text-xs text-slate-400">

@@ -134,7 +134,7 @@ describe('ResultsDashboardPage integration (FR-RPT-001, FR-RPT-002, FR-RPT-003)'
     await renderPage()
 
     await vi.waitFor(() => {
-      expect(container.textContent).toContain('Results Dashboard & History')
+      expect(container.textContent).toContain('Results & Reports')
       expect(container.textContent).toContain('Benchmarking Project Alpha')
       expect(container.textContent).toContain('Execution Campaign Progress')
       expect(container.textContent).toContain('HumanEval Baseline Run')
@@ -385,7 +385,7 @@ describe('ResultsDashboardPage data source (/reports/results)', () => {
   it('offers only models that actually ran (no placeholder model names)', async () => {
     mockBackend(() => ({ ok: true, json: async () => ({ project_id: 'proj-123', total_runs: 0, runs: [] }) }))
     await renderPage()
-    await vi.waitFor(() => expect(container.textContent).toContain('Results Dashboard & History'))
+    await vi.waitFor(() => expect(container.textContent).toContain('Results & Reports'))
     await vi.waitFor(() => expect(container.querySelector('[data-testid=results-loading-state]')).toBeNull())
     for (const fake of ['GPT-4o', 'Claude 3.5 Sonnet', 'Gemini 1.5 Pro']) expect(container.textContent).not.toContain(fake)
   })

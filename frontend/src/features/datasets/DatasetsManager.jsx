@@ -1,6 +1,7 @@
+import { ListSkeleton } from '../../components/common/ListSkeleton'
 import { useState, useEffect } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { FileSpreadsheet, PlusCircle, Database, ChevronRight, RefreshCw, Loader2 } from 'lucide-react'
+import { FileSpreadsheet, PlusCircle, Database, ChevronRight, RefreshCw } from 'lucide-react'
 import { CsvUploadCard } from './CsvUploadCard'
 import { HeaderPreviewCard } from './HeaderPreviewCard'
 import { ColumnMappingCard } from './ColumnMappingCard'
@@ -140,10 +141,7 @@ export function DatasetsManager({ session, projectId, onExpire }) {
           </div>
 
           {datasetsQuery.isPending && (
-            <div className="flex items-center justify-center p-8 text-slate-400 gap-2">
-              <Loader2 size={18} className="animate-spin" />
-              <span>Loading project datasets…</span>
-            </div>
+            <ListSkeleton label="Loading project datasets…" />
           )}
 
           {datasetsQuery.isError && (

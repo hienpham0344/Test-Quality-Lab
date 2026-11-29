@@ -1,5 +1,7 @@
+import { ListSkeleton } from '../../components/common/ListSkeleton'
+import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
 import { useEffect, useMemo, useState } from 'react'
-import { useParams, useSearchParams, Link } from 'react-router-dom'
+import { useLocation, useParams, useSearchParams, Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
   AlertCircle,
@@ -7,9 +9,7 @@ import {
   CheckCircle2,
   Folder,
   History,
-  Loader2,
   RefreshCw,
-  TrendingUp,
   X,
 } from 'lucide-react'
 import { AuthApiError, getProject, getProjectResults, listExperimentSnapshots } from '../../services/api'
@@ -33,6 +33,8 @@ export function ResultsDashboardPage({ session, onExpire }) {
   const { projectId } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const experimentId = searchParams.get('experiment')
+  const { state } = useLocation()
+  const experimentFilters = typeof state?.experimentsSearch === 'string' ? state.experimentsSearch : ''
 
   // Tab State: 'history' (FR-RPT-001/002/003) or 'comparison' (FR-RPT-004/005)
   const activeTab = searchParams.get('tab') === 'comparison' ? 'comparison' : 'history'
@@ -199,59 +201,36 @@ export function ResultsDashboardPage({ session, onExpire }) {
   }
 
   return (
-    <div className="space-y-6 p-4 sm:p-6 lg:p-8" data-testid="results-dashboard-page">
-      {/* Top Breadcrumb & Page Header */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
-          <div className="flex items-center gap-2 text-xs text-slate-400 mb-1">
-            <Link to="/projects" className="hover:text-slate-200">Projects</Link>
-            <span>/</span>
-            <Link to={`/projects/${projectId}`} className="hover:text-slate-200">{projectName}</Link>
-            <span>/</span>
-            <span className="text-indigo-400 font-medium">Results & Reports</span>
+    <div className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9" data-testid="results-dashboard-page">
+      <ProjectPageHeader projectId={projectId} projectName={projectQuery.data?.name} title="Results & Reports"
+        description={experimentId ? 'Run history and quality metrics for the selected experiment.' : 'Run history and quality metrics.'}
+        actions={(
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                void resultsQuery.refetch()
+                void projectQuery.refetch()
+              }}
+              disabled={resultsQuery.isFetching}
+              data-testid="refresh-results-btn"
+              className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/90 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white disabled:opacity-50 transition cursor-pointer"
+              title="Refresh results history"
+            >
+              <RefreshCw size={14} className={resultsQuery.isFetching ? 'animate-spin' : ''} />
+              <span>{resultsQuery.isFetching ? 'Refreshing...' : 'Refresh'}</span>
+            </button>
+            {experimentId && (
+              <Link
+                to={{ pathname: `/projects/${encodeURIComponent(projectId)}/experiments`, search: experimentFilters }}
+                className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition"
+              >
+                <Folder size={14} />
+                <span>Back to experiments</span>
+              </Link>
+            )}
           </div>
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-950/60 border border-indigo-800/70 text-indigo-400">
-              <TrendingUp size={22} aria-hidden="true" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold tracking-tight text-white sm:text-2xl">
-                Results Dashboard & History
-              </h1>
-              <p className="text-xs text-slate-400">
-                {experimentId
-                  ? 'Run history and quality metrics for the selected experiment.'
-                  : `Run history and quality metrics for ${projectName}.`}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {/* Header Actions */}
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              void resultsQuery.refetch()
-              void projectQuery.refetch()
-            }}
-            disabled={resultsQuery.isFetching}
-            data-testid="refresh-results-btn"
-            className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/90 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white disabled:opacity-50 transition cursor-pointer"
-            title="Refresh results history"
-          >
-            <RefreshCw size={14} className={resultsQuery.isFetching ? 'animate-spin' : ''} />
-            <span>{resultsQuery.isFetching ? 'Refreshing...' : 'Refresh'}</span>
-          </button>
-          <Link
-            to={`/projects/${projectId}${experimentId ? '/experiments' : ''}`}
-            className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition"
-          >
-            <Folder size={14} />
-            <span>{experimentId ? 'Back to experiments' : 'Project Editor'}</span>
-          </Link>
-        </div>
-      </div>
+        )} />
 
       {/* Navigation Tabs: History & Runs vs Strategy Comparison */}
       <div className="flex border-b border-slate-800 gap-1" data-testid="dashboard-view-tabs">
@@ -283,7 +262,7 @@ export function ResultsDashboardPage({ session, onExpire }) {
           }`}
         >
           <BarChart3 size={15} />
-          <span>Strategy Comparison & Charts (FR-RPT-004/005)</span>
+          <span>Strategy comparison</span>
         </button>
       </div>
 
@@ -319,10 +298,8 @@ export function ResultsDashboardPage({ session, onExpire }) {
 
       {/* Loading & Error States */}
       {resultsQuery.isLoading ? (
-        <div data-testid="results-loading-state" className="flex flex-col items-center justify-center rounded-xl border border-slate-800 bg-slate-900/60 p-12 text-center">
-          <Loader2 size={32} className="animate-spin text-indigo-400 mb-3" />
-          <p className="text-sm font-medium text-slate-300">Loading results history and metrics...</p>
-        </div>
+        <ListSkeleton label="Loading results history and metrics…" columns={5}
+          className="rounded-xl border border-slate-800 bg-slate-900" testId="results-loading-state" />
       ) : resultsQuery.isError ? (
         <div data-testid="results-error-state" className="rounded-xl border border-rose-800/80 bg-rose-950/30 p-6 text-center">
           <AlertCircle size={32} className="mx-auto text-rose-400 mb-2" />

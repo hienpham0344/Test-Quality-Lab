@@ -1,10 +1,10 @@
+import { ListSkeleton } from '../../components/common/ListSkeleton'
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertCircle,
   Ban,
   CheckCircle2,
-  Loader2,
   Play,
   RefreshCw,
   Search,
@@ -175,7 +175,7 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
           </div>
           <div className="space-y-1">
             <h2 id="sandbox-notice-title" className="text-sm font-semibold text-amber-200">
-              Sandbox Security Gate & Untrusted Execution Policy (UC-08)
+              Sandbox execution policy
             </h2>
             <p className="text-xs text-amber-300/90 leading-relaxed">
               Untrusted code execution is currently <span className="font-semibold underline">DISABLED</span> pending sandbox security signoff. Execution runs are evaluated under fail-closed simulation with strict resource quotas (1 CPU, 1 GiB memory, 60s hard timeout, disabled networking, read-only rootfs). Eligible runs can be cancelled at any time before completion.
@@ -305,10 +305,7 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
 
       {/* Loading state */}
       {executionsQuery.isPending && (
-        <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-12 text-center text-slate-400">
-          <Loader2 size={24} className="mx-auto animate-spin text-indigo-400" />
-          <p className="mt-2 text-xs">Loading execution runs…</p>
-        </div>
+        <ListSkeleton label="Loading execution runs…" columns={4} className="rounded-xl border border-slate-800 bg-slate-900" />
       )}
 
       {/* Error state */}
@@ -374,10 +371,7 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
         <ExecutionDetailModal
           execution={selectedForInspect}
           onClose={() => setSelectedForInspect(null)}
-          onCancelClick={(target) => {
-            setSelectedForInspect(null)
-            setSelectedForCancel(target)
-          }}
+          onCancelClick={setSelectedForCancel}
         />
       )}
 

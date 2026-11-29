@@ -62,7 +62,7 @@ export function StrategyComparisonCharts({
           <div className="flex items-center gap-2">
             <TrendingUp size={18} className="text-indigo-400" />
             <h3 className="text-sm font-semibold text-white tracking-tight">
-              Strategy Quality Comparison Analytics (FR-RPT-004)
+              Strategy comparison charts
             </h3>
           </div>
           <p className="mt-0.5 text-xs text-slate-400">

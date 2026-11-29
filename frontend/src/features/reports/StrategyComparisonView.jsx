@@ -132,7 +132,7 @@ export function StrategyComparisonView({
               className="inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 transition shadow-xs cursor-pointer"
             >
               <Download size={13} />
-              <span>Export CSV (FR-RPT-005)</span>
+              <span>Export CSV</span>
             </button>
           </div>
         </div>

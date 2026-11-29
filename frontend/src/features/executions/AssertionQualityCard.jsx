@@ -95,7 +95,7 @@ export function AssertionQualityCard({
         <div className="flex items-center gap-2.5">
           <FileCheck size={18} className="text-emerald-400" />
           <h4 className="text-sm font-semibold text-white tracking-tight">
-            Assertion Quality & Invariant Verification (UC-10)
+            Assertion quality & invariant checks
           </h4>
           <span
             data-testid="assertion-status-pill"
@@ -127,7 +127,7 @@ export function AssertionQualityCard({
         >
           <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
             <Info size={14} />
-            <span>Assertion Quality Metric Equations & Scientific Provenance (DoD)</span>
+            <span>Assertion quality formulas & sources</span>
           </div>
           <div className="space-y-1.5 font-mono text-[11px] text-white">
             <div className="p-2 rounded bg-slate-950/70 border border-slate-800">

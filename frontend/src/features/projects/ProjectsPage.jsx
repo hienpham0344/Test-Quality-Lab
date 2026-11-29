@@ -1,4 +1,4 @@
-import { ArrowDownWideNarrow, ChevronLeft, ChevronRight, FlaskConical, FolderKanban, History, LayoutGrid, Plus, RotateCcw, Search, Table2, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, FlaskConical, FolderKanban, History, LayoutGrid, Plus, RotateCcw, Search, Table2, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
@@ -129,7 +129,7 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
   const recordedExperiments = reportedCounts.reduce((total, count) => total + count, 0)
   const experimentTotal = reportedCounts.length === allProjects.length
     ? recordedExperiments
-    : reportedCounts.length ? `${recordedExperiments.toLocaleString()} reported` : 'No data yet'
+    : '—'
 
   const summaries = [
     { label: 'Total projects', value: allProjects.length, icon: FolderKanban },
@@ -224,25 +224,27 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
                   </button>
                 )}
               </div>
-              <label htmlFor="project-sort" className="inline-flex items-center gap-2 text-sm text-slate-400">
-                <ArrowDownWideNarrow size={16} aria-hidden="true" /> Sort by
-              </label>
-              <select id="project-sort" value={sort} onChange={(event) => updateSort(event.target.value)}
-                className="min-h-11 rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100 focus-visible:outline-2 focus-visible:outline-indigo-300">
-                <option value="updated">Recently updated</option>
-                <option value="created">Recently created</option>
-                <option value="name">Name A–Z</option>
-              </select>
-              <div role="group" aria-label="Project view" className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 p-1">
-                {[[false, 'Cards', LayoutGrid], [true, 'Table', Table2]].map(([table, label, Icon]) => (
-                  <button key={label} type="button" aria-label={label} aria-pressed={tableView === table} onClick={() => updateView(table)}
-                    className="group/view relative grid size-9 place-items-center rounded-md text-slate-300 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-300 aria-pressed:bg-slate-800 aria-pressed:text-indigo-200">
-                    <Icon size={17} aria-hidden="true" />
-                    <span aria-hidden="true" className="pointer-events-none invisible absolute top-full right-0 z-20 mt-2 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 shadow-md group-hover/view:visible group-focus-visible/view:visible">
-                      {label}
-                    </span>
-                  </button>
-                ))}
+              <div className="flex items-center gap-2">
+                <label htmlFor="project-sort" className="sr-only">
+                  Sort projects
+                </label>
+                <select id="project-sort" value={sort} onChange={(event) => updateSort(event.target.value)}
+                  className="min-h-11 rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100 focus-visible:outline-2 focus-visible:outline-indigo-300">
+                  <option value="updated">Recently updated</option>
+                  <option value="created">Recently created</option>
+                  <option value="name">Name A–Z</option>
+                </select>
+                <div role="group" aria-label="Project view" className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 p-1">
+                  {[[false, 'Cards', LayoutGrid], [true, 'Table', Table2]].map(([table, label, Icon]) => (
+                    <button key={label} type="button" aria-label={label} aria-pressed={tableView === table} onClick={() => updateView(table)}
+                      className="group/view relative grid size-9 place-items-center rounded-md text-slate-300 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-300 aria-pressed:bg-slate-800 aria-pressed:text-indigo-200">
+                      <Icon size={17} aria-hidden="true" />
+                      <span aria-hidden="true" className="pointer-events-none invisible absolute top-full right-0 z-20 mt-2 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 shadow-md group-hover/view:visible group-focus-visible/view:visible">
+                        {label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
             {filteredProjects.length === 0 ? (
@@ -250,11 +252,11 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
                 <p className="text-slate-300">No projects match &ldquo;{query}&rdquo;.</p>
                 <button
                   type="button"
-                  onClick={() => setSearchQuery('')}
+                  onClick={() => { setSearchQuery(''); updateSort('updated') }}
                   className="inline-flex text-sm font-medium text-indigo-400 hover:underline items-center gap-2"
                 >
                   <RotateCcw size={16} aria-hidden="true" className="shrink-0" />
-                  Reset search
+                  Clear filters
                 </button>
               </div>
             ) : tableView ? (
