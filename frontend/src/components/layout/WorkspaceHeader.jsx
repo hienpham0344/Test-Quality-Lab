@@ -15,10 +15,13 @@ export default function WorkspaceHeader({ session, signingOut, onSignOut }) {
   const account = useQuery({
     queryKey: ['private', 'workspace-account'],
     queryFn: () => getCurrentUser(session.accessToken),
-    enabled: panel === 'account',
+    enabled: Boolean(session?.accessToken),
+    staleTime: 60_000,
     retry: false,
     gcTime: 0,
   })
+
+  const initial = Array.from(account.data?.display_name?.trim() || '')[0]?.toUpperCase()
 
   return (
     <header className="border-b border-slate-800 bg-slate-900/60">
@@ -31,7 +34,11 @@ export default function WorkspaceHeader({ session, signingOut, onSignOut }) {
               onClick={() => setPanel(panel === id ? null : id)}
               className={'grid size-11 place-items-center rounded-lg focus-visible:outline-2 focus-visible:outline-indigo-300 ' +
                 (panel === id ? 'bg-slate-800 text-indigo-200' : 'text-slate-400 hover:bg-slate-800 hover:text-white')}>
-              <Icon size={19} aria-hidden="true" />
+              {id === 'account' ? (
+                <span aria-hidden="true" className="grid size-7 place-items-center rounded-full border border-indigo-700/65 bg-indigo-950 text-xs font-semibold text-indigo-200">
+                  {initial || <Icon size={15} />}
+                </span>
+              ) : <Icon size={19} aria-hidden="true" />}
             </button>
           ))}
           {panel && (
