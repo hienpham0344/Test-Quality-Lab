@@ -1,4 +1,4 @@
-import { Navigate, Routes, Route, matchPath, useLocation } from 'react-router-dom'
+import { Navigate, Routes, Route, matchPath, useLocation, useParams } from 'react-router-dom'
 import { MainLayout } from '../components/layout'
 import WorkspaceLayout from '../components/layout/WorkspaceLayout'
 import { WorkspaceOverviewPage } from '../features/workspace/WorkspaceOverviewPage'
@@ -10,6 +10,10 @@ import { ResetPasswordPage } from '../features/auth/ResetPasswordPage'
 import { VerifyEmailPage } from '../features/auth/VerifyEmailPage'
 import { ProjectsPage } from '../features/projects/ProjectsPage'
 import { ProjectEditorPage } from '../features/projects/ProjectEditorPage'
+import { ProjectExperimentsTab } from '../features/projects/ProjectExperimentsTab'
+import { ProjectBackLink } from '../components/projects/ProjectBackLink'
+import { DatasetsManager } from '../features/datasets'
+import { ExecutionsManager } from '../features/executions'
 import { PythonSourcePage } from '../features/sources/PythonSourcePage'
 import { ProviderConfigurationPage } from '../features/ai-config/ProviderConfigurationPage'
 import { ExperimentSetupPage } from '../features/experiments/ExperimentSetupPage'
@@ -17,7 +21,38 @@ import { GenerationArtifactsPage } from '../features/generation/GenerationArtifa
 import { GenerationProgressPage } from '../features/generation/GenerationProgressPage'
 import { ResultsDashboardPage } from '../features/reports/ResultsDashboardPage'
 
-const workspacePaths = ['/workspace', '/projects', '/projects/:id', '/projects/:id/sources/new', '/projects/:id/ai-config', '/projects/:id/experiments/new', '/projects/:id/generation', '/projects/:id/generation/runs/:runId', '/projects/:id/results', '/projects/:id/reports']
+const workspacePaths = [
+  '/workspace', '/projects', '/projects/:id', '/projects/:id/sources/new', '/projects/:id/ai-config',
+  '/projects/:id/datasets', '/projects/:id/experiments', '/projects/:id/experiments/new',
+  '/projects/:id/executions', '/projects/:id/generation', '/projects/:id/generation/runs/:runId',
+  '/projects/:id/results', '/projects/:id/reports',
+]
+
+const legacyProjectTabs = new Set(['datasets', 'experiments', 'executions', 'results'])
+
+function ProjectDetailsRoute(props) {
+  const { projectId } = useParams()
+  const { search } = useLocation()
+  const params = new URLSearchParams(search)
+  const tab = params.get('tab')
+
+  if (legacyProjectTabs.has(tab)) {
+    params.delete('tab')
+    return <Navigate replace to={{ pathname: `/projects/${encodeURIComponent(projectId)}/${tab}`, search: params.toString() }} />
+  }
+  return <ProjectEditorPage {...props} />
+}
+
+function ProjectSection({ view: View, title, ...props }) {
+  const { projectId } = useParams()
+  return (
+    <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
+      <ProjectBackLink projectId={projectId} />
+      {title && <h1 className="text-2xl font-semibold tracking-tight text-white">{title}</h1>}
+      <View key={projectId} projectId={projectId} {...props} />
+    </section>
+  )
+}
 
 function WorkspaceRedirect() {
   const target = useLocation().state?.returnTo
@@ -39,13 +74,16 @@ export default function AppRoutes({ session, expired, logoutNotice, signingOut, 
           <Route path="/projects" element={<ProjectsPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
           <Route path="/projects/:projectId/sources/new" element={<PythonSourcePage session={session} onExpire={onExpire} />} />
           <Route path="/projects/:projectId/ai-config" element={<ProviderConfigurationPage />} />
+          <Route path="/projects/:projectId/datasets" element={<ProjectSection view={DatasetsManager} title="Datasets" session={session} onExpire={onExpire} />} />
+          <Route path="/projects/:projectId/experiments" element={<ProjectSection view={ProjectExperimentsTab} session={session} onRefresh={onRefresh} onExpire={onExpire} />} />
+          <Route path="/projects/:projectId/executions" element={<ProjectSection view={ExecutionsManager} title="Executions" session={session} onExpire={onExpire} />} />
           <Route path="/projects/:projectId/experiments/new" element={<ExperimentSetupPage session={session} onExpire={onExpire} />} />
           <Route path="/projects/:projectId/generation/runs/:runId" element={<GenerationArtifactsPage session={session} onExpire={onExpire} />} />
           <Route path="/projects/:projectId/generation" element={<GenerationProgressPage session={session} onExpire={onExpire} />} />
           <Route path="/projects/:projectId/results" element={<ResultsDashboardPage session={session} onExpire={onExpire} />} />
           <Route path="/projects/:projectId/reports" element={<ResultsDashboardPage session={session} onExpire={onExpire} />} />
           <Route path="/projects/new" element={<ProjectEditorPage session={session} onExpire={onExpire} onRefresh={onRefresh} mode="create" />} />
-          <Route path="/projects/:projectId" element={<ProjectEditorPage session={session} onExpire={onExpire} onRefresh={onRefresh} mode="edit" />} />
+          <Route path="/projects/:projectId" element={<ProjectDetailsRoute session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
         </Route>
       </Route>
       <Route element={<LoginLayout />}>

@@ -51,3 +51,11 @@ with the SRS §3.15 body (`docs/api/contracts/projects.md`).
 - `projectErrorMessage(error)` / `projectErrorKey(error)` map by status + code (`INPUT_INVALID`, `NOT_FOUND`, `AUTH_SESSION_INVALID`, `SERVICE_UNAVAILABLE`, network). `projectFieldErrors(error)` returns `fields` for inline errors (`aria-invalid` + `aria-describedby`).
 
 Tests: `tests/projects/projectsApiClient.test.jsx`, `src/services/api.test.js`, `tests/auth/AuthPage.test.jsx` (refresh flow), `tests/projects/ProjectEditorPage.test.jsx` (server field errors).
+
+## Experiments tab (#92)
+
+The Experiments page in the project sidebar lists owned experiments via the project experiments
+endpoint, with server status/creation-order filters and 20 rows per page. The
+project card uses the backend's unfiltered `experiment_count`. Experiments with
+runs link to Results & Reports, scoped to the experiment's snapshot IDs. The
+tab links to the setup wizard when there are no experiments.

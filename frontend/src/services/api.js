@@ -331,6 +331,20 @@ export function cancelExecution(accessToken, projectId, executionId, { reason } 
   })
 }
 
+export async function listProjectExperiments(accessToken, projectId, { status, order, limit, offset }, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/experiments`
+  const { data, headers } = await requestWithHeaders(path + queryString({ status, order, limit, offset }), { accessToken, signal })
+  if (!Array.isArray(data)) throw new Error('Invalid experiments response')
+  return { items: data, total: totalFrom(headers, data.length) }
+}
+
+export async function listExperimentSnapshots(accessToken, projectId, experimentId, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/experiments/${encodeURIComponent(experimentId)}/snapshots`
+  const data = await request(path, { accessToken, signal })
+  if (!Array.isArray(data)) throw new Error('Invalid experiment snapshots response')
+  return data
+}
+
 // --- UC-11 Results dashboard, history and filters (S7, FR-RPT-001/002/003) ---
 /**
  * FR-RPT-001/002/003: every run of the project (generation outcome + evaluated metrics) with the summary.
