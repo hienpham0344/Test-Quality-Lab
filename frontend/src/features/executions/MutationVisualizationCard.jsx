@@ -54,7 +54,7 @@ export function MutationVisualizationCard({ mutationScore, mutationDetails, onIn
         <div className="flex items-center gap-2.5">
           <Dna size={18} className="text-violet-400" />
           <h4 className="text-sm font-semibold text-white tracking-tight">
-            Mutation Testing & Fault Injection Analysis (UC-10)
+            Mutation testing & fault analysis
           </h4>
           <span
             data-testid="mutation-status-pill"

@@ -1,40 +1,36 @@
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, ArrowLeft, Braces, FileCode2, Info, ListChecks, RefreshCw } from 'lucide-react'
+import { AlertTriangle, Braces, Copy, Download, FileCode2, Info, ListChecks, RefreshCw } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
+import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
+import { downloadBlob } from '../reports/report-metrics'
 import { getGenerationArtifacts } from '../../services/api'
 
 const buttonClass = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-700 px-4 text-sm font-medium text-slate-200 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-300'
 
-const artifactThemes = {
-  python: {
-    icon: FileCode2,
-    frame: 'border-emerald-800/70 bg-emerald-950/40',
-    heading: 'border-emerald-800/70 text-emerald-100',
-    iconSurface: 'bg-emerald-400/15 text-emerald-300',
-    selection: 'selection:bg-emerald-700 selection:text-white',
-  },
-  response: {
-    icon: Braces,
-    frame: 'border-violet-800/70 bg-violet-950/45',
-    heading: 'border-violet-800/70 text-violet-100',
-    iconSurface: 'bg-violet-400/15 text-violet-300',
-    selection: 'selection:bg-violet-700 selection:text-white',
-  },
-}
-
 function Artifact({ id, title, text, emptyMessage, theme }) {
-  const { icon: Icon, frame, heading, iconSurface, selection } = artifactThemes[theme]
+  const [copyStatus, setCopyStatus] = useState('')
+  const Icon = theme === 'python' ? FileCode2 : Braces
+  const fileName = theme === 'python' ? 'generated-test.py' : 'model-response.txt'
   return (
-    <section aria-labelledby={id} className={`min-w-0 overflow-hidden rounded-xl border ${frame}`}>
-      <h2 id={id} className={`flex items-center gap-3 border-b px-4 py-3 text-base font-semibold sm:px-5 ${heading}`}>
-        <span className={`grid size-8 shrink-0 place-items-center rounded-lg ${iconSurface}`}>
-          <Icon size={17} aria-hidden="true" />
-        </span>
-        {title}
-      </h2>
+    <section aria-labelledby={id} className="min-w-0 overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3 sm:px-5">
+        <h2 id={id} className="flex items-center gap-2 font-semibold text-slate-100">
+          <Icon size={17} aria-hidden="true" className="text-slate-400" /> {title}
+        </h2>
+        {text?.length > 0 && <div className="flex flex-wrap items-center gap-2 text-sm">
+          <button className={buttonClass} type="button" aria-label={`Copy ${title.toLowerCase()}`} onClick={async () => {
+            try { await navigator.clipboard.writeText(text); setCopyStatus('Copied') }
+            catch { setCopyStatus('Copy failed') }
+          }}><Copy size={14} aria-hidden="true" /> Copy</button>
+          <button className={buttonClass} type="button" aria-label={`Download ${title.toLowerCase()}`} onClick={() => downloadBlob(text, fileName, 'text/plain;charset=utf-8')}>
+            <Download size={14} aria-hidden="true" /> Download
+          </button>
+          {copyStatus && <span role="status" className="text-xs text-slate-300">{copyStatus}</span>}
+        </div>}
+      </div>
       {text?.length ? (
-        <pre tabIndex={0} aria-labelledby={id} className={`max-h-[34rem] overflow-auto whitespace-pre-wrap break-words bg-slate-950/80 p-4 font-mono text-sm leading-6 text-slate-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-300 sm:p-5 ${selection}`}>
+        <pre tabIndex={0} aria-labelledby={id} className="max-h-[34rem] overflow-auto whitespace-pre-wrap break-words bg-slate-950 p-4 font-mono text-sm leading-6 text-slate-100 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-300 sm:p-5">
           <code>{text}</code>
         </pre>
       ) : <p className="bg-slate-950/80 p-4 text-sm text-slate-300 sm:p-5">{emptyMessage}</p>}
@@ -96,12 +92,13 @@ function ValidationPanel({ validation }) {
           {validation.eligible ? 'Eligible for execution' : 'Not eligible for execution'}
         </span>
       </div>
-      <ol className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+      <ol className="ml-2 border-l border-slate-700">
         {Object.keys(STAGE_LABELS).filter((name) => name in stages).map((name) => (
           <li key={name} data-testid={`stage-${name}`}
-            className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm ${STAGE_STYLES[stages[name]] ?? STAGE_STYLES.SKIPPED}`}>
+            className="relative flex items-center justify-between gap-2 py-2 pl-5 text-sm text-slate-200">
+            <span aria-hidden="true" className="absolute -left-[5px] size-2.5 rounded-full border border-slate-950 bg-slate-500" />
             <span>{STAGE_LABELS[name]}</span>
-            <span className="text-xs font-semibold">{STAGE_TEXT[stages[name]] ?? stages[name]}</span>
+            <span className={`rounded-full border px-2 py-0.5 text-xs font-semibold ${STAGE_STYLES[stages[name]] ?? STAGE_STYLES.SKIPPED}`}>{STAGE_TEXT[stages[name]] ?? stages[name]}</span>
           </li>
         ))}
       </ol>
@@ -170,13 +167,9 @@ export function GenerationArtifactsPage({ session, onExpire }) {
 
   return (
     <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
-      <Link to={`/projects/${encodeURIComponent(projectId)}/generation`} className={buttonClass}>
-        <ArrowLeft size={16} aria-hidden="true" /> Back to generation
-      </Link>
-      <header className="space-y-2 rounded-xl border border-indigo-800/60 bg-indigo-950/45 px-4 py-5 sm:px-6">
-        <h1 className="text-2xl font-semibold tracking-tight text-indigo-50 sm:text-3xl">Generation artifacts</h1>
-        <p className="break-all text-sm text-indigo-200">Run <span className="font-mono">{runId}</span></p>
-      </header>
+      <ProjectPageHeader projectId={projectId} title="Generation artifacts"
+        description={<>Run <span className="font-mono">{runId}</span></>}
+        actions={<Link to={`/projects/${encodeURIComponent(projectId)}/generation`} className={buttonClass}>Back to generation</Link>} />
       {(query.isPending || status === 401 || (query.isError && query.isFetching)) &&
         <p role="status" className="text-sm text-slate-300">Loading generation artifacts…</p>}
       {query.isError && !query.isFetching && status !== 401 && (

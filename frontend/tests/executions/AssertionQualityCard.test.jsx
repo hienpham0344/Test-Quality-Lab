@@ -129,7 +129,7 @@ describe('AssertionQualityCard component (UC-10 DoD)', () => {
       )
     })
 
-    expect(container.textContent).toContain('Assertion Quality & Invariant Verification (UC-10)')
+    expect(container.textContent).toContain('Assertion quality & invariant checks')
     expect(container.textContent).toContain('83.3%')
     expect(container.textContent).toContain('2.0 / test')
     expect(container.textContent).toContain('6 checks')

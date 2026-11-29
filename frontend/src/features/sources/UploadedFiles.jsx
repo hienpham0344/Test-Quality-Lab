@@ -1,3 +1,6 @@
+import { Link } from 'react-router-dom'
+import { formatDate } from '../../lib/format-date'
+import { ListSkeleton } from '../../components/common/ListSkeleton'
 import { FileCheck } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { AuthApiError } from '../../services/api'
@@ -62,14 +65,14 @@ export function useUploadedFiles(listFiles, session, projectId, onExpire) {
   }
 }
 
-export function UploadedFiles({ registry, onOpen, activeId, busy, fallbackName }) {
+export function UploadedFiles({ projectId, registry, onOpen, activeId, busy, fallbackName }) {
   const { files, loadingFiles, listError, retry } = registry
   return (
     <section aria-label="Uploaded files" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900">
       <h2 className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">
         <FileCheck size={17} aria-hidden="true" className="text-indigo-300" /> Uploaded files
       </h2>
-      {loadingFiles && <p role="status" className="px-4 py-3 text-sm text-slate-400">Loading files…</p>}
+      {loadingFiles && <ListSkeleton label="Loading files…" rows={3} />}
       {listError && (
         <div className="space-y-2 px-4 py-3 text-sm">
           <p role="alert" className="text-rose-300">{listError}</p>
@@ -79,12 +82,16 @@ export function UploadedFiles({ registry, onOpen, activeId, busy, fallbackName }
       {!files.length && !loadingFiles && !listError && <p className="p-4 text-sm text-slate-400">No files saved in this project yet.</p>}
       <ul className="max-h-96 divide-y divide-slate-800 overflow-y-auto">
         {files.map((file) => (
-          <li key={file.id}>
+          <li key={file.id} className="space-y-1 pb-2">
             <button type="button" disabled={busy} onClick={() => onOpen(file)} aria-current={activeId === file.id ? 'true' : undefined}
               className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2 text-left text-slate-200 hover:bg-slate-800 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-300 disabled:opacity-50 aria-[current=true]:bg-indigo-950">
               <span className="min-w-0 break-all text-sm">{file.filename || `${fallbackName} ${file.id.slice(0, 8)}`}</span>
               <span className="shrink-0 text-xs text-slate-400">Rev. {file.current_revision}</span>
             </button>
+            <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 px-4 text-xs">
+              {file.updated_at && <time className="text-slate-400" dateTime={file.updated_at}>{formatDate(file.updated_at)}</time>}
+              {projectId && <Link className="ml-auto text-indigo-300 hover:underline" to={`/projects/${encodeURIComponent(projectId)}/experiments/new?${new URLSearchParams({ source: file.id })}`}>Use in experiment</Link>}
+            </div>
           </li>
         ))}
       </ul>

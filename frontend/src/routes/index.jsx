@@ -11,7 +11,7 @@ import { VerifyEmailPage } from '../features/auth/VerifyEmailPage'
 import { ProjectsPage } from '../features/projects/ProjectsPage'
 import { ProjectEditorPage } from '../features/projects/ProjectEditorPage'
 import { ProjectExperimentsTab } from '../features/projects/ProjectExperimentsTab'
-import { ProjectBackLink } from '../components/projects/ProjectBackLink'
+import { ProjectPageHeader } from '../components/projects/ProjectPageHeader'
 import { DatasetsManager } from '../features/datasets'
 import { ExecutionsManager } from '../features/executions'
 import { PythonSourcePage } from '../features/sources/PythonSourcePage'
@@ -47,8 +47,7 @@ function ProjectSection({ view: View, title, ...props }) {
   const { projectId } = useParams()
   return (
     <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
-      <ProjectBackLink projectId={projectId} />
-      {title && <h1 className="text-2xl font-semibold tracking-tight text-white">{title}</h1>}
+      {title && <ProjectPageHeader projectId={projectId} title={title} />}
       <View key={projectId} projectId={projectId} {...props} />
     </section>
   )
@@ -69,7 +68,7 @@ export default function AppRoutes({ session, expired, logoutNotice, signingOut, 
         <Route path="/" element={session ? <Navigate to="/workspace" replace /> : <HomePage />} />
       </Route>
       <Route element={<RequireSession session={session} expired={expired} logoutNotice={logoutNotice} signingOut={signingOut} />}>
-        <Route element={<WorkspaceLayout session={session} signingOut={signingOut} onSignOut={onSignOut} />}>
+        <Route element={<WorkspaceLayout session={session} signingOut={signingOut} onSignOut={onSignOut} onRefresh={onRefresh} />}>
           <Route path="/workspace" element={<WorkspaceOverviewPage />} />
           <Route path="/projects" element={<ProjectsPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
           <Route path="/projects/:projectId/sources/new" element={<PythonSourcePage session={session} onExpire={onExpire} />} />

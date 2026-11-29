@@ -114,7 +114,7 @@ describe('Quality Evaluation & Visualization Components (UC-10)', () => {
         )
       })
 
-      expect(container.textContent).toContain('Line Coverage Visualization (UC-10)')
+      expect(container.textContent).toContain('Line coverage')
       expect(container.textContent).toContain('75.0%')
       expect(container.textContent).toContain('18 / 24 lines')
       expect(container.textContent).toContain('18 lines') // covered lines
@@ -193,7 +193,7 @@ describe('Quality Evaluation & Visualization Components (UC-10)', () => {
         )
       })
 
-      expect(container.textContent).toContain('Mutation Testing & Fault Injection Analysis (UC-10)')
+      expect(container.textContent).toContain('Mutation testing & fault analysis')
       expect(container.textContent).toContain('66.7%')
       expect(container.textContent).toContain('2 Killed')
       expect(container.textContent).toContain('1 Survived')
@@ -307,7 +307,7 @@ describe('Quality Evaluation & Visualization Components (UC-10)', () => {
         root.render(<ProvenanceAuditCard execution={mockCompleteExecution} />)
       })
 
-      expect(container.textContent).toContain('Source Provenance & Metric Integrity Audit (DoD)')
+      expect(container.textContent).toContain('Source provenance & metric integrity')
       expect(container.textContent).toContain('Non-Fabricated Provenance Verified')
       expect(container.textContent).toContain('solution_v1.py')
       expect(container.textContent).toContain('a9f24c3e80bd2e650d4b68f9ef94cb9d83df75796bfa8f16104bc1b519c5c2a1')
@@ -327,9 +327,9 @@ describe('Quality Evaluation & Visualization Components (UC-10)', () => {
       expect(container.querySelector('[data-testid="mutation-visualization-card"]')).not.toBeNull()
       expect(container.querySelector('[data-testid="assertion-quality-card"]')).not.toBeNull()
       expect(container.querySelector('[data-testid="provenance-audit-card"]')).not.toBeNull()
-      expect(container.textContent).toContain('Assertion Quality & Invariant Verification (UC-10)')
-      expect(container.textContent).toContain('Line Coverage Visualization (UC-10)')
-      expect(container.textContent).toContain('Mutation Testing & Fault Injection Analysis (UC-10)')
+      expect(container.textContent).toContain('Assertion quality & invariant checks')
+      expect(container.textContent).toContain('Line coverage')
+      expect(container.textContent).toContain('Mutation testing & fault analysis')
     })
   })
 
@@ -344,7 +344,7 @@ describe('Quality Evaluation & Visualization Components (UC-10)', () => {
       expect(container.textContent).toContain('Executed Test Cases (2)')
       expect(container.textContent).toContain('Sandbox Execution Logs')
 
-      // Click 'Quality Evaluation (UC-10)' tab
+      // Click 'Quality evaluation' tab
       const qualityTab = container.querySelector('[data-testid="tab-quality-evaluation"]')
       expect(qualityTab).not.toBeNull()
 

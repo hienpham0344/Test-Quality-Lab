@@ -7,9 +7,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProjectEditorPage } from '../../src/features/projects/ProjectEditorPage'
 import AppRoutes from '../../src/routes'
 
-HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
-HTMLDialogElement.prototype.close ??= function () { this.open = false }
-
 let container
 let root
 let fetchMock
@@ -128,7 +125,7 @@ describe('ProjectEditorPage', () => {
 
     await renderEditor('/projects/p-1')
     await vi.waitFor(() => {
-      expect(container.querySelector('h1').textContent).toBe('Edit project')
+      expect(container.querySelector('h1').textContent).toBe(mockProject.name)
     })
     const backLink = container.querySelector('a[href="/projects"]')
     expect(backLink.textContent.trim()).toBe('Back to projects')
@@ -144,7 +141,7 @@ describe('ProjectEditorPage', () => {
     const historyTab = [...container.querySelectorAll('button')].find((button) => button.textContent === 'History')
     await act(async () => historyTab.click())
     await vi.waitFor(() => expect(container.textContent).toContain('LLM Evaluator (Draft)'))
-    expect(historyTab.getAttribute('aria-pressed')).toBe('true')
+    expect(historyTab.getAttribute('aria-selected')).toBe('true')
     expect(container.textContent).toContain('Revision history')
   })
 
@@ -227,8 +224,8 @@ describe('ProjectEditorPage', () => {
     })
 
     await renderWorkspace()
-    await vi.waitFor(() => expect(container.querySelector('h1')?.textContent).toBe('Edit project'))
-    expect([...container.querySelectorAll('main button[aria-pressed]')].map((button) => button.textContent))
+    await vi.waitFor(() => expect(container.querySelector('h1')?.textContent).toBe(mockProject.name))
+    expect([...container.querySelectorAll('main button[role=tab]')].map((button) => button.textContent))
       .toEqual(['Project settings', 'History'])
     await vi.waitFor(() => expect(container.querySelector('#edit-project-name')?.value).toBe(mockProject.name))
     const nav = container.querySelector('nav[aria-label="Workspace"]')
@@ -240,15 +237,18 @@ describe('ProjectEditorPage', () => {
     await vi.waitFor(() => expect(container.querySelector('tbody')?.rows).toHaveLength(2))
     expect(container.querySelector('nav a[href="/projects/p-1/experiments"]')?.getAttribute('aria-current')).toBe('page')
     const [resultRow, draftRow] = container.querySelector('tbody').rows
-    expect([...resultRow.cells].slice(3).map((cell) => cell.textContent)).toEqual(['5', '4', '1'])
+    expect(resultRow.textContent).toContain('4 / 5 done')
+    expect(resultRow.textContent).toContain('1 failed')
     expect(resultRow.querySelector('time').dateTime).toBe(createdAt)
     expect(resultRow.querySelector('a').getAttribute('href')).toBe('/projects/p-1/results?experiment=e-1')
-    expect(draftRow.querySelector('a')).toBeNull()
+    expect(draftRow.querySelector('a').getAttribute('href')).toBe('/projects/p-1/experiments/new?experiment=e-2')
 
     const [status, order] = container.querySelectorAll('select')
     await act(async () => {
       status.value = 'DRAFT'
       status.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await act(async () => {
       order.value = 'asc'
       order.dispatchEvent(new Event('change', { bubbles: true }))
     })
@@ -269,7 +269,7 @@ describe('ProjectEditorPage', () => {
     const retry = [...container.querySelectorAll('button')].find((button) => button.textContent === 'Try again')
     await act(async () => retry.click())
     await vi.waitFor(() => expect(container.textContent).toContain('No experiments yet'))
-    expect(container.querySelector('section a[href="/projects/p-1/experiments/new"]')).not.toBeNull()
+    expect(container.querySelector('header a[href="/projects/p-1/experiments/new"]')).not.toBeNull()
     expect(attempts).toBe(2)
   })
 
@@ -290,7 +290,7 @@ describe('ProjectEditorPage', () => {
     await act(async () => button('History').click())
     await act(async () => button('Discard changes').click())
     expect(container.querySelector('dialog')).toBeNull()
-    expect(button('History').getAttribute('aria-pressed')).toBe('true')
+    expect(button('History').getAttribute('aria-selected')).toBe('true')
     await act(async () => button('Project settings').click())
     expect(container.querySelector('#edit-project-name').value).toBe(mockProject.name)
     expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true)
@@ -467,7 +467,7 @@ describe('ProjectEditorPage', () => {
     await renderWorkspace('/projects/p-1?tab=executions')
 
     await vi.waitFor(() => {
-      expect(container.textContent).toContain('Sandbox Security Gate & Untrusted Execution Policy (UC-08)')
+      expect(container.textContent).toContain('Sandbox execution policy')
       expect(container.textContent).toContain('Execution Runs')
       expect(container.querySelector('[data-testid="trigger-new-run-btn"]')).not.toBeNull()
     })

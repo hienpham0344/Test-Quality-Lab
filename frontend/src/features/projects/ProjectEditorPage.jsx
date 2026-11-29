@@ -5,7 +5,9 @@ import { AuthApiError } from '../../services/api'
 import { useCreateProject, useProject, useProjectHistory, useUpdateProject } from './queries'
 import { projectErrorMessage, projectFieldErrors } from './messages'
 import { Badge } from '../../components/common'
+import { Modal } from '../../components/common/Modal'
 import { ProjectBackLink } from '../../components/projects/ProjectBackLink'
+import { ProjectSummary } from './ProjectSummary'
 import { ProjectHistoryList } from '../../components/projects/ProjectHistoryList'
 import { formatDate } from '../../lib/format-date'
 
@@ -15,24 +17,11 @@ const projectTabs = [
 ]
 
 function UnsavedChangesDialog({ onKeepEditing, onDiscard }) {
-  const dialog = useRef(null)
   const keepEditing = useRef(null)
 
-  useEffect(() => {
-    const element = dialog.current
-    const previous = document.activeElement
-    element.showModal()
-    keepEditing.current.focus()
-    return () => {
-      element.close()
-      if (previous?.isConnected) previous.focus()
-    }
-  }, [])
-
   return (
-    <dialog ref={dialog} role="dialog" aria-modal="true" aria-labelledby="unsaved-heading"
-      aria-describedby="unsaved-description" onCancel={(event) => { event.preventDefault(); onKeepEditing() }}
-      className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-md rounded-xl border border-slate-700 bg-slate-900 p-5 text-slate-100 shadow-xl backdrop:bg-slate-950/80 sm:p-6">
+    <Modal labelledBy="unsaved-heading" describedBy="unsaved-description" onClose={onKeepEditing}
+      initialFocusRef={keepEditing} className="max-w-md border-slate-700 p-5 sm:p-6">
       <h2 id="unsaved-heading" className="text-base font-semibold text-white">Discard unsaved changes?</h2>
       <p id="unsaved-description" className="mt-2 text-sm text-slate-300">Your edits to this project have not been saved.</p>
       <div className="mt-5 flex flex-wrap justify-end gap-2">
@@ -41,7 +30,7 @@ function UnsavedChangesDialog({ onKeepEditing, onDiscard }) {
         <button type="button" onClick={onDiscard}
           className="min-h-11 rounded-lg bg-rose-700 px-3 text-sm font-medium text-white hover:bg-rose-600 focus-visible:outline-2 focus-visible:outline-rose-300">Discard changes</button>
       </div>
-    </dialog>
+    </Modal>
   )
 }
 
@@ -305,7 +294,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
       <header className="min-w-0 space-y-2">
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-2xl font-semibold tracking-tight text-white">
-            {mode === 'create' ? 'Create new project' : 'Edit project'}
+            {mode === 'create' ? 'Create new project' : (project?.name || 'Project details')}
           </h1>
           {project && <Badge variant="info">Revision {project.current_revision}</Badge>}
         </div>
@@ -326,20 +315,30 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
 
       {/* Mode navigation tabs for edit mode */}
       {mode === 'edit' && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-2">
-          {projectTabs.map(([tab, label]) => (
-            <button key={tab} type="button" onClick={() => handleTabChange(tab)} aria-pressed={activeTab === tab}
-              className={`min-h-10 cursor-pointer rounded-lg px-4 py-2 text-sm font-medium transition focus-visible:outline-2 focus-visible:outline-indigo-300 ${
-                activeTab === tab ? 'border border-slate-700 bg-slate-800 text-white shadow-sm' : 'text-slate-400 hover:bg-slate-900/60 hover:text-slate-200'
-              }`}>
+        <div role="tablist" aria-label="Project details" className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-2">
+          {projectTabs.map(([tab, label], index) => (
+            <button key={tab} id={`project-tab-${tab}`} type="button" role="tab"
+              aria-selected={activeTab === tab} aria-controls={`project-panel-${tab}`}
+              tabIndex={activeTab === tab ? 0 : -1} onClick={() => handleTabChange(tab)}
+              onKeyDown={(event) => {
+                const target = { ArrowLeft: (index + 1) % 2, ArrowRight: (index + 1) % 2, Home: 0, End: 1 }[event.key]
+                if (target === undefined) return
+                event.preventDefault()
+                const next = projectTabs[target][0]
+                document.getElementById(`project-tab-${next}`)?.focus()
+                handleTabChange(next)
+              }}
+              className={`min-h-10 rounded-lg px-4 py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-indigo-300 ${activeTab === tab ? 'bg-slate-800 text-white' : 'text-slate-400 hover:bg-slate-900'}`}>
               {label}
             </button>
           ))}
         </div>
       )}
 
+      {mode === 'edit' && activeTab !== 'history' && <div id="project-panel-history" role="tabpanel" aria-labelledby="project-tab-history" hidden />}
+      {mode === 'edit' && activeTab !== 'settings' && <div id="project-panel-settings" role="tabpanel" aria-labelledby="project-tab-settings" hidden />}
       {mode === 'edit' && activeTab === 'history' && (
-        <section aria-labelledby="revision-history-title" className="rounded-xl border border-slate-800 bg-slate-900">
+        <section role="tabpanel" id="project-panel-history" aria-labelledby="project-tab-history" className="rounded-xl border border-slate-800 bg-slate-900">
           <h2 id="revision-history-title" className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">
             <History size={17} aria-hidden="true" className="text-indigo-300" /> Revision history
           </h2>
@@ -356,7 +355,8 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
 
       {/* Tab: Settings (or create mode) */}
       {(mode === 'create' || activeTab === 'settings') && (
-        <div className={project ? 'grid items-start gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]' : ''}>
+        <div role={mode === 'edit' ? 'tabpanel' : undefined} id={mode === 'edit' ? 'project-panel-settings' : undefined}
+          aria-labelledby={mode === 'edit' ? 'project-tab-settings' : undefined} className={project ? 'grid items-start gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]' : ''}>
           <section aria-labelledby="project-settings-title" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900">
             <h2 id="project-settings-title" className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">
               <Settings2 size={17} aria-hidden="true" className="text-indigo-300" /> Project settings
@@ -443,6 +443,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
                   </p>
                 )}
                 <div className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-800 pt-4">
+                  {mode === 'edit' && isChanged && <span className="self-center text-sm text-amber-200">Unsaved changes</span>}
                   {mode === 'edit' ? (
                     <button
                       type="button"
@@ -478,25 +479,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
             </div>
           </section>
 
-          {project && (
-            <div className="min-w-0 space-y-5">
-              <section aria-labelledby="project-metadata-title" className="rounded-xl border border-slate-800 bg-slate-900">
-                <h2 id="project-metadata-title" className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">
-                  <Info size={17} aria-hidden="true" className="text-indigo-300" /> Project metadata
-                </h2>
-                <dl className="divide-y divide-slate-800 px-4 text-sm sm:px-5">
-                  {project.id && (
-                    <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 py-3">
-                      <dt className="text-slate-400">Project ID</dt>
-                      <dd className="break-all font-mono text-xs text-slate-200">{project.id}</dd>
-                    </div>
-                  )}
-                </dl>
-              </section>
-
-
-            </div>
-          )}
+          {project && <ProjectSummary project={project} session={session} onRefresh={onRefresh} />}
         </div>
       )}
     </section>

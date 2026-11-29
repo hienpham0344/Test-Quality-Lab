@@ -338,6 +338,11 @@ export async function listProjectExperiments(accessToken, projectId, { status, o
   return { items: data, total: totalFrom(headers, data.length) }
 }
 
+export function getProjectExperiment(accessToken, projectId, experimentId, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/experiments/${encodeURIComponent(experimentId)}`
+  return request(path, { accessToken, signal })
+}
+
 export async function listExperimentSnapshots(accessToken, projectId, experimentId, signal) {
   const path = `/projects/${encodeURIComponent(projectId)}/experiments/${encodeURIComponent(experimentId)}/snapshots`
   const data = await request(path, { accessToken, signal })

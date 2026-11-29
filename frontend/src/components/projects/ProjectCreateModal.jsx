@@ -1,5 +1,6 @@
 import { ArrowLeft, Plus, X } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
+import { Modal } from '../common/Modal'
 
 export function ProjectCreateModal({ duplicate, onClose, onCreate, isCreating, error }) {
   const [name, setName] = useState(() => duplicate
@@ -7,33 +8,7 @@ export function ProjectCreateModal({ duplicate, onClose, onCreate, isCreating, e
   const [description, setDescription] = useState(duplicate?.description ?? '')
   const [touched, setTouched] = useState(false)
   const [editedFields, setEditedFields] = useState({})
-  const dialogRef = useRef(null)
   const nameInputRef = useRef(null)
-
-  useEffect(() => {
-    const dialog = dialogRef.current
-    const previousFocus = document.activeElement
-    dialog.showModal()
-    nameInputRef.current.focus()
-    return () => {
-      dialog.close()
-      if (previousFocus?.isConnected) previousFocus.focus()
-    }
-  }, [])
-
-  function handleTab(event) {
-    if (event.key !== 'Tab') return
-    const controls = dialogRef.current.querySelectorAll('button:enabled, input:enabled, textarea:enabled')
-    const first = controls[0]
-    const last = controls[controls.length - 1]
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault()
-      last.focus()
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault()
-      first.focus()
-    }
-  }
 
   const trimmedName = name.trim()
   const trimmedDescription = description.trim()
@@ -60,18 +35,8 @@ export function ProjectCreateModal({ duplicate, onClose, onCreate, isCreating, e
   }
 
   return (
-    <dialog
-      ref={dialogRef}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="modal-title"
-      onCancel={(event) => {
-        event.preventDefault()
-        if (!isCreating) onClose()
-      }}
-      onKeyDown={handleTab}
-      className="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 text-slate-100 shadow-2xl backdrop:bg-slate-950/80"
-    >
+    <Modal labelledBy="modal-title" onClose={onClose} dismissible={!isCreating}
+      initialFocusRef={nameInputRef} className="max-w-lg border-slate-700">
       <div className="space-y-6 p-6 md:p-8">
         <div className="flex items-center justify-between border-b border-slate-800 pb-4">
           <h2 id="modal-title" className="text-xl font-bold text-white tracking-tight">
@@ -178,7 +143,7 @@ export function ProjectCreateModal({ duplicate, onClose, onCreate, isCreating, e
           </div>
         </form>
       </div>
-    </dialog>
+    </Modal>
   )
 }
 
