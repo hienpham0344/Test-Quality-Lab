@@ -107,6 +107,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
       setNameTouched(false)
       setSaveStatus('idle')
       setSaveErrorMessage(null)
+      setSaveFieldErrors({})
       setHydratedProjectId(projectId)
     }
   }, [projectQuery.data, mode, projectId, hydratedProjectId])
@@ -124,8 +125,10 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
   const isValid = trimmedName.length >= 1 && trimmedName.length <= 120 && description.length <= 2000
 
   // Change detection for edit mode
-  const isChanged = mode === 'edit' && projectQuery.data
-    ? trimmedName !== projectQuery.data.name || (description.trim() || null) !== (projectQuery.data.description || null)
+  const isChanged = mode === 'edit'
+    ? projectLoaded && hydratedProjectId === projectId && (
+      trimmedName !== projectQuery.data.name || (description.trim() || null) !== (projectQuery.data.description || null)
+    )
     : true
   const guardEdits = mode === 'edit' && projectLoaded && hydratedProjectId === projectId && isChanged
 

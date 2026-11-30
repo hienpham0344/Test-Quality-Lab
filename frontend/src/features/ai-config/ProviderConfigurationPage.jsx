@@ -84,6 +84,8 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
   const queryClient = useQueryClient()
   const secretInput = useRef(null)
   const activeAction = useRef(null)
+  const latestSession = useRef(session)
+  latestSession.current = session
   const [provider, setProvider] = useState('')
   const [model, setModel] = useState('')
   const [params, setParams] = useState(defaultParams)
@@ -99,12 +101,20 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
   const configsKey = ['private', 'ai-configs', projectId]
   const queryOptions = { enabled, retry: false, gcTime: 0 }
 
-  function request(call, signal) {
+  function request(call, signal, onAttemptedSession) {
     const callWithToken = (token) => {
       signal.throwIfAborted()
       return call(token)
     }
-    return onRefresh ? withSessionRefresh(session, onRefresh, callWithToken) : callWithToken(session.accessToken)
+    const refreshSession = onRefresh && (async (staleSession) => {
+      const refreshed = await onRefresh(staleSession)
+      if (refreshed?.accessToken) {
+        latestSession.current = refreshed
+        onAttemptedSession?.(refreshed)
+      }
+      return refreshed
+    })
+    return refreshSession ? withSessionRefresh(session, refreshSession, callWithToken) : callWithToken(session.accessToken)
   }
 
   const providersQuery = useQuery({
@@ -127,7 +137,7 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
     if (!expired) return
     secretInput.current.value = ''
     setShowSecret(false)
-    onExpire?.(session)
+    onExpire?.(latestSession.current)
   }, [expired, onExpire, session])
 
   useLayoutEffect(() => {
@@ -169,8 +179,9 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
     setPending(true)
     setMessage(null)
 
+    let attemptedSession = session
     try {
-      const result = await request((token) => call(token, signal), signal)
+      const result = await request((token) => call(token, signal), signal, (refreshed) => { attemptedSession = refreshed })
       if (signal.aborted) return
       onSuccess?.()
       await queryClient.cancelQueries({ queryKey: configsKey, exact: true })
@@ -182,7 +193,7 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
       if (signal.aborted) return
       if (isApiError(error, 401)) {
         clearSecret()
-        onExpire?.(session)
+        onExpire?.(attemptedSession)
         setMessage({ error: true, text: 'Your session has expired. Sign in again.' })
       } else if (action !== 'delete' && isVaultUnavailable(error)) {
         setActionVaultError(true)

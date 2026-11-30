@@ -337,7 +337,8 @@ describe('AI provider configuration', () => {
   })
 
   it('calls onExpire after a refreshed save still returns 401 and clears the key', async () => {
-    const onRefresh = vi.fn(async () => ({ accessToken: 'refreshed-token' }))
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
     handleRequest = (_pathname, request) => request.method === 'PUT' ? response(unauthorized, 401) : undefined
     await renderPage({ session, onRefresh, onExpire })
     await waitFor(() => expect(get('article')).not.toBeNull())
@@ -346,7 +347,7 @@ describe('AI provider configuration', () => {
     await submit()
     expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
     expect(requests('PUT').map(([, request]) => request.headers.Authorization)).toEqual(['Bearer test-token', 'Bearer refreshed-token'])
-    expect(onExpire).toHaveBeenCalledExactlyOnceWith(session)
+    expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
     expect(get('#ai-secret').value).toBe('')
   })
 

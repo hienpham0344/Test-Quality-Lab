@@ -44,12 +44,12 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function renderPage(search = '') {
+async function renderPage(search = '', onRefresh) {
   await act(async () => root.render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[`/projects/demo-project/generation${search}`]}>
         <Routes>
-          <Route path="/projects/:projectId/generation" element={<GenerationProgressPage session={session} onExpire={onExpire} />} />
+          <Route path="/projects/:projectId/generation" element={<GenerationProgressPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -308,5 +308,32 @@ describe('Generation progress (#42)', () => {
     await act(async () => [...container.querySelectorAll('header button')].find((button) => button.textContent.trim() === 'Refresh').click())
     await vi.waitFor(() => expect(onExpire).toHaveBeenCalledWith(session))
     expect(postCalls()).toHaveLength(0)
+  })
+
+  it('refreshes once on 401 and expires the refreshed session if the retry still returns 401', async () => {
+    const refreshed = { accessToken: 'fresh-token' }
+    const onRefresh = vi.fn().mockResolvedValue(refreshed)
+    fetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(progress())
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    await renderPage('', onRefresh)
+    await vi.waitFor(() => expect(get('#generation-snapshot')).not.toBeNull())
+    expect(onRefresh).toHaveBeenCalledWith(session)
+    expect(onExpire).not.toHaveBeenCalled()
+    await act(async () => [...container.querySelectorAll('header button')].find((button) => button.textContent.trim() === 'Refresh').click())
+    await vi.waitFor(() => expect(onExpire).toHaveBeenCalledWith(refreshed))
+  })
+
+  it('preselects a retryable broker-failed snapshot from the URL', async () => {
+    const failedEnqueue = {
+      ...job, celery_task_id: null,
+      error_summary: { code: 'BROKER_ENQUEUE_FAILED', message: 'Broker unavailable' },
+    }
+    fetchMock.mockResolvedValueOnce(progress([], [{ ...approved, can_start: false }], [failedEnqueue]))
+    await renderPage('?snapshot=approved-1')
+    await vi.waitFor(() => expect(get('#generation-snapshot')?.value).toBe(approved.id))
+    expect(get('button[type=submit]').disabled).toBe(false)
   })
 })

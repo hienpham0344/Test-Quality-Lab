@@ -1,11 +1,11 @@
 import { ListSkeleton } from '../../components/common/ListSkeleton'
 import { Activity, AlertCircle, Play, RefreshCw } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
 import { formatDate } from '../../lib/format-date'
-import { AuthApiError, cancelGenerationJob, getGenerationProgress, startGeneration } from '../../services/api'
+import { AuthApiError, cancelGenerationJob, getGenerationProgress, startGeneration, withSessionRefresh } from '../../services/api'
 
 const statuses = {
   QUEUED: ['Queued', 'text-slate-300'],
@@ -27,7 +27,7 @@ function JobTime({ value }) {
   return <time dateTime={timestamp}>{formatDate(timestamp)}</time>
 }
 
-function GenerationJobs({ jobs, snapshots, projectId, session, onExpire, refetch }) {
+function GenerationJobs({ jobs, snapshots, projectId, requestAuthed, refetch }) {
   const [confirmation, setConfirmation] = useState(null)
   const [pendingJobId, setPendingJobId] = useState(null)
   const [feedback, setFeedback] = useState(null)
@@ -40,13 +40,14 @@ function GenerationJobs({ jobs, snapshots, projectId, session, onExpire, refetch
     setPendingJobId(job.id)
     setFeedback(null)
     try {
-      await cancelGenerationJob(session.accessToken, projectId, job.id, confirmation.reason)
+      await requestAuthed((token) => cancelGenerationJob(token, projectId, job.id, confirmation.reason))
       setConfirmation(null)
       setFeedback({ message: 'Generation job cancelled.' })
       await refetch()
     } catch (error) {
-      if (error instanceof AuthApiError && error.status === 401) onExpire(session)
-      else if (error instanceof AuthApiError && error.status === 409) {
+      if (error instanceof AuthApiError && error.status === 401) {
+        // Session expiry already notified by requestAuthed.
+      } else if (error instanceof AuthApiError && error.status === 409) {
         setConfirmation(null)
         setFeedback({ error: true, message: error.message })
         await refetch()
@@ -126,7 +127,7 @@ function GenerationJobs({ jobs, snapshots, projectId, session, onExpire, refetch
   )
 }
 
-function GenerationDashboard({ projectId, session, onExpire }) {
+function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
   const [paused, setPaused] = useState(false)
   const [statusFilter, setStatusFilter] = useState('all')
   const [grouped, setGrouped] = useState(false)
@@ -136,9 +137,25 @@ function GenerationDashboard({ projectId, session, onExpire }) {
   const [feedback, setFeedback] = useState(null)
   const submitting = useRef(false)
   const [requestIds, setRequestIds] = useState(() => new Map())
+
+  async function requestAuthed(call) {
+    let attemptedSession = session
+    const refreshSession = onRefresh && (async (staleSession) => {
+      const refreshed = await onRefresh(staleSession)
+      if (refreshed?.accessToken) attemptedSession = refreshed
+      return refreshed
+    })
+    try {
+      return await withSessionRefresh(session, refreshSession, call)
+    } catch (error) {
+      if (error instanceof AuthApiError && error.status === 401) onExpire?.(attemptedSession)
+      throw error
+    }
+  }
+
   const query = useQuery({
     queryKey: ['private', 'generation', projectId],
-    queryFn: ({ signal }) => getGenerationProgress(session.accessToken, projectId, signal),
+    queryFn: ({ signal }) => requestAuthed((token) => getGenerationProgress(token, projectId, signal)),
     refetchInterval: ({ state }) => paused || [401, 403, 404, 501].includes(state.error?.status) ? false : 5000,
     refetchOnWindowFocus: !paused,
     refetchOnReconnect: !paused,
@@ -146,9 +163,6 @@ function GenerationDashboard({ projectId, session, onExpire }) {
     gcTime: 0,
   })
   const expired = query.error instanceof AuthApiError && query.error.status === 401
-  useEffect(() => {
-    if (expired) onExpire(session)
-  }, [expired, onExpire, session])
 
   const dashboard = query.data
   const runs = dashboard?.runs ?? []
@@ -160,7 +174,7 @@ function GenerationDashboard({ projectId, session, onExpire }) {
   ).map((job) => [job.snapshot_id, job]))
   const snapshots = approvedSnapshots.filter(({ id, can_start }) => can_start === true || retryableJobs.has(id))
   const linkedSnapshotId = searchParams.get('snapshot')
-  const linkedSnapshot = approvedSnapshots.find(({ id, can_start }) => id === linkedSnapshotId && can_start === true)
+  const linkedSnapshot = snapshots.find(({ id }) => id === linkedSnapshotId)
   const snapshot = snapshots.find(({ id }) => id === (snapshotId ?? linkedSnapshot?.id))
   const retryJob = retryableJobs.get(snapshot?.id)
   const canStart = query.isSuccess && dashboard.launch_enabled && Boolean(snapshot)
@@ -194,15 +208,16 @@ function GenerationDashboard({ projectId, session, onExpire }) {
         ? previousRequestId
         : crypto.randomUUID())
       setRequestIds(new Map(requestIds).set(snapshot.id, requestId))
-      await startGeneration(session.accessToken, projectId, snapshot.id, requestId)
+      await requestAuthed((token) => startGeneration(token, projectId, snapshot.id, requestId))
       const remaining = new Map(requestIds)
       remaining.delete(snapshot.id)
       setRequestIds(remaining)
       setFeedback({ message: 'Generation job accepted. Run statuses are available below.' })
       await query.refetch()
     } catch (error) {
-      if (error instanceof AuthApiError && error.status === 401) onExpire(session)
-      else {
+      if (error instanceof AuthApiError && error.status === 401) {
+        // Session expiry already notified by requestAuthed.
+      } else {
         const message = error instanceof AuthApiError && error.status < 500
           ? error.message
           : 'Could not confirm the start request. Try again to check the same request.'
@@ -290,7 +305,7 @@ function GenerationDashboard({ projectId, session, onExpire }) {
           </section>
 
           <GenerationJobs jobs={jobs} snapshots={approvedSnapshots} projectId={projectId}
-            session={session} onExpire={onExpire} refetch={query.refetch} />
+            requestAuthed={requestAuthed} refetch={query.refetch} />
 
           <section aria-labelledby="generation-runs" className="rounded-xl border border-slate-800 bg-slate-900">
             <h2 id="generation-runs" className="flex items-center gap-2 border-b border-slate-800 p-4 text-base font-semibold text-white sm:px-5">

@@ -270,7 +270,13 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
     setOperation(action)
     setFeedback(null)
 
-    const request = (call) => withSessionRefresh(session, onRefresh, call)
+    let attemptedSession = session
+    const refreshSession = onRefresh && (async (staleSession) => {
+      const refreshed = await onRefresh(staleSession)
+      if (refreshed?.accessToken) attemptedSession = refreshed
+      return refreshed
+    })
+    const request = (call) => withSessionRefresh(session, refreshSession, call)
     const validate = async () => {
       const result = await request((token) => validateExperimentConfig(token, projectId, payload.config, signal))
       if (!signal.aborted) setValidation({ configKey, result })
@@ -278,7 +284,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
     }
     const showApiError = (error) => {
       if (signal.aborted) return
-      if (statusIs(error, 401)) onExpire?.(session)
+      if (statusIs(error, 401)) onExpire?.(attemptedSession)
       const fallback = {
         validate: 'Could not validate the experiment.',
         save: 'Could not save the experiment draft.',

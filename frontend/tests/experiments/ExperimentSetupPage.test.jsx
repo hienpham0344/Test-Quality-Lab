@@ -450,7 +450,8 @@ describe('Experiment setup wizard', () => {
 
   it('refreshes a 401 once and calls onExpire if the action is still unauthorized', async () => {
     const validate = vi.fn(() => apiError(401, 'AUTH_REQUIRED', 'Session expired'))
-    const onRefresh = vi.fn(async () => ({ accessToken: 'refreshed-token' }))
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
     intercept('/experiments/validate', validate)
     await renderWizard('/projects/project-1/experiments/new?experiment=draft-1', onRefresh)
     await vi.waitFor(() => expect(get('input[type=checkbox]:checked')).not.toBeNull())
@@ -461,7 +462,7 @@ describe('Experiment setup wizard', () => {
     expect(validate.mock.calls.map(([options]) => options.headers.Authorization)).toEqual([
       'Bearer example-token', 'Bearer refreshed-token',
     ])
-    expect(onExpire).toHaveBeenCalledExactlyOnceWith(session)
+    expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
   })
 
   it('retries a source list error and handles an expired session', async () => {
