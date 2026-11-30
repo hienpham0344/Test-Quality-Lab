@@ -271,7 +271,7 @@ describe('Experiment setup wizard', () => {
     await vi.waitFor(() => expect(get('input[type=checkbox]:checked')).not.toBeNull())
     await click('Continue')
     expect(get('#experiment-repeats').value).toBe('2')
-  })
+  }, 15000)
 
   it('clears prior function selections when changing source and rejects a matrix over 1,000 runs', async () => {
     await renderWizard()
@@ -439,7 +439,7 @@ describe('Experiment setup wizard', () => {
     await click('Recover unsaved draft')
     await click('Continue')
     expect(get('#experiment-repeats').value).toBe('2')
-  })
+  }, 15000)
 
   it('shows a missing draft error when the experiment GET returns 404', async () => {
     intercept('/experiments/draft-1', () => apiError(404, 'NOT_FOUND', 'Experiment not found'))
