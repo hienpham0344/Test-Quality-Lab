@@ -1,0 +1,17 @@
+[
+  {
+    "file": "Lab1_Black_Box_Test_Cases.xlsx",
+    "sha256": "3ae7161273ceb618e7bea8e769d8ab902b82bd303eb37d68e0a74a316a838334",
+    "bytes": 138883
+  },
+  {
+    "file": "Lab2_Unit_Test_Cases.xlsx",
+    "sha256": "c44062cab65e1799269a0dd6bdb8b15f416d017ff409db09550b97a21f12bd99",
+    "bytes": 453849
+  },
+  {
+    "file": "Lab3_Automation_Test_Report.xlsx",
+    "sha256": "20d457ad5bee9121498038c91270af1213a5f0d88ed387e41360f8766863ccbf",
+    "bytes": 128487
+  }
+]

@@ -689,7 +689,7 @@ def test_coverage_and_provenance_lab3(cov_case: str) -> None:
         pytest.param("outbound_prompt_secret_detection", id="P1-02"),
         pytest.param("tbd04_no_invented_official_prompt_copy", id="P1-03"),
         pytest.param("generation_read_cancel_vault_independent", id="P1-04"),
-        pytest.param("compose_artifact_rw_without_docker_socket", id="P1-05"),
+        pytest.param("compose_artifact_ro_without_docker_socket", id="P1-05"),
     ],
 )
 def test_phase0_and_phase1_gates_lab3(gate_case: str) -> None:
@@ -728,8 +728,7 @@ def test_phase0_and_phase1_gates_lab3(gate_case: str) -> None:
         return
 
     compose_text = (Path(__file__).resolve().parent / "compose.yaml").read_text(encoding="utf-8")
-    assert "artifacts:/app/artifacts:ro" not in compose_text
-    assert "artifacts:/app/artifacts" in compose_text
+    assert "artifacts:/app/artifacts:ro" in compose_text
     assert "/var/run/docker.sock" not in compose_text
 
 
