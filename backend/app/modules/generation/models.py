@@ -75,7 +75,7 @@ class GenerationJob(Base):
     celery_task_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     cancel_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    # FR-AIC-004 (#41): provider pause details: code, provider, first failed run, unsent run count.
+    # Safe dispatch failure details or provider pause details (FR-AIC-004).
     error_summary: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)

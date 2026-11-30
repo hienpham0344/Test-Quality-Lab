@@ -4,8 +4,10 @@ import hashlib
 import json
 import uuid
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from sqlalchemy import select
@@ -28,7 +30,12 @@ from app.modules.ai_config.service import AIConfigService
 from app.modules.audit.service import AuditAction, AuditService
 from app.modules.experiments.models import ExperimentSnapshot
 from app.modules.generation.artifacts import check_generated_output
-from app.modules.generation.errors import RunErrorClass, RunErrorCode, classify_run_error
+from app.modules.generation.errors import (
+    ProviderErrorKind,
+    RunErrorClass,
+    RunErrorCode,
+    classify_run_error,
+)
 from app.modules.generation.models import (
     ACTIVE_JOB_STATUSES,
     TERMINAL_JOB_STATUSES,
@@ -56,6 +63,14 @@ from app.modules.prompts.renderer import SafePromptRenderer, normalize_newlines
 
 RETRY_AFTER_DEFAULT_SECONDS = 5.0
 RETRY_AFTER_MAX_SECONDS = 300.0
+BROKER_ENQUEUE_FAILED = "BROKER_ENQUEUE_FAILED"
+
+# SQLite ignores FOR UPDATE, including in shared-connection test databases.
+_sqlite_launch_lock = Lock()
+
+
+class PromptSecretDetected(Exception):
+    pass
 
 
 class TransientGenerationError(Exception):
@@ -254,6 +269,20 @@ class GenerationService:
         project_id: uuid.UUID,
         payload: GenerationStartInput,
     ) -> GenerationLaunchOutput:
+        lock = _sqlite_launch_lock if self.db.get_bind().dialect.name == "sqlite" else nullcontext()
+        with lock:
+            try:
+                return self._start_generation(owner_id, project_id, payload)
+            except Exception:
+                self.db.rollback()
+                raise
+
+    def _start_generation(
+        self,
+        owner_id: uuid.UUID,
+        project_id: uuid.UUID,
+        payload: GenerationStartInput,
+    ) -> GenerationLaunchOutput:
         self._require_project(owner_id, project_id)
         clean_request_id = payload.request_id.strip()
         if not clean_request_id:
@@ -263,20 +292,19 @@ class GenerationService:
                 {"request_id": "Must contain at least 1 non-whitespace character"},
             )
 
+        # Serialize the request-id and active-job checks with creation on PostgreSQL.
+        snapshot = self.db.scalar(
+            select(ExperimentSnapshot)
+            .where(
+                ExperimentSnapshot.project_id == project_id,
+                ExperimentSnapshot.id == payload.snapshot_id,
+            )
+            .with_for_update()
+        )
+
         existing = self.repo.get_job_by_request_id(project_id, clean_request_id)
         if existing is not None:
-            if existing.snapshot_id != payload.snapshot_id:
-                raise AppError(
-                    ErrorCode.GENERATION_CONFLICT,
-                    "request_id was already used for a different snapshot",
-                    {"request_id": "Already bound to another snapshot_id"},
-                )
-            existing_runs = self.repo.list_job_runs(existing.id)
-            return self._to_launch_output(
-                existing, run_count=len(existing_runs), deduplicated=True
-            )
-
-        snapshot = self.repo.get_project_snapshot(project_id, payload.snapshot_id)
+            return self._retry_launch(existing, payload.snapshot_id)
         if snapshot is None:
             raise AppError(ErrorCode.NOT_FOUND, "Experiment snapshot not found")
 
@@ -372,33 +400,67 @@ class GenerationService:
             self.db.rollback()
             raced = self.repo.get_job_by_request_id(project_id, clean_request_id)
             if raced is not None:
-                if raced.snapshot_id != payload.snapshot_id:
-                    raise AppError(
-                        ErrorCode.GENERATION_CONFLICT,
-                        "request_id was already used for a different snapshot",
-                        {"request_id": "Already bound to another snapshot_id"},
-                    ) from None
-                raced_runs = self.repo.list_job_runs(raced.id)
-                return self._to_launch_output(
-                    raced, run_count=len(raced_runs), deduplicated=True
-                )
+                return self._retry_launch(raced, payload.snapshot_id)
             raise
 
-        if self.enqueue_fn is not None:
-            task_id = self.enqueue_fn(job.id)
-            self.db.expire_all()
-            refreshed = self.repo.get_project_job(project_id, job.id)
-            if refreshed is not None:
-                if task_id and refreshed.celery_task_id is None:
-                    refreshed.celery_task_id = str(task_id)
-                    self.db.commit()
-                    self.db.refresh(refreshed)
-                return self._to_launch_output(
-                    refreshed, run_count=len(run_rows), deduplicated=False
-                )
+        return self._dispatch_launch(job_id, len(run_rows), deduplicated=False)
 
-        self.db.refresh(job)
-        return self._to_launch_output(job, run_count=len(run_rows), deduplicated=False)
+    def _retry_launch(
+        self, job: GenerationJob, snapshot_id: uuid.UUID
+    ) -> GenerationLaunchOutput:
+        if job.snapshot_id != snapshot_id:
+            raise AppError(
+                ErrorCode.GENERATION_CONFLICT,
+                "request_id was already used for a different snapshot",
+                {"request_id": "Already bound to another snapshot_id"},
+            )
+        job_id = job.id
+        run_count = len(self.repo.list_job_runs(job_id))
+        self.db.commit()
+        return self._dispatch_launch(job_id, run_count, deduplicated=True)
+
+    def _dispatch_launch(
+        self, job_id: uuid.UUID, run_count: int, *, deduplicated: bool
+    ) -> GenerationLaunchOutput:
+        # Lock the committed job so simultaneous retries cannot both publish it.
+        job = self.db.scalar(
+            select(GenerationJob)
+            .where(GenerationJob.id == job_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        if job is None:
+            raise AppError(ErrorCode.NOT_FOUND, "Generation job not found")
+        if (
+            self.enqueue_fn is not None
+            and job.status == GenerationJobStatus.QUEUED.value
+            and job.celery_task_id is None
+        ):
+            try:
+                task_id = self.enqueue_fn(job_id)
+            except Exception:
+                message = "Could not enqueue the generation job. Retry with the same request_id."
+                now = utcnow()
+                job.error_summary = {
+                    "code": BROKER_ENQUEUE_FAILED,
+                    "message": message,
+                    "occurred_at": _iso_utc(now),
+                }
+                job.updated_at = now
+                self.db.commit()
+                raise AppError(ErrorCode.SERVICE_UNAVAILABLE, message) from None
+
+            # An eager worker may have updated the job during enqueue.
+            self.db.refresh(job)
+            if task_id and job.celery_task_id is None:
+                job.celery_task_id = str(task_id)
+                if (job.error_summary or {}).get("code") == BROKER_ENQUEUE_FAILED:
+                    job.error_summary = None
+                    job.updated_at = utcnow()
+
+        result = self._to_launch_output(job, run_count=run_count, deduplicated=deduplicated)
+        self.db.commit()
+        return result
 
     def cancel_job(
         self,
@@ -653,6 +715,10 @@ class GenerationExecutionService:
                 if raw_secret:
                     extra_secrets.append(raw_secret)
 
+                combined_prompt = f"{system_prompt or ''}\n{user_prompt}"
+                if redact_secrets(combined_prompt, extra_secrets=extra_secrets) != combined_prompt:
+                    raise PromptSecretDetected("Rendered prompt contains a credential or secret.")
+
                 adapter = self.registry.get(run.provider)
                 llm_res = adapter.generate(
                     LLMRequest(
@@ -721,7 +787,11 @@ class GenerationExecutionService:
 
             except Exception as exc:
                 err_at = utcnow()
-                error = classify_run_error(exc)
+                error = (
+                    RunErrorClass(ProviderErrorKind.PROMPT, "prompt", "PROMPT_SECRET_DETECTED", False)
+                    if isinstance(exc, PromptSecretDetected)
+                    else classify_run_error(exc)
+                )
                 raw_msg = exc.message if isinstance(exc, AppError) else str(exc)
                 err_payload = _build_sanitized_error(
                     stage=error.stage,

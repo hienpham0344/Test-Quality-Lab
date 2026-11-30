@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, notifyManager } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
@@ -11,18 +11,23 @@ const queryKey = ['private', 'generation', 'demo-project']
 const approved = { id: 'approved-1', name: 'Coverage baseline', run_count: 2, can_start: true }
 const unavailable = { id: 'draft-1', name: 'Draft', run_count: 2, can_start: false }
 const run = { id: 'run-1', function_name: 'add', model: 'example-model', strategy: 'L1', repeat: 1 }
+const job = {
+  id: 'job-1', snapshot_id: approved.id, request_id: 'request-1', status: 'QUEUED',
+  celery_task_id: 'task-1', created_at: '2026-11-24T09:00:00', updated_at: '2026-11-24T09:01:00Z',
+}
 const onExpire = vi.fn()
 let root
 let container
 let client
 let fetchMock
 
-function progress(runs = [], snapshots = [approved, unavailable]) {
-  return Response.json({ launch_enabled: true, approved_snapshots: snapshots, runs })
+function progress(runs = [], snapshots = [approved, unavailable], jobs) {
+  return Response.json({ launch_enabled: true, approved_snapshots: snapshots, runs, jobs })
 }
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  notifyManager.setNotifyFunction((notify) => act(notify))
   fetchMock = vi.fn()
   vi.stubGlobal('fetch', fetchMock)
   container = document.body.appendChild(document.createElement('div'))
@@ -34,14 +39,15 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   client.clear()
+  notifyManager.setNotifyFunction((notify) => notify())
   container.remove()
   vi.unstubAllGlobals()
 })
 
-async function renderPage() {
+async function renderPage(search = '') {
   await act(async () => root.render(
     <QueryClientProvider client={client}>
-      <MemoryRouter initialEntries={['/projects/demo-project/generation']}>
+      <MemoryRouter initialEntries={[`/projects/demo-project/generation${search}`]}>
         <Routes>
           <Route path="/projects/:projectId/generation" element={<GenerationProgressPage session={session} onExpire={onExpire} />} />
         </Routes>
@@ -52,21 +58,116 @@ async function renderPage() {
 
 const get = (selector) => container.querySelector(selector)
 const postCalls = () => fetchMock.mock.calls.filter(([, options]) => options.method === 'POST')
+const jobsSection = () => get('[aria-labelledby="generation-jobs"]')
+const jobButton = (label) => [...(jobsSection()?.querySelectorAll('button') ?? [])].find((button) => button.textContent.trim() === label)
 
-async function selectApproved() {
+async function selectApproved(id = approved.id) {
   await vi.waitFor(() => expect(get('#generation-snapshot')).not.toBeNull())
   await act(async () => {
     const select = get('#generation-snapshot')
-    select.value = approved.id
+    select.value = id
     select.dispatchEvent(new Event('change', { bubbles: true }))
   })
 }
 
-function submit() {
-  get('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+function submit(form = get('form')) {
+  form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+}
+
+async function openCancellation() {
+  await vi.waitFor(() => expect(jobButton('Cancel job')).toBeDefined())
+  await act(async () => jobButton('Cancel job').click())
 }
 
 describe('Generation progress (#42)', () => {
+  it('preselects a startable snapshot from the URL and keeps the user selection on refresh', async () => {
+    const other = { ...approved, id: 'approved-2', name: 'Other baseline' }
+    fetchMock
+      .mockResolvedValueOnce(progress([], [approved, other]))
+      .mockResolvedValueOnce(progress([], [approved, other]))
+    await renderPage('?snapshot=approved-1')
+    await vi.waitFor(() => expect(get('#generation-snapshot')?.value).toBe(approved.id))
+    expect(get('button[type=submit]').disabled).toBe(false)
+    await selectApproved(other.id)
+    await act(async () => client.refetchQueries({ queryKey }))
+    expect(get('#generation-snapshot').value).toBe(other.id)
+  })
+
+  it('leaves an unavailable snapshot in the URL unselected', async () => {
+    fetchMock.mockResolvedValueOnce(progress())
+    await renderPage('?snapshot=draft-1')
+    await vi.waitFor(() => expect(get('#generation-snapshot')?.value).toBe(''))
+    expect(get('button[type=submit]').disabled).toBe(true)
+  })
+
+  it('renders snapshot, status, timestamps and job errors alongside runs', async () => {
+    const snapshot = { ...approved, snapshot_number: 3 }
+    fetchMock.mockResolvedValueOnce(progress([{ ...run, status: 'RUNNING' }], [snapshot], [
+      { ...job, status: 'RUNNING' },
+      {
+        ...job, id: 'job-2', request_id: 'request-2', status: 'CANCELLED', cancel_reason: 'Stopped for review',
+        error_summary: { code: 'PROVIDER_QUOTA_EXHAUSTED', provider: 'groq', unsent_runs: 2 },
+      },
+    ]))
+    await renderPage()
+    await vi.waitFor(() => expect(jobsSection()?.textContent).toContain('Running'))
+    expect(jobsSection().textContent).toContain('Coverage baseline #3')
+    expect(jobsSection().textContent).toContain(job.request_id)
+    expect(jobsSection().textContent).toContain('Cancelled')
+    expect(jobsSection().textContent).toContain('Stopped for review')
+    expect(jobsSection().textContent).toContain('PROVIDER_QUOTA_EXHAUSTED · groq')
+    expect(jobsSection().textContent).toContain('2 unsent runs')
+    expect([...jobsSection().querySelectorAll('time')].slice(0, 2).map((time) => time.dateTime))
+      .toEqual([`${job.created_at}Z`, job.updated_at])
+    expect(jobsSection().querySelectorAll('button')).toHaveLength(1)
+    expect(get('tbody').textContent).toContain('Running')
+  })
+
+  it.each([['an optional reason', ' Stop for review ', { reason: 'Stop for review' }], ['no reason', '', undefined]])(
+    'cancels an active job with %s and refreshes the dashboard', async (_label, reason, expectedBody) => {
+      let finish
+      const cancelled = { ...job, status: 'CANCELLED', cancel_reason: expectedBody?.reason ?? 'Cancelled by user' }
+      fetchMock
+        .mockResolvedValueOnce(progress([], [{ ...approved, can_start: false }], [job]))
+        .mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+        .mockResolvedValueOnce(progress([], [approved], [cancelled]))
+      await renderPage()
+      await openCancellation()
+      const input = jobsSection().querySelector('input')
+      expect(input.maxLength).toBe(500)
+      if (reason) await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, reason)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      const form = jobsSection().querySelector('form')
+      await act(async () => { submit(form); submit(form) })
+      expect(postCalls()).toHaveLength(1)
+      const [[url, options]] = postCalls()
+      expect(url).toContain('/api/v1/projects/demo-project/generation/jobs/job-1/cancel')
+      expect(options.headers.Authorization).toBe('Bearer test-token')
+      expect(options.body).toBe(expectedBody === undefined ? undefined : JSON.stringify(expectedBody))
+      expect(jobButton('Cancelling…').disabled).toBe(true)
+      await act(async () => finish(Response.json(cancelled)))
+      await vi.waitFor(() => expect(jobsSection().textContent).toContain(cancelled.cancel_reason))
+      expect(jobsSection().querySelector('[role=status]').textContent).toContain('Generation job cancelled')
+      expect(jobButton('Cancel job')).toBeUndefined()
+    },
+  )
+
+  it('shows the terminal conflict and refreshes the dashboard after a cancel returns 409', async () => {
+    fetchMock
+      .mockResolvedValueOnce(progress([], [{ ...approved, can_start: false }], [{ ...job, status: 'RUNNING' }]))
+      .mockResolvedValueOnce(Response.json({ detail: { message: 'Generation job is already in terminal state COMPLETED' } }, { status: 409 }))
+      .mockResolvedValueOnce(progress([], [approved], [{ ...job, status: 'COMPLETED' }]))
+    await renderPage()
+    await openCancellation()
+    await act(async () => jobButton('Confirm cancellation').click())
+    await vi.waitFor(() => expect(jobButton('Cancel job')).toBeUndefined())
+    expect(jobsSection().querySelector('[role=alert]').textContent).toContain('terminal state COMPLETED')
+    expect(jobsSection().querySelector('li').textContent).toContain('Completed')
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+  })
+
   it('submits only an approved snapshot, deduplicates clicks, and fetches queued runs', async () => {
     let finish
     fetchMock
@@ -131,6 +232,71 @@ describe('Generation progress (#42)', () => {
     await act(async () => submit())
     expect(postCalls()).toHaveLength(2)
     expect(postCalls()[1][1].body).toBe(postCalls()[0][1].body)
+  })
+
+  it('retries the same queued job after broker failure and refresh', async () => {
+    fetchMock
+      .mockResolvedValueOnce(progress())
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockImplementationOnce(() => {
+        const requestId = JSON.parse(postCalls()[0][1].body).request_id
+        return Promise.resolve(progress([], [{ ...approved, can_start: false }], [{
+          ...job, request_id: requestId, celery_task_id: null,
+          error_summary: { code: 'BROKER_ENQUEUE_FAILED' },
+        }]))
+      })
+      .mockResolvedValueOnce(Response.json({ job_id: job.id, deduplicated: true }, { status: 202 }))
+      .mockResolvedValueOnce(progress([], [{ ...approved, can_start: false }], [job]))
+    await renderPage('?snapshot=approved-1')
+    await vi.waitFor(() => expect(get('#generation-snapshot')?.value).toBe(approved.id))
+    await act(async () => submit())
+    await act(async () => client.refetchQueries({ queryKey }))
+    await vi.waitFor(() => expect(get('button[type=submit]').textContent).toContain('Retry enqueue'))
+    await act(async () => submit())
+    expect(postCalls()).toHaveLength(2)
+    expect(postCalls()[1][1].body).toBe(postCalls()[0][1].body)
+  })
+
+  it.each([['COMPLETED', false], ['FAILED', true], ['CANCELLED', false]])(
+    'uses a new request ID once the previous job is %s', async (status, uncertain) => {
+      fetchMock
+        .mockResolvedValueOnce(progress())
+        .mockImplementationOnce(() => uncertain
+          ? Promise.reject(new TypeError('Network error'))
+          : Promise.resolve(Response.json({ job_id: job.id }, { status: 202 })))
+        .mockImplementationOnce(() => {
+          const requestId = JSON.parse(postCalls()[0][1].body).request_id
+          return Promise.resolve(progress([], [{ ...approved, can_start: false }], [{ ...job, request_id: requestId }]))
+        })
+        .mockImplementationOnce(() => {
+          const requestId = JSON.parse(postCalls()[0][1].body).request_id
+          return Promise.resolve(progress([], [approved], [{ ...job, status, request_id: requestId }]))
+        })
+        .mockResolvedValueOnce(Response.json({ job_id: 'new-job' }, { status: 202 }))
+        .mockResolvedValueOnce(progress([], []))
+      await renderPage('?snapshot=approved-1')
+      await vi.waitFor(() => expect(get('#generation-snapshot')?.value).toBe(approved.id))
+      await act(async () => submit())
+      if (uncertain) await act(async () => client.refetchQueries({ queryKey }))
+      await vi.waitFor(() => expect(get('button[type=submit]').disabled).toBe(true))
+      await act(async () => client.refetchQueries({ queryKey }))
+      await vi.waitFor(() => expect(get('button[type=submit]').disabled).toBe(false))
+      await act(async () => submit())
+      const [first, second] = postCalls().map(([, { body }]) => JSON.parse(body))
+      expect(second.snapshot_id).toBe(first.snapshot_id)
+      expect(second.request_id).not.toBe(first.request_id)
+    },
+  )
+
+  it('expires the session when cancelling returns 401', async () => {
+    fetchMock
+      .mockResolvedValueOnce(progress([], [{ ...approved, can_start: false }], [job]))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    await renderPage()
+    await openCancellation()
+    await act(async () => jobButton('Confirm cancellation').click())
+    expect(onExpire).toHaveBeenCalledWith(session)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it('keeps launch unavailable for a missing service and clears an expired session', async () => {

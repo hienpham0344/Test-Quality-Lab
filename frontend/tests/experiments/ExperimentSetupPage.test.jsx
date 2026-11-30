@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ExperimentSetupPage } from '../../src/features/experiments/ExperimentSetupPage'
 import WorkspaceLayout from '../../src/components/layout/WorkspaceLayout'
@@ -11,6 +11,17 @@ const session = { accessToken: 'example-token' }
 const source = { id: 'source-1', filename: 'math.py', current_revision: 2 }
 const other = { id: 'source-2', filename: 'strings.py', current_revision: 1 }
 const functions = [{ name: 'add', line: 1 }, { name: 'multiply', line: 9 }]
+const dataset = { id: 'dataset-1', current_revision: 3 }
+const providers = [{ id: 'groq', label: 'Groq' }, { id: 'openrouter', label: 'OpenRouter' }]
+const parameters = { temperature: 0, max_tokens: 2048, top_p: 1, seed: null, timeout_seconds: 30 }
+const config = {
+  source_id: source.id, source_revision: 2, function_names: ['multiply'],
+  dataset_id: null, dataset_revision: null, selected_rows: null,
+  models: [{ provider: 'groq', model: 'model-a' }], strategies: ['L2'], repeats: 3, parameters,
+}
+const draft = { id: 'draft-1', name: 'Saved benchmark', config, run_count: 3 }
+const ready = { normalized_config: config, run_count: 3, can_freeze: true, missing_credentials: [], unapproved_strategies: [] }
+const blocked = { ...ready, run_count: 7, can_freeze: false, missing_credentials: ['groq'], unapproved_strategies: ['L2'] }
 const storageKey = 'test-quality-lab:experiment-draft:project-1'
 const onExpire = vi.fn()
 let container
@@ -21,8 +32,14 @@ let fetchMock
 beforeEach(() => {
   sessionStorage.clear()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  notifyManager.setScheduler(queueMicrotask)
   fetchMock = vi.fn(async (url) => {
     if (url.endsWith('/projects/project-1')) return Response.json({ name: 'Coverage project' })
+    if (url.endsWith('/datasets')) return Response.json([dataset])
+    if (url.endsWith('/ai-configs/providers')) return Response.json(providers)
+    if (url.endsWith('/ai-configs')) return Response.json([{ provider: 'groq', default_model: 'model-a' }])
+    if (url.endsWith('/experiments/draft-1')) return Response.json(draft)
+    if (url.endsWith('/source-1/versions/1')) return Response.json({ functions })
     if (url.endsWith('/sources')) return Response.json([source, other])
     if (url.endsWith('/source-1/versions/2')) return Response.json({ functions })
     if (url.endsWith('/source-2/versions/1')) return Response.json({ functions: [{ name: 'join', line: 2 }] })
@@ -39,17 +56,25 @@ afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
   client.clear()
+  notifyManager.setScheduler((callback) => setTimeout(callback, 0))
   sessionStorage.clear()
   vi.unstubAllGlobals()
 })
 
-async function renderWizard(path = '/projects/project-1/experiments/new') {
+function LocationProbe() {
+  const { pathname, search, state } = useLocation()
+  return <div hidden data-testid="location">{JSON.stringify({ pathname, search, state })}</div>
+}
+
+async function renderWizard(path = '/projects/project-1/experiments/new', onRefresh) {
   await act(async () => root.render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
+        <LocationProbe />
         <Routes>
-          <Route element={<WorkspaceLayout session={session} />}>
+          <Route element={<WorkspaceLayout session={session} onRefresh={onRefresh} />}>
             <Route path="/projects/:projectId" element={<h1>Project details</h1>} />
+            <Route path="/projects/:projectId/generation" element={<h1>Generation</h1>} />
             <Route path="/projects/:projectId/experiments/new" element={<ExperimentSetupPage session={session} onExpire={onExpire} />} />
           </Route>
         </Routes>
@@ -82,23 +107,70 @@ async function selectSource(id) {
   await vi.waitFor(() => expect(get('input[type=checkbox]')).not.toBeNull())
 }
 
-describe('Experiment setup (#36)', () => {
-  it('resumes a saved experiment using its source revision, functions, models and strategies', async () => {
-    const defaultFetch = fetchMock.getMockImplementation()
-    fetchMock.mockImplementation(async (url) => url.endsWith('/experiments/draft-1')
-      ? Response.json({ id: 'draft-1', name: 'Saved benchmark', config: {
-        source_id: source.id, source_revision: 2, function_names: ['multiply'],
-        models: [{ model: 'model-a' }], strategies: ['L2'], repeats: 3,
-      } })
-      : defaultFetch(url))
-    await renderWizard('/projects/project-1/experiments/new?experiment=draft-1')
+const location = () => JSON.parse(get('[data-testid=location]').textContent)
+const requests = (method, suffix) => fetchMock.mock.calls.filter(([url, options]) =>
+  options.method === method && url.endsWith(suffix))
+
+function intercept(suffix, handler) {
+  const fallback = fetchMock.getMockImplementation()
+  fetchMock.mockImplementation((url, options) => url.endsWith(suffix) ? handler(options) : fallback(url, options))
+}
+
+const apiError = (status, code, message, fields = {}) => Response.json({ detail: { code, message, fields } }, { status })
+
+async function click(label) {
+  await act(async () => button(label).click())
+}
+
+async function openConfigure() {
+  await renderWizard()
+  await selectSource(source.id)
+  await click('Select all functions')
+  await click('Continue')
+  await vi.waitFor(() => expect(get('#experiment-provider').value).toBe('groq'))
+  await setInput('#experiment-name', 'Benchmark')
+}
+
+async function reviewSaved() {
+  await renderWizard('/projects/project-1/experiments/new?experiment=draft-1')
+  await vi.waitFor(() => expect(get('input[type=checkbox]:checked')).not.toBeNull())
+  await click('Continue')
+  await click('Continue')
+}
+
+describe('Experiment setup wizard', () => {
+  it('loads the saved draft from the server before offering explicit recovery', async () => {
+    sessionStorage.setItem(storageKey + ':draft-1', JSON.stringify({
+      version: 1, source: { id: other.id, revision: 1 }, functions: [{ name: 'join', line: 2 }],
+      models: ['legacy-model'], strategies: ['L1'], repeats: 8,
+    }))
+    intercept('/experiments/draft-1', () => Response.json({ ...draft, config: {
+      ...config, source_revision: 1, dataset_id: dataset.id, dataset_revision: 2, selected_rows: [5],
+      parameters: { ...parameters, seed: 7 },
+    } }))
+    await renderWizard('/projects/project-1/experiments/new?source=source-2&experiment=draft-1')
     await vi.waitFor(() => expect([...container.querySelectorAll('input[type=checkbox]')].map((item) => item.checked))
       .toEqual([false, true]))
     expect(get('#experiment-source').value).toBe(source.id)
-    await act(async () => button('Continue').click())
-    expect(get('[aria-label="Remove model-a"]')).not.toBeNull()
+    expect(requests('GET', '/source-1/versions/1')).toHaveLength(1)
+    expect(button('Recover unsaved draft')).not.toBeUndefined()
+    await click('Continue')
+    expect(get('[aria-label="Remove groq/model-a"]')).not.toBeNull()
+    expect(get('#experiment-dataset').selectedOptions[0].textContent).toContain('Revision 2')
+    expect(get('#experiment-seed').value).toBe('7')
     expect(get('#experiment-repeats').value).toBe('3')
     expect(get('[aria-live="polite"]').textContent).toBe('3')
+
+    await click('Recover unsaved draft')
+    await vi.waitFor(() => expect(get('input[type=checkbox]:checked')).not.toBeNull())
+    expect(get('#experiment-source').value).toBe(other.id)
+    await click('Continue')
+    expect(get('#experiment-repeats').value).toBe('8')
+    expect(get('[aria-label^="Remove "]')).toBeNull()
+    await setInput('#experiment-provider', 'openrouter')
+    await click('legacy-model')
+    await click('Add model')
+    expect(get('[aria-label="Remove openrouter/legacy-model"]')).not.toBeNull()
   })
 
   it('opens the wizard from the current project sidebar and highlights its link', async () => {
@@ -112,35 +184,93 @@ describe('Experiment setup (#36)', () => {
       .toContain('Projects/Coverage project/Set up experiment'))
   })
 
-  it('selects a source revision, functions and strategies, then saves and restores the run matrix', async () => {
-    await renderWizard()
-    await selectSource(source.id)
-    await act(async () => button('Continue').click())
-    expect(get('[role=alert]').textContent).toContain('at least one available function')
-    await act(async () => button('Select all functions').click())
-    await act(async () => button('Continue').click())
-    await addModels('model-a', 'model-b', 'model-a')
-    await setInput('#experiment-repeats', '3')
-    const choices = container.querySelectorAll('input[type=checkbox]')
-    await act(async () => { choices[0].click(); choices[2].click() })
-    expect(get('[aria-live="polite"]').textContent).toBe('24')
-    await act(async () => button('Continue').click())
-    expect(get('form').textContent).toContain('math.py')
-    await act(async () => button('Save draft').click())
-    expect(get('[role=status]').textContent).toContain('Draft saved in this tab.')
-    expect(get('[role=status] a[href="/projects/project-1/generation"]').textContent).toBe('Go to Generation')
-    expect(JSON.parse(sessionStorage.getItem(storageKey))).toEqual({
-      version: 1, source: { id: source.id, revision: 2 }, functions,
-      models: ['model-a', 'model-b'], strategies: ['L1', 'L3'], repeats: 3,
+  it('validates server run count and blockers, creates a draft, then patches dirty edits', async () => {
+    let persisted
+    let releaseCreate
+    const create = new Promise((resolve) => { releaseCreate = resolve })
+    intercept('/experiments/validate', () => Response.json(blocked))
+    intercept('/experiments', async ({ body }) => {
+      const submitted = JSON.parse(body)
+      expect(submitted).toEqual({ name: 'Benchmark', config: {
+        ...config, function_names: ['add', 'multiply'], strategies: ['L1'], repeats: 1,
+        dataset_id: dataset.id, dataset_revision: 3, selected_rows: null,
+        models: [{ provider: 'groq', model: 'model-a' }, { provider: 'openrouter', model: 'model-a' }],
+        parameters: { ...parameters, temperature: 0.4, max_tokens: 4096, top_p: 0.8, seed: 12, timeout_seconds: 45 },
+      } })
+      persisted = { ...draft, ...submitted, config: { ...submitted.config, selected_rows: [4] } }
+      await create
+      return Response.json(persisted, { status: 201 })
     })
-    expect(fetchMock.mock.calls.every(([, options]) => options.method === 'GET')).toBe(true)
+    intercept('/experiments/draft-1', ({ method, body }) => {
+      if (method === 'PATCH') persisted = { ...persisted, ...JSON.parse(body) }
+      return Response.json(persisted)
+    })
+    await openConfigure()
+    for (const endpoint of ['/sources', '/datasets', '/ai-configs/providers', '/ai-configs']) {
+      expect(requests('GET', endpoint)).toHaveLength(1)
+    }
+    expect(get('#experiment-temperature').value).toBe('0')
+    expect(get('#experiment-max_tokens').value).toBe('2048')
+    expect(get('#experiment-top_p').value).toBe('1')
+    expect(get('#experiment-seed').value).toBe('')
+    expect(get('#experiment-timeout_seconds').value).toBe('30')
+    await click('groq/model-a')
+    await setInput('#experiment-provider', 'openrouter')
+    await addModels('model-a', 'model-a')
+    await setInput('#experiment-dataset', dataset.id)
+    await setInput('#experiment-temperature', '0.4')
+    await setInput('#experiment-max_tokens', '4096')
+    await setInput('#experiment-top_p', '0.8')
+    await setInput('#experiment-seed', '12')
+    await setInput('#experiment-timeout_seconds', '45')
+    await act(async () => get('#experiment-strategies input').click())
+    await click('Continue')
+    expect(get('[data-testid=matrix-total-runs]').textContent).toBe('4')
+    expect(button('Freeze Snapshot').disabled).toBe(true)
+    await click('Validate')
+    const result = get('[aria-label="Server validation"]')
+    expect(result.textContent).toContain('Validated runs: 7')
+    expect(result.textContent).toContain('Snapshot cannot be frozen.')
+    expect(result.textContent).toContain('Missing credentials: groq')
+    expect(result.textContent).toContain('Unapproved strategies: L2')
+    expect(result.querySelector('a[href="/projects/project-1/ai-config"]').textContent).toBe('Configure AI credentials')
+    expect(result.querySelector('a[href="/projects/project-1/prompts"]').textContent).toBe('Approve prompts')
 
+    const save = button('Save Draft')
+    await act(async () => { save.click(); save.click() })
+    expect(button('Saving…').disabled).toBe(true)
+    expect(requests('POST', '/experiments')).toHaveLength(1)
+    await act(async () => releaseCreate())
+    await vi.waitFor(() => expect(button('Freeze Snapshot')?.disabled).toBe(false))
+    expect(location().search).toBe('?experiment=draft-1')
+    expect(button('Save Draft').disabled).toBe(true)
+    expect(sessionStorage.getItem(storageKey)).toBeNull()
+    await click('Freeze Snapshot')
+    expect(requests('POST', '/experiments/draft-1/snapshots')).toHaveLength(0)
+    expect(get('[aria-label="Server validation"]').textContent).toContain('Snapshot cannot be frozen.')
+    expect(button('Freeze Snapshot').disabled).toBe(true)
+
+    await click('Previous')
+    await setInput('#experiment-repeats', '2')
+    await click('Continue')
+    expect(button('Freeze Snapshot').disabled).toBe(true)
+    expect(get('[aria-label="Server validation"]')).toBeNull()
+    const patch = button('Save Draft')
+    await act(async () => { patch.click(); patch.click() })
+    const [patchRequest] = requests('PATCH', '/experiments/draft-1')
+    expect(requests('PATCH', '/experiments/draft-1')).toHaveLength(1)
+    expect(JSON.parse(patchRequest[1].body).config).toMatchObject({ repeats: 2, selected_rows: [4] })
+    expect(button('Freeze Snapshot').disabled).toBe(false)
+    expect(location().search).toBe('?experiment=draft-1')
+
+    const locationSearch = location().search
     await act(async () => root.unmount())
+    client.clear()
     root = createRoot(container)
-    await renderWizard()
-    await vi.waitFor(() => expect(get('#experiment-source')?.value).toBe(source.id))
-    await vi.waitFor(() => expect(container.querySelectorAll('input:checked')).toHaveLength(2))
-    expect(get('[aria-live="polite"]').textContent).toBe('24')
+    await renderWizard('/projects/project-1/experiments/new' + locationSearch)
+    await vi.waitFor(() => expect(get('input[type=checkbox]:checked')).not.toBeNull())
+    await click('Continue')
+    expect(get('#experiment-repeats').value).toBe('2')
   })
 
   it('clears prior function selections when changing source and rejects a matrix over 1,000 runs', async () => {
@@ -152,12 +282,14 @@ describe('Experiment setup (#36)', () => {
     expect(get('input[type=checkbox]').checked).toBe(false)
     await act(async () => button('Select all functions').click())
     await act(async () => button('Continue').click())
+    await vi.waitFor(() => expect(get('#experiment-provider').value).toBe('groq'))
+    await setInput('#experiment-name', 'Benchmark')
     await addModels('model-a', 'model-b')
     await setInput('#experiment-repeats', '501')
     await act(async () => get('input[type=checkbox]').click())
     await act(async () => button('Continue').click())
     expect(get('[role=alert]').textContent).toContain('exceeds 1,000 runs')
-    expect(button('Save draft')).toBeUndefined()
+    expect(button('Save Draft')).toBeUndefined()
   })
 
   it('links to Python source when there are no saved files', async () => {
@@ -170,10 +302,7 @@ describe('Experiment setup (#36)', () => {
   })
 
   it('previews experiment matrix with configured functions, L1-L5 options, models, and repetitions in Step 2 (#69)', async () => {
-    await renderWizard()
-    await selectSource(source.id)
-    await act(async () => button('Select all functions').click())
-    await act(async () => button('Continue').click())
+    await openConfigure()
 
     await addModels('gpt-4o', 'claude-3-5')
     await setInput('#experiment-repeats', '2')
@@ -203,10 +332,7 @@ describe('Experiment setup (#36)', () => {
   })
 
   it('rejects invalid configuration when model identifier exceeds 120 characters (#69)', async () => {
-    await renderWizard()
-    await selectSource(source.id)
-    await act(async () => button('Select all functions').click())
-    await act(async () => button('Continue').click())
+    await openConfigure()
 
     const longModel = 'a'.repeat(121)
     await setInput('#experiment-models', longModel)
@@ -215,14 +341,11 @@ describe('Experiment setup (#36)', () => {
 
     await act(async () => button('Continue').click())
     expect(get('[role=alert]').textContent).toContain('120 characters or fewer')
-    expect(button('Save draft')).toBeUndefined()
+    expect(button('Save Draft')).toBeUndefined()
   })
 
   it('rejects invalid configuration when no prompt strategies are selected (#69)', async () => {
-    await renderWizard()
-    await selectSource(source.id)
-    await act(async () => button('Select all functions').click())
-    await act(async () => button('Continue').click())
+    await openConfigure()
 
     await setInput('#experiment-models', 'gpt-4o')
     await setInput('#experiment-repeats', '2')
@@ -230,7 +353,115 @@ describe('Experiment setup (#36)', () => {
 
     await act(async () => button('Continue').click())
     expect(get('[role=alert]').textContent).toContain('Select at least one prompt strategy')
-    expect(button('Save draft')).toBeUndefined()
+    expect(button('Save Draft')).toBeUndefined()
+  })
+
+  it('freezes a clean draft after fresh validation and navigates with only the snapshot ID', async () => {
+    intercept('/experiments/validate', () => Response.json(ready))
+    intercept('/experiments/draft-1/snapshots', () => Response.json({
+      id: 'snapshot/1?new',
+      frozen_functions: [{ code: 'def multiply(): pass' }],
+      frozen_prompts: [{ user_template: 'test prompt' }],
+      frozen_dataset: { rows: [{ input: 'fixture' }] },
+    }, { status: 201 }))
+    await reviewSaved()
+    const freeze = button('Freeze Snapshot')
+    await act(async () => { freeze.click(); freeze.click() })
+    expect(requests('POST', '/experiments/validate')).toHaveLength(1)
+    expect(requests('POST', '/experiments/draft-1/snapshots')).toHaveLength(1)
+    expect(requests('POST', '/experiments/draft-1/snapshots')[0][1].body).toBeUndefined()
+    expect(get('main h1').textContent).toBe('Generation')
+    expect(location()).toEqual({
+      pathname: '/projects/project-1/generation', search: '?snapshot=snapshot%2F1%3Fnew', state: null,
+    })
+  })
+
+  it('revalidates after a freeze conflict and shows current prerequisites', async () => {
+    const validate = vi.fn()
+      .mockResolvedValueOnce(Response.json(ready))
+      .mockResolvedValueOnce(Response.json(blocked))
+    intercept('/experiments/validate', validate)
+    intercept('/experiments/draft-1/snapshots', () => apiError(409, 'PROMPT_NOT_APPROVED', 'Prompt approval changed.'))
+    await reviewSaved()
+    await click('Freeze Snapshot')
+    expect(validate).toHaveBeenCalledTimes(2)
+    expect(get('[role=alert]').textContent).toContain('Prompt approval changed.')
+    expect(get('[aria-label="Server validation"]').textContent).toContain('Snapshot cannot be frozen.')
+    expect(get('a[href="/projects/project-1/prompts"]')).not.toBeNull()
+    expect(location().search).toBe('?experiment=draft-1')
+  })
+
+  it('loads a newer server draft and requires review before freezing it', async () => {
+    let serverDraft = draft
+    intercept('/experiments/draft-1', () => Response.json(serverDraft))
+    await reviewSaved()
+    serverDraft = { ...draft, config: { ...config, repeats: 4 } }
+    await click('Freeze Snapshot')
+    expect(requests('POST', '/experiments/validate')).toHaveLength(0)
+    expect(requests('POST', '/experiments/draft-1/snapshots')).toHaveLength(0)
+    expect(get('[role=alert]').textContent).toContain('The draft changed on the server.')
+    expect(get('[data-testid=matrix-total-runs]').textContent).toBe('4')
+  })
+
+  it('allows catalog models when the vault returns 503', async () => {
+    intercept('/ai-configs', () => apiError(503, 'SERVICE_UNAVAILABLE', 'Vault unavailable'))
+    await openConfigure()
+    await vi.waitFor(() => expect(container.textContent).toContain('Saved AI configurations are unavailable.'))
+    await setInput('#experiment-provider', 'openrouter')
+    await addModels('vendor/model')
+    await act(async () => get('#experiment-strategies input').click())
+    await click('Continue')
+    expect(get('[data-testid=matrix-models-count]').textContent).toBe('1')
+    expect(get('[data-testid=experiment-matrix-preview]').textContent).toContain('openrouter/vendor/model')
+  })
+
+  it('shows API field errors and keeps unsaved edits after a rejected save', async () => {
+    intercept('/experiments/draft-1', ({ method }) => method === 'PATCH'
+      ? apiError(422, 'INPUT_INVALID', 'Invalid request', { 'config.models.0.model': 'Invalid model identifier' })
+      : Response.json(draft))
+    await reviewSaved()
+    await click('Previous')
+    await setInput('#experiment-repeats', '2')
+    await click('Continue')
+    await click('Save Draft')
+    expect(get('[role=alert]').textContent).toContain('config.models.0.model: Invalid model identifier')
+    expect(button('Save Draft').disabled).toBe(false)
+    expect(button('Freeze Snapshot').disabled).toBe(true)
+
+    const draftPath = location().pathname + location().search
+    await act(async () => root.unmount())
+    client.clear()
+    root = createRoot(container)
+    await renderWizard(draftPath)
+    await vi.waitFor(() => expect(get('input[type=checkbox]:checked')).not.toBeNull())
+    await click('Continue')
+    expect(get('#experiment-repeats').value).toBe('3')
+    await click('Recover unsaved draft')
+    await click('Continue')
+    expect(get('#experiment-repeats').value).toBe('2')
+  })
+
+  it('shows a missing draft error when the experiment GET returns 404', async () => {
+    intercept('/experiments/draft-1', () => apiError(404, 'NOT_FOUND', 'Experiment not found'))
+    await renderWizard('/projects/project-1/experiments/new?experiment=draft-1')
+    await vi.waitFor(() => expect(get('[role=alert]').textContent).toContain('Experiment draft not found.'))
+    expect(get('#experiment-source')).toBeNull()
+  })
+
+  it('refreshes a 401 once and calls onExpire if the action is still unauthorized', async () => {
+    const validate = vi.fn(() => apiError(401, 'AUTH_REQUIRED', 'Session expired'))
+    const onRefresh = vi.fn(async () => ({ accessToken: 'refreshed-token' }))
+    intercept('/experiments/validate', validate)
+    await renderWizard('/projects/project-1/experiments/new?experiment=draft-1', onRefresh)
+    await vi.waitFor(() => expect(get('input[type=checkbox]:checked')).not.toBeNull())
+    await click('Continue')
+    await click('Continue')
+    await click('Validate')
+    expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+    expect(validate.mock.calls.map(([options]) => options.headers.Authorization)).toEqual([
+      'Bearer example-token', 'Bearer refreshed-token',
+    ])
+    expect(onExpire).toHaveBeenCalledExactlyOnceWith(session)
   })
 
   it('retries a source list error and handles an expired session', async () => {

@@ -2,10 +2,10 @@ import { ListSkeleton } from '../../components/common/ListSkeleton'
 import { Activity, AlertCircle, Play, RefreshCw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
 import { formatDate } from '../../lib/format-date'
-import { AuthApiError, getGenerationProgress, startGeneration } from '../../services/api'
+import { AuthApiError, cancelGenerationJob, getGenerationProgress, startGeneration } from '../../services/api'
 
 const statuses = {
   QUEUED: ['Queued', 'text-slate-300'],
@@ -17,19 +17,125 @@ const statuses = {
   UNKNOWN: ['Unconfirmed', 'text-amber-300'],
 }
 const terminal = new Set(['COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED'])
+const activeJobs = new Set(['QUEUED', 'RUNNING'])
 const inputClass = 'min-h-11 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100 focus-visible:outline-2 focus-visible:outline-indigo-300'
 const buttonClass = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-sm font-medium focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-50'
+
+function JobTime({ value }) {
+  // Persisted generation timestamps are UTC even when the API omits the offset.
+  const timestamp = /(?:Z|[+-]\d{2}:\d{2})$/.test(value) ? value : `${value}Z`
+  return <time dateTime={timestamp}>{formatDate(timestamp)}</time>
+}
+
+function GenerationJobs({ jobs, snapshots, projectId, session, onExpire, refetch }) {
+  const [confirmation, setConfirmation] = useState(null)
+  const [pendingJobId, setPendingJobId] = useState(null)
+  const [feedback, setFeedback] = useState(null)
+  const cancelling = useRef(false)
+
+  async function cancel(event, job) {
+    event.preventDefault()
+    if (cancelling.current || confirmation?.jobId !== job.id || confirmation.reason.length > 500) return
+    cancelling.current = true
+    setPendingJobId(job.id)
+    setFeedback(null)
+    try {
+      await cancelGenerationJob(session.accessToken, projectId, job.id, confirmation.reason)
+      setConfirmation(null)
+      setFeedback({ message: 'Generation job cancelled.' })
+      await refetch()
+    } catch (error) {
+      if (error instanceof AuthApiError && error.status === 401) onExpire(session)
+      else if (error instanceof AuthApiError && error.status === 409) {
+        setConfirmation(null)
+        setFeedback({ error: true, message: error.message })
+        await refetch()
+      } else {
+        setFeedback({ error: true, message: 'Could not cancel the generation job. Try again.' })
+      }
+    } finally {
+      cancelling.current = false
+      setPendingJobId(null)
+    }
+  }
+
+  return (
+    <section aria-labelledby="generation-jobs" className="rounded-xl border border-slate-800 bg-slate-900">
+      <h2 id="generation-jobs" className="border-b border-slate-800 p-4 text-base font-semibold text-white sm:px-5">Generation jobs</h2>
+      {feedback && <p role={feedback.error ? 'alert' : 'status'} className={`px-4 pt-4 text-sm sm:px-5 ${feedback.error ? 'text-rose-300' : 'text-emerald-300'}`}>{feedback.message}</p>}
+      {!jobs.length ? <p className="p-5 text-sm text-slate-400">No generation jobs yet.</p> : (
+        <ul className="divide-y divide-slate-800">
+          {jobs.map((job) => {
+            const snapshot = snapshots.find(({ id }) => id === job.snapshot_id)
+            const snapshotNumber = snapshot?.snapshot_number == null ? '' : ` #${snapshot.snapshot_number}`
+            const snapshotName = snapshot && !snapshot.name.endsWith(snapshotNumber)
+              ? snapshot.name + snapshotNumber
+              : snapshot?.name ?? job.snapshot_id
+            const [label, color] = Object.hasOwn(statuses, job.status) ? statuses[job.status] : statuses.UNKNOWN
+            const summary = job.error_summary
+            return (
+              <li key={job.id} className="space-y-2 px-4 py-3 text-sm text-slate-200 sm:px-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="break-words font-medium text-white">{snapshotName}</h3>
+                    <span className={`rounded-full border border-current px-2 py-0.5 text-xs font-medium ${color}`}>{label}</span>
+                  </div>
+                  {activeJobs.has(job.status) && confirmation?.jobId !== job.id && (
+                    <button type="button" disabled={pendingJobId !== null}
+                      onClick={() => { setConfirmation({ jobId: job.id, reason: '' }); setFeedback(null) }}
+                      className={buttonClass + ' border border-slate-700 text-slate-200 enabled:hover:bg-slate-800'}>Cancel job</button>
+                  )}
+                </div>
+                <p className="break-all text-xs text-slate-300">Request ID <code>{job.request_id}</code></p>
+                <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
+                  <span>Created <JobTime value={job.created_at} /></span>
+                  <span>Updated <JobTime value={job.updated_at} /></span>
+                </p>
+                {job.cancel_reason && <p className="break-words text-sm text-slate-300"><strong className="font-medium">Cancellation reason</strong> · {job.cancel_reason}</p>}
+                {summary && (
+                  <div className="space-y-1 break-words text-sm text-rose-300">
+                    <p>{summary.code}{summary.provider && ` · ${summary.provider}`}</p>
+                    {summary.message && <p>{summary.message}</p>}
+                    {summary.first_failed_run_ordinal != null && <p>First failed run #{summary.first_failed_run_ordinal}</p>}
+                    {summary.unsent_runs != null && <p>{summary.unsent_runs} unsent runs</p>}
+                    {summary.retry_after_seconds != null && <p>Retry after {summary.retry_after_seconds}s</p>}
+                  </div>
+                )}
+                {activeJobs.has(job.status) && confirmation?.jobId === job.id && (
+                  <form onSubmit={(event) => cancel(event, job)} className="flex flex-wrap items-end gap-2">
+                    <div className="min-w-0 flex-[1_1_16rem] space-y-1">
+                      <label htmlFor={`cancel-reason-${job.id}`} className="block text-sm text-slate-300">Cancellation reason (optional)</label>
+                      <input id={`cancel-reason-${job.id}`} className={inputClass} maxLength={500} value={confirmation.reason}
+                        disabled={pendingJobId !== null}
+                        onChange={(event) => setConfirmation({ jobId: job.id, reason: event.target.value })} />
+                    </div>
+                    <button type="button" disabled={pendingJobId !== null} onClick={() => setConfirmation(null)}
+                      className={buttonClass + ' border border-slate-700 text-slate-200 enabled:hover:bg-slate-800'}>Keep job</button>
+                    <button type="submit" disabled={pendingJobId !== null}
+                      className={buttonClass + ' bg-rose-700 text-white enabled:hover:bg-rose-600'}>
+                      {pendingJobId === job.id ? 'Cancelling…' : 'Confirm cancellation'}
+                    </button>
+                  </form>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
+  )
+}
 
 function GenerationDashboard({ projectId, session, onExpire }) {
   const [paused, setPaused] = useState(false)
   const [statusFilter, setStatusFilter] = useState('all')
   const [grouped, setGrouped] = useState(false)
-  const [snapshotId, setSnapshotId] = useState('')
+  const [snapshotId, setSnapshotId] = useState(null)
+  const [searchParams] = useSearchParams()
   const [starting, setStarting] = useState(false)
   const [feedback, setFeedback] = useState(null)
-  const [submitted, setSubmitted] = useState([])
   const submitting = useRef(false)
-  const requestIds = useRef(new Map())
+  const [requestIds, setRequestIds] = useState(() => new Map())
   const query = useQuery({
     queryKey: ['private', 'generation', projectId],
     queryFn: ({ signal }) => getGenerationProgress(session.accessToken, projectId, signal),
@@ -46,9 +152,17 @@ function GenerationDashboard({ projectId, session, onExpire }) {
 
   const dashboard = query.data
   const runs = dashboard?.runs ?? []
-  const snapshots = dashboard?.approved_snapshots.filter((snapshot) =>
-    snapshot.can_start === true && !submitted.includes(snapshot.id)) ?? []
-  const snapshot = snapshots.find(({ id }) => id === snapshotId)
+  const jobs = dashboard?.jobs ?? []
+  const approvedSnapshots = dashboard?.approved_snapshots ?? []
+  const retryableJobs = new Map(jobs.filter((job) =>
+    job.status === 'QUEUED' && job.celery_task_id == null &&
+    (job.error_summary?.code === 'BROKER_ENQUEUE_FAILED' || requestIds.get(job.snapshot_id) === job.request_id)
+  ).map((job) => [job.snapshot_id, job]))
+  const snapshots = approvedSnapshots.filter(({ id, can_start }) => can_start === true || retryableJobs.has(id))
+  const linkedSnapshotId = searchParams.get('snapshot')
+  const linkedSnapshot = approvedSnapshots.find(({ id, can_start }) => id === linkedSnapshotId && can_start === true)
+  const snapshot = snapshots.find(({ id }) => id === (snapshotId ?? linkedSnapshot?.id))
+  const retryJob = retryableJobs.get(snapshot?.id)
   const canStart = query.isSuccess && dashboard.launch_enabled && Boolean(snapshot)
   const finished = runs.filter((run) => terminal.has(run.status)).length
   const completed = runs.filter((run) => run.status === 'COMPLETED').length
@@ -73,11 +187,17 @@ function GenerationDashboard({ projectId, session, onExpire }) {
     submitting.current = true
     setStarting(true)
     setFeedback(null)
+    setSnapshotId(snapshot.id)
     try {
-      if (!requestIds.current.has(snapshot.id)) requestIds.current.set(snapshot.id, crypto.randomUUID())
-      await startGeneration(session.accessToken, projectId, snapshot.id, requestIds.current.get(snapshot.id))
-      setSubmitted((current) => [...current, snapshot.id])
-      setSnapshotId('')
+      const previousRequestId = requestIds.get(snapshot.id)
+      const requestId = retryJob?.request_id ?? (previousRequestId && !jobs.some((job) => job.request_id === previousRequestId)
+        ? previousRequestId
+        : crypto.randomUUID())
+      setRequestIds(new Map(requestIds).set(snapshot.id, requestId))
+      await startGeneration(session.accessToken, projectId, snapshot.id, requestId)
+      const remaining = new Map(requestIds)
+      remaining.delete(snapshot.id)
+      setRequestIds(remaining)
       setFeedback({ message: 'Generation job accepted. Run statuses are available below.' })
       await query.refetch()
     } catch (error) {
@@ -141,7 +261,7 @@ function GenerationDashboard({ projectId, session, onExpire }) {
                   </select>
                 </div>
                 <button type="submit" disabled={!canStart || starting} className={buttonClass + ' bg-indigo-600 text-white enabled:hover:bg-indigo-500'}>
-                  <Play size={16} aria-hidden="true" /> {starting ? 'Starting…' : 'Start generation'}
+                  <Play size={16} aria-hidden="true" /> {starting ? 'Starting…' : retryJob ? 'Retry enqueue' : 'Start generation'}
                 </button>
               </div>
               {!dashboard.launch_enabled && <p className="text-sm text-slate-400">This service is not accepting starts.</p>}
@@ -168,6 +288,9 @@ function GenerationDashboard({ projectId, session, onExpire }) {
               </div>
             </div>
           </section>
+
+          <GenerationJobs jobs={jobs} snapshots={approvedSnapshots} projectId={projectId}
+            session={session} onExpire={onExpire} refetch={query.refetch} />
 
           <section aria-labelledby="generation-runs" className="rounded-xl border border-slate-800 bg-slate-900">
             <h2 id="generation-runs" className="flex items-center gap-2 border-b border-slate-800 p-4 text-base font-semibold text-white sm:px-5">
