@@ -33,7 +33,7 @@ services:
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
-      - artifacts:/app/artifacts:ro
+      - artifacts:/app/artifacts  # Backend deletes/cleans artifacts with path containment and symlink checks.
     depends_on:
       postgres:
         condition: service_healthy

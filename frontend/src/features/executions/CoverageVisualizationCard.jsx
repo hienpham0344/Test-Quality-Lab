@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { CheckCircle2, AlertCircle, FileCode, Info, ShieldCheck, Timer, XCircle } from 'lucide-react'
+import { FileCode, Info, ShieldCheck } from 'lucide-react'
 import { formatMetricState } from './execution-status'
 
-export function CoverageVisualizationCard({ coverage, lineDetails, sourceName, sandboxPolicy }) {
+export function CoverageVisualizationCard({ coverage, lineDetails, sourceName }) {
   const [showEquationInfo, setShowEquationInfo] = useState(false)
   const metric = formatMetricState(coverage, { isRate: true })
 

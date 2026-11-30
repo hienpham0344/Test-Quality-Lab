@@ -90,7 +90,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
     if (expired) onExpire(session)
   }, [expired, onExpire, session])
 
-  const loadedProjectIdRef = useRef(null)
+  const [hydratedProjectId, setHydratedProjectId] = useState(null)
   const descriptionInput = useRef(null)
   const focusDescription = searchParams.get('edit') === 'description'
   const projectLoaded = Boolean(projectQuery.data)
@@ -101,17 +101,15 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
 
   // Sync form when project first loads
   useEffect(() => {
-    if (projectQuery.data && mode === 'edit') {
-      if (loadedProjectIdRef.current !== projectId) {
-        loadedProjectIdRef.current = projectId
-        setName(projectQuery.data.name)
-        setDescription(projectQuery.data.description || '')
-        setNameTouched(false)
-        setSaveStatus('idle')
-        setSaveErrorMessage(null)
-      }
+    if (projectQuery.data && mode === 'edit' && hydratedProjectId !== projectId) {
+      setName(projectQuery.data.name)
+      setDescription(projectQuery.data.description || '')
+      setNameTouched(false)
+      setSaveStatus('idle')
+      setSaveErrorMessage(null)
+      setHydratedProjectId(projectId)
     }
-  }, [projectQuery.data, mode, projectId])
+  }, [projectQuery.data, mode, projectId, hydratedProjectId])
 
   // Validation
   const trimmedName = name.trim()
@@ -129,7 +127,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
   const isChanged = mode === 'edit' && projectQuery.data
     ? trimmedName !== projectQuery.data.name || (description.trim() || null) !== (projectQuery.data.description || null)
     : true
-  const guardEdits = mode === 'edit' && Boolean(projectQuery.data) && isChanged
+  const guardEdits = mode === 'edit' && projectLoaded && hydratedProjectId === projectId && isChanged
 
   useEffect(() => {
     if (!guardEdits) return

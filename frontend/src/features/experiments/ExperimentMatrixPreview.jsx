@@ -27,6 +27,7 @@ import {
 } from './matrix-calculator'
 
 const PAGE_SIZE = 25
+const runCountFormatter = new Intl.NumberFormat('en-US')
 
 export function ExperimentMatrixPreview({
   source = null,
@@ -255,7 +256,7 @@ export function ExperimentMatrixPreview({
               expectedRuns > runLimit ? 'text-rose-400' : 'text-indigo-200'
             }`}
           >
-            {expectedRuns.toLocaleString()}
+            {runCountFormatter.format(expectedRuns)}
           </p>
           <p className="mt-1 text-[11px] text-slate-500">
             {expectedRuns > runLimit ? 'Limit: 1,000 max' : 'of 1,000 maximum'}
@@ -560,12 +561,12 @@ export function ExperimentMatrixPreview({
                           key={key}
                           className="px-3 py-3 text-center tabular-nums text-indigo-300"
                         >
-                          {isChosen ? colRuns.toLocaleString() : '0'}
+                          {isChosen ? runCountFormatter.format(colRuns) : '0'}
                         </td>
                       )
                     })}
                     <td className="px-4 py-3 text-right text-sm tabular-nums text-indigo-200">
-                      {expectedRuns.toLocaleString()}
+                      {runCountFormatter.format(expectedRuns)}
                     </td>
                   </tr>
                 </tfoot>

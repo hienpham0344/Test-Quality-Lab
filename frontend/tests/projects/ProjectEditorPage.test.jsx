@@ -216,18 +216,36 @@ describe('ProjectEditorPage', () => {
       runs_total: 5, runs_done: 4, runs_failed: 1 }
     const draft = { id: 'e-2', name: 'New draft', status: 'DRAFT', created_at: createdAt,
       runs_total: 0, runs_done: 0, runs_failed: 0 }
-    fetchMock.mockImplementation(async (url) => {
-      const params = new URL(url).searchParams
-      if (!url.includes('/p-1/experiments?')) return Response.json(mockProject)
-      const items = params.get('status') === 'DRAFT' ? [draft] : [completed, draft]
-      return Response.json(items, { headers: { 'X-Total-Count': String(items.length) } })
+    const projectPath = '/api/v1/projects/p-1'
+    fetchMock.mockImplementation(async (url, { method }) => {
+      const { pathname, searchParams } = new URL(url)
+      if (method !== 'GET') return new Response(null, { status: 405 })
+      if (pathname === projectPath) return Response.json(mockProject)
+      if (pathname === projectPath + '/sources' || pathname === projectPath + '/datasets') {
+        return Response.json([])
+      }
+      if (pathname === projectPath + '/experiments') {
+        const limit = searchParams.get('limit')
+        if (limit === '1') return Response.json([completed], { headers: { 'X-Total-Count': '2' } })
+        if (limit === '20') {
+          const items = searchParams.get('status') === 'DRAFT' ? [draft] : [completed, draft]
+          return Response.json(items, { headers: { 'X-Total-Count': String(items.length) } })
+        }
+      }
+      return new Response(null, { status: 404 })
     })
 
-    await renderWorkspace()
-    await vi.waitFor(() => expect(container.querySelector('h1')?.textContent).toBe(mockProject.name))
-    expect([...container.querySelectorAll('main button[role=tab]')].map((button) => button.textContent))
-      .toEqual(['Project settings', 'History'])
-    await vi.waitFor(() => expect(container.querySelector('#edit-project-name')?.value).toBe(mockProject.name))
+    const addEventListener = vi.spyOn(window, 'addEventListener')
+    try {
+      await renderWorkspace()
+      await vi.waitFor(() => expect(container.querySelector('h1')?.textContent).toBe(mockProject.name))
+      expect([...container.querySelectorAll('main button[role=tab]')].map((button) => button.textContent))
+        .toEqual(['Project settings', 'History'])
+      await vi.waitFor(() => expect(container.querySelector('#edit-project-name')?.value).toBe(mockProject.name))
+      expect(addEventListener.mock.calls.some(([type]) => type === 'beforeunload')).toBe(false)
+    } finally {
+      addEventListener.mockRestore()
+    }
     const nav = container.querySelector('nav[aria-label="Workspace"]')
     const experimentsLink = nav.querySelector('a[href="/projects/p-1/experiments"]')
     expect(nav.querySelector('a[href="/projects/p-1/datasets"]')?.textContent).toBe('Datasets')
