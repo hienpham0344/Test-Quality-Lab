@@ -271,6 +271,72 @@ export function getPythonSource(accessToken, projectId, source, signal) {
   })
 }
 
+export function listAiProviders(accessToken, projectId, signal) {
+  return request(`/projects/${encodeURIComponent(projectId)}/ai-configs/providers`, { accessToken, signal })
+}
+
+export function listAiConfigs(accessToken, projectId, signal) {
+  return request(`/projects/${encodeURIComponent(projectId)}/ai-configs`, { accessToken, signal })
+}
+
+export async function upsertAiConfig(accessToken, projectId, provider, payload, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/ai-configs/${encodeURIComponent(provider)}`
+  const apiKey = payload?.api_key
+
+  try {
+    return await request(path, { accessToken, method: 'PUT', body: payload, signal })
+  } catch (error) {
+    if (!(error instanceof ApiError) || typeof apiKey !== 'string' || !apiKey) throw error
+
+    const redact = (value) => typeof value === 'string' ? value.replaceAll(apiKey, '[REDACTED]') : value
+    const fields = Object.fromEntries(Object.entries(error.fields).map(([field, message]) => [redact(field), redact(message)]))
+    throw new ApiError(error.status, redact(error.code), fields, redact(error.message))
+  }
+}
+
+export function rotateAiConfigEncryption(accessToken, projectId, provider, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/ai-configs/${encodeURIComponent(provider)}/rotate-encryption`
+  return request(path, { accessToken, method: 'POST', signal })
+}
+
+export function deleteAiConfig(accessToken, projectId, provider, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/ai-configs/${encodeURIComponent(provider)}`
+  return request(path, { accessToken, method: 'DELETE', signal })
+}
+
+export function listPrompts(accessToken, projectId, signal) {
+  return request(`/projects/${encodeURIComponent(projectId)}/prompts`, { accessToken, signal })
+}
+
+export function getPromptReadiness(accessToken, projectId, signal) {
+  return request(`/projects/${encodeURIComponent(projectId)}/prompts/readiness`, { accessToken, signal })
+}
+
+export function listPromptVersions(accessToken, projectId, strategy, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/prompts/${encodeURIComponent(strategy)}/versions`
+  return request(path, { accessToken, signal })
+}
+
+export function createPromptVersion(accessToken, projectId, strategy, payload, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/prompts/${encodeURIComponent(strategy)}/versions`
+  return request(path, { accessToken, method: 'POST', body: payload, signal })
+}
+
+export function approvePromptVersion(accessToken, projectId, strategy, version, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/prompts/${encodeURIComponent(strategy)}/versions/${encodeURIComponent(version)}/approve`
+  return request(path, { accessToken, method: 'POST', signal })
+}
+
+export function finalizePromptBundle(accessToken, projectId, payload, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/prompts/bundles/finalize`
+  return request(path, { accessToken, method: 'POST', body: payload, signal })
+}
+
+export function renderPromptPreview(accessToken, projectId, strategy, context, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/prompts/${encodeURIComponent(strategy)}/render`
+  return request(path, { accessToken, method: 'POST', body: { context }, signal })
+}
+
 export async function getGenerationProgress(accessToken, projectId, signal) {
   const data = await request(`/projects/${encodeURIComponent(projectId)}/generation`, { accessToken, signal })
   if (!Array.isArray(data?.approved_snapshots) || !Array.isArray(data?.runs) || typeof data?.launch_enabled !== 'boolean') {
@@ -294,6 +360,12 @@ export function startGeneration(accessToken, projectId, snapshotId, requestId) {
   return request(`/projects/${encodeURIComponent(projectId)}/generation`, {
     accessToken, method: 'POST', body: { snapshot_id: snapshotId, request_id: requestId },
   })
+}
+
+export function cancelGenerationJob(accessToken, projectId, jobId, reason, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/generation/jobs/${encodeURIComponent(jobId)}/cancel`
+  const trimmedReason = reason?.trim()
+  return request(path, { accessToken, method: 'POST', body: trimmedReason ? { reason: trimmedReason } : undefined, signal })
 }
 
 // --- UC-08 Execution status and cancellation (S5) ---
@@ -331,6 +403,16 @@ export function cancelExecution(accessToken, projectId, executionId, { reason } 
   })
 }
 
+export function validateExperimentConfig(accessToken, projectId, config, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/experiments/validate`
+  return request(path, { accessToken, method: 'POST', body: config, signal })
+}
+
+export function createProjectExperiment(accessToken, projectId, payload, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/experiments`
+  return request(path, { accessToken, method: 'POST', body: payload, signal })
+}
+
 export async function listProjectExperiments(accessToken, projectId, { status, order, limit, offset }, signal) {
   const path = `/projects/${encodeURIComponent(projectId)}/experiments`
   const { data, headers } = await requestWithHeaders(path + queryString({ status, order, limit, offset }), { accessToken, signal })
@@ -343,11 +425,26 @@ export function getProjectExperiment(accessToken, projectId, experimentId, signa
   return request(path, { accessToken, signal })
 }
 
+export function patchProjectExperiment(accessToken, projectId, experimentId, payload, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/experiments/${encodeURIComponent(experimentId)}`
+  return request(path, { accessToken, method: 'PATCH', body: payload, signal })
+}
+
+export function freezeExperimentSnapshot(accessToken, projectId, experimentId, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/experiments/${encodeURIComponent(experimentId)}/snapshots`
+  return request(path, { accessToken, method: 'POST', signal })
+}
+
 export async function listExperimentSnapshots(accessToken, projectId, experimentId, signal) {
   const path = `/projects/${encodeURIComponent(projectId)}/experiments/${encodeURIComponent(experimentId)}/snapshots`
   const data = await request(path, { accessToken, signal })
   if (!Array.isArray(data)) throw new Error('Invalid experiment snapshots response')
   return data
+}
+
+export function getExperimentSnapshot(accessToken, projectId, experimentId, snapshotId, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/experiments/${encodeURIComponent(experimentId)}/snapshots/${encodeURIComponent(snapshotId)}`
+  return request(path, { accessToken, signal })
 }
 
 // --- UC-11 Results dashboard, history and filters (S7, FR-RPT-001/002/003) ---
