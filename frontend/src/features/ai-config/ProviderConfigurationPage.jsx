@@ -1,144 +1,396 @@
-import { useState } from 'react'
-import { useParams } from 'react-router-dom'
-import { Check, Circle, ClipboardCheck, Eraser, Eye, EyeOff, Settings2 } from 'lucide-react'
-import openaiLogo from './logos/openai.svg'
-import anthropicLogo from './logos/anthropic.svg'
-import geminiLogo from './logos/gemini-color.svg'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useOutletContext, useParams } from 'react-router-dom'
+import { Eye, EyeOff, Settings2 } from 'lucide-react'
 import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
+import { formatDate } from '../../lib/format-date'
+import {
+  ApiError, deleteAiConfig, listAiConfigs, listAiProviders, rotateAiConfigEncryption, upsertAiConfig, withSessionRefresh,
+} from '../../services/api'
 
-const PROVIDERS = [
-  { id: 'openai', label: 'OpenAI', logo: openaiLogo, monochrome: true, models: ['gpt-4o', 'gpt-4o-mini'] },
-  { id: 'anthropic', label: 'Anthropic', logo: anthropicLogo, monochrome: true, models: ['claude-sonnet-4-6', 'claude-haiku-4-5-20251001'] },
-  { id: 'google', label: 'Google Gemini', logo: geminiLogo, models: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'] },
-]
 const parameters = [
-  { id: 'temperature', label: 'Temperature', min: 0, max: 2, step: 'any' },
-  { id: 'max-tokens', label: 'Max tokens', min: 1, max: 16384, step: 1 },
-  { id: 'seed', label: 'Seed', min: 0, max: 2147483647, step: 1 },
+  { id: 'temperature', label: 'Temperature', min: 0, max: 2, step: 'any', initial: 0 },
+  { id: 'max_tokens', label: 'Max tokens', min: 1, max: 16384, step: 1, initial: 2048 },
+  { id: 'top_p', label: 'Top P', min: 0, max: 1, step: 'any', initial: 1 },
+  { id: 'seed', label: 'Seed (optional)', min: 0, max: 2147483647, step: 1, initial: '' },
+  { id: 'timeout_seconds', label: 'Timeout (seconds)', min: 0, max: 120, step: 'any', initial: 30 },
 ]
 
-export function ProviderConfigurationPage() {
-  const { projectId } = useParams()
-  const [provider, setProvider] = useState('')
-  const [model, setModel] = useState('')
-  const [params, setParams] = useState({})
-  const selectedProvider = PROVIDERS.find(({ id }) => id === provider)
-  const [secret, setSecret] = useState('')
-  const [showSecret, setShowSecret] = useState(false)
-  const [touched, setTouched] = useState(false)
-  const [validated, setValidated] = useState(false)
+const defaultParams = Object.fromEntries(parameters.map(({ id, initial }) => [id, initial]))
+const inputClass = 'min-h-11 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none'
+const buttonClass = 'min-h-11 rounded-lg border border-slate-600 px-4 text-sm hover:bg-slate-800 disabled:opacity-50'
+const errorClass = 'text-sm text-rose-400'
+const actionMessages = {
+  save: 'Configuration saved.',
+  rotate: 'Credential encryption rotated.',
+  delete: 'Credential deleted.',
+}
 
-  const providerError = !provider ? 'Choose a provider.' : ''
-  const modelError = !model.trim() ? 'Model identifier is required.' : model.trim().length > 120 ? 'Model identifier is too long.' : ''
-  const secretError = !secret.trim() ? 'API key is required.' : secret.trim().length < 8 ? 'API key appears too short.' : ''
-  const valid = !providerError && !modelError && !secretError
+function isApiError(error, status) {
+  return error instanceof ApiError && error.status === status
+}
 
-  function update(field, value) {
-    field(value)
-    setValidated(false)
+function isVaultUnavailable(error) {
+  return isApiError(error, 503) && error.code === 'SERVICE_UNAVAILABLE'
+}
+
+function validateConfiguration(form, provider, apiKey, model, params) {
+  const errors = {}
+  const values = {}
+  if (!provider) errors.provider = 'Choose a provider.'
+  if (apiKey.length < 8 || apiKey.length > 512) errors.api_key = 'Enter an API key of 8–512 characters.'
+  if (provider === 'gemini' && /[/:]/.test(model)) {
+    errors.default_model = 'Use a Gemini model slug without slashes or colons.'
+  } else if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/.test(model) || model.includes('..')) {
+    errors.default_model = 'Enter a model identifier of 1–120 safe characters without spaces or path traversal.'
   }
 
-  function validate(event) {
-    event.preventDefault()
-    setTouched(true)
-    if (!valid) return
-    setSecret('')
+  for (const { id, min, max, step } of parameters) {
+    const raw = params[id]
+    const value = Number(raw)
+    const badInput = form.elements.namedItem(id).validity.badInput
+    if (id === 'seed' && raw === '' && !badInput) {
+      values[id] = null
+    } else if (badInput || raw === '' || !Number.isFinite(value) || value < min || value > max
+      || (step === 1 && !Number.isInteger(value)) || (id === 'timeout_seconds' && value === 0)) {
+      errors[`default_params.${id}`] = id === 'timeout_seconds'
+        ? 'Enter a number greater than 0 and up to 120.'
+        : `Enter ${step === 1 ? 'an integer' : 'a number'} from ${min} to ${max}.`
+    } else {
+      values[id] = value
+    }
+  }
+  return { errors, values }
+}
+
+function FieldError({ field, errors }) {
+  return errors[field] ? <p id={`ai-error-${field}`} role="alert" className={errorClass}>{errors[field]}</p> : null
+}
+
+function fieldErrorProps(field, errors) {
+  return errors[field] ? { 'aria-invalid': true, 'aria-describedby': `ai-error-${field}` } : {}
+}
+
+export function ProviderConfigurationPage({ session, onExpire, onRefresh }) {
+  const { projectId } = useParams()
+  const auth = useOutletContext()
+  return (
+    <ProviderConfiguration key={projectId} projectId={projectId}
+      session={session ?? auth?.session} onExpire={onExpire ?? auth?.onExpire} onRefresh={onRefresh ?? auth?.onRefresh} />
+  )
+}
+
+function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
+  const queryClient = useQueryClient()
+  const secretInput = useRef(null)
+  const activeAction = useRef(null)
+  const latestSession = useRef(session)
+  latestSession.current = session
+  const [provider, setProvider] = useState('')
+  const [model, setModel] = useState('')
+  const [params, setParams] = useState(defaultParams)
+  const [showSecret, setShowSecret] = useState(false)
+  const [errors, setErrors] = useState({})
+  const [pending, setPending] = useState(false)
+  const [confirmation, setConfirmation] = useState(null)
+  const [deletedProviders, setDeletedProviders] = useState([])
+  const [actionVaultError, setActionVaultError] = useState(false)
+  const [message, setMessage] = useState(null)
+
+  const enabled = Boolean(projectId && session?.accessToken)
+  const configsKey = ['private', 'ai-configs', projectId]
+  const queryOptions = { enabled, retry: false, gcTime: 0 }
+
+  function request(call, signal, onAttemptedSession) {
+    const callWithToken = (token) => {
+      signal.throwIfAborted()
+      return call(token)
+    }
+    const refreshSession = onRefresh && (async (staleSession) => {
+      const refreshed = await onRefresh(staleSession)
+      if (refreshed?.accessToken) {
+        latestSession.current = refreshed
+        onAttemptedSession?.(refreshed)
+      }
+      return refreshed
+    })
+    return refreshSession ? withSessionRefresh(session, refreshSession, callWithToken) : callWithToken(session.accessToken)
+  }
+
+  const providersQuery = useQuery({
+    ...queryOptions,
+    queryKey: ['private', 'ai-providers', projectId],
+    queryFn: ({ signal }) => request((token) => listAiProviders(token, projectId, signal), signal),
+  })
+  const configsQuery = useQuery({
+    ...queryOptions,
+    queryKey: configsKey,
+    queryFn: ({ signal }) => request((token) => listAiConfigs(token, projectId, signal), signal),
+  })
+  const providers = providersQuery.data ?? []
+  const configs = configsQuery.data ?? []
+  const listVaultError = isVaultUnavailable(configsQuery.error)
+  const vaultUnavailable = listVaultError || actionVaultError
+  const expired = isApiError(providersQuery.error, 401) || isApiError(configsQuery.error, 401)
+
+  useEffect(() => {
+    if (!expired) return
+    secretInput.current.value = ''
     setShowSecret(false)
-    setTouched(false)
-    setValidated(true)
+    onExpire?.(latestSession.current)
+  }, [expired, onExpire, session])
+
+  useLayoutEffect(() => {
+    const input = secretInput.current
+    return () => {
+      input.value = ''
+      activeAction.current?.abort()
+    }
+  }, [])
+
+  function clearSecret() {
+    secretInput.current.value = ''
+    setShowSecret(false)
+  }
+
+  function selectProvider(id) {
+    const saved = configs.find((config) => config.provider === id)
+    setProvider(id)
+    setModel(saved?.default_model ?? '')
+    setParams({ ...defaultParams, ...saved?.default_params, seed: saved?.default_params?.seed ?? '' })
+    clearSecret()
+    setErrors({})
+    setMessage(null)
+  }
+
+  async function retryVault() {
+    const result = await configsQuery.refetch()
+    if (result.isSuccess) {
+      setActionVaultError(false)
+      setDeletedProviders([])
+    }
+  }
+
+  async function runAction(action, call, applyResult, onSuccess) {
+    if (activeAction.current || expired) return
+    const controller = new AbortController()
+    const { signal } = controller
+    activeAction.current = controller
+    setPending(true)
+    setMessage(null)
+
+    let attemptedSession = session
+    try {
+      const result = await request((token) => call(token, signal), signal, (refreshed) => { attemptedSession = refreshed })
+      if (signal.aborted) return
+      onSuccess?.()
+      await queryClient.cancelQueries({ queryKey: configsKey, exact: true })
+      if (signal.aborted) return
+      queryClient.setQueryData(configsKey, (previous) => applyResult(previous, result))
+      void queryClient.invalidateQueries({ queryKey: configsKey, exact: true })
+      setMessage({ text: actionMessages[action] })
+    } catch (error) {
+      if (signal.aborted) return
+      if (isApiError(error, 401)) {
+        clearSecret()
+        onExpire?.(attemptedSession)
+        setMessage({ error: true, text: 'Your session has expired. Sign in again.' })
+      } else if (action !== 'delete' && isVaultUnavailable(error)) {
+        setActionVaultError(true)
+      } else if (action === 'save' && isApiError(error, 422)) {
+        const { model: modelError, ...fields } = error.fields
+        setErrors({ ...fields, default_model: fields.default_model ?? modelError })
+        setMessage({ error: true, text: 'The server rejected the configuration. Check the form fields.' })
+      } else {
+        setMessage({ error: true, text: isApiError(error, 404) && action === 'delete'
+          ? 'No saved credential was found for this provider.'
+          : 'The request failed. Try again.' })
+      }
+    } finally {
+      activeAction.current = null
+      if (!signal.aborted) setPending(false)
+    }
+  }
+
+  function updateConfig(previous = [], config) {
+    const known = previous.some((item) => item.provider === config.provider)
+    return known
+      ? previous.map((item) => item.provider === config.provider ? config : item)
+      : [...previous, config]
+  }
+
+  function save(event) {
+    event.preventDefault()
+    if (!enabled || expired || vaultUnavailable || pending) return
+    const apiKey = secretInput.current.value.trim()
+    const defaultModel = model.trim()
+    const validation = validateConfiguration(event.currentTarget, provider, apiKey, defaultModel, params)
+    setErrors(validation.errors)
+    setMessage(null)
+    if (Object.keys(validation.errors).length) return
+
+    // Keep the payload out of React Query mutation state, which stores mutation variables.
+    void runAction('save', (token, signal) => upsertAiConfig(token, projectId, provider, {
+      api_key: apiKey, default_model: defaultModel, default_params: validation.values,
+    }, signal), updateConfig, clearSecret)
+  }
+
+  function rotate(id) {
+    void runAction('rotate', (token, signal) => rotateAiConfigEncryption(token, projectId, id, signal), updateConfig)
+  }
+
+  function remove(id) {
+    void runAction('delete', (token, signal) => deleteAiConfig(token, projectId, id, signal),
+      (previous) => previous?.filter((config) => config.provider !== id),
+      () => {
+        if (listVaultError) setActionVaultError(true)
+        setDeletedProviders((previous) => [...previous, id])
+        setConfirmation(null)
+      })
+  }
+
+  function deleteControls(id, label, buttonText = 'Delete') {
+    return confirmation === id ? (
+      <div className="space-y-2">
+        <p className="text-sm text-slate-300">Delete the saved credential for {label}?</p>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className={`${buttonClass} text-rose-300`} disabled={pending || expired} onClick={() => remove(id)}>Confirm delete</button>
+          <button type="button" className={buttonClass} disabled={pending} onClick={() => setConfirmation(null)}>Cancel</button>
+        </div>
+      </div>
+    ) : (
+      <button type="button" className={`${buttonClass} text-rose-300`} disabled={pending || expired} onClick={() => setConfirmation(id)}>
+        {buttonText}
+      </button>
+    )
   }
 
   return (
     <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
-      <ProjectPageHeader projectId={projectId} title="AI provider configuration"
-        description="Choose an AI provider and check the model identifier and API key fields locally." />
-      <p role="note" className="rounded-lg border border-amber-800/60 bg-amber-950/30 p-4 text-sm text-amber-200">This page checks field formats on this device. It does not save settings or verify the key with the provider.</p>
+      <ProjectPageHeader projectId={projectId} title="AI provider configuration" />
+      <p role="note" className="rounded-lg border border-slate-800 bg-slate-900 p-4 text-sm text-slate-300">
+        Saving validates the format and encrypts the API key in the server vault. Saving does not call the provider.
+      </p>
+      {vaultUnavailable && (
+        <div className="space-y-2 rounded-lg border border-amber-800 bg-amber-950/30 p-4 text-sm text-amber-200">
+          <p role="alert">The server credential vault is unavailable. Ask an administrator to configure <code>CREDENTIAL_ENCRYPTION_KEYS</code>, then retry to check availability.</p>
+          <button type="button" className={buttonClass} disabled={configsQuery.isFetching || pending} onClick={retryVault}>Retry</button>
+        </div>
+      )}
+      {expired && <p role="alert" className={errorClass}>Your session has expired. Sign in again.</p>}
+      {message && <p role={message.error ? 'alert' : 'status'} className={message.error ? errorClass : 'text-sm text-emerald-300'}>{message.text}</p>}
       <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <section aria-labelledby="provider-settings-title" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900">
           <h2 id="provider-settings-title" className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">
             <Settings2 size={17} aria-hidden="true" className="text-indigo-300" /> Provider settings
           </h2>
-          <form onSubmit={validate} className="space-y-5 p-4 sm:p-5">
-            <fieldset className="space-y-2">
-              <legend className="text-sm font-medium text-slate-200">Provider</legend>
-              <div className="grid gap-2 sm:grid-cols-3">
-                {PROVIDERS.map(({ id, label, logo, monochrome }) => (
-                  <label key={id} className="flex min-h-12 cursor-pointer items-center gap-2 rounded-lg border border-slate-700 p-3 text-sm text-white has-checked:border-indigo-400 has-checked:bg-indigo-950">
-                    <input type="radio" name="ai-provider" value={id} checked={id === provider}
-                      onChange={() => update(setProvider, id)} className="accent-indigo-500" />
-                    <img src={logo} alt="" className={`size-4 shrink-0 ${monochrome ? 'invert' : ''}`} />{label}
-                  </label>
-                ))}
+          <form noValidate onSubmit={save} className="p-4 sm:p-5">
+            <fieldset className="space-y-5" disabled={!enabled || pending || expired}>
+              <fieldset className="space-y-2" disabled={configsQuery.isPending} {...fieldErrorProps('provider', errors)}>
+                <legend className="text-sm font-medium text-slate-200">Provider</legend>
+                {providersQuery.isLoading && <p role="status" className="text-sm text-slate-400">Loading provider catalog…</p>}
+                {providersQuery.isError && !isApiError(providersQuery.error, 401) && (
+                  <div className="space-y-2">
+                    <p role="alert" className={errorClass}>Could not load the provider catalog.</p>
+                    <button type="button" className={buttonClass} onClick={() => providersQuery.refetch()}>Retry catalog</button>
+                  </div>
+                )}
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {providers.map(({ id, label, auth_scheme }) => (
+                    <label key={id} className="flex min-h-12 cursor-pointer items-center gap-2 rounded-lg border border-slate-700 p-3 text-sm text-white has-checked:border-indigo-400 has-checked:bg-indigo-950">
+                      <input type="radio" name="ai-provider" value={id} checked={id === provider}
+                        onChange={() => selectProvider(id)} className="accent-indigo-500" />
+                      <span>{label}<span className="block text-xs text-slate-400">{auth_scheme}</span></span>
+                    </label>
+                  ))}
+                </div>
+                <FieldError field="provider" errors={errors} />
+              </fieldset>
+              <div className="space-y-2">
+                <label htmlFor="ai-model" className="text-sm font-medium text-slate-200">Model identifier</label>
+                <input id="ai-model" type="text" required value={model} autoComplete="off"
+                  onChange={(event) => setModel(event.target.value)} className={inputClass} {...fieldErrorProps('default_model', errors)} />
+                <FieldError field="default_model" errors={errors} />
               </div>
-              {touched && providerError && <p role="alert" className="text-xs text-rose-400">{providerError}</p>}
-            </fieldset>
-            <div className="space-y-2">
-              <label htmlFor="ai-model" className="text-sm font-medium text-slate-200">Model identifier <span className="text-rose-400">*</span></label>
-              <input id="ai-model" type="text" list="ai-model-suggestions" value={model} onChange={(event) => update(setModel, event.target.value)}
-                autoComplete="off" placeholder="Enter a model identifier" maxLength={121}
-                aria-invalid={Boolean(touched && modelError)}
-                className="w-full min-h-11 rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500" />
-              <p className="text-xs text-slate-400">Choose a suggested model or enter a custom identifier.</p>
-              <datalist id="ai-model-suggestions">{selectedProvider?.models.map((id) => <option key={id} value={id} />)}</datalist>
-              {touched && modelError && <p role="alert" className="text-xs text-rose-400">{modelError}</p>}
-            </div>
-            <div className="space-y-2">
-              <label htmlFor="ai-secret" className="text-sm font-medium text-slate-200">API key <span className="text-rose-400">*</span></label>
-              <div className="relative">
-                <input id="ai-secret" type={showSecret ? 'text' : 'password'} value={secret}
-                  onChange={(event) => update(setSecret, event.target.value)} autoComplete="off"
-                  spellCheck={false} aria-invalid={Boolean(touched && secretError)}
-                  placeholder="Enter key for local validation only"
-                  className="w-full min-h-11 rounded-lg border border-slate-700 bg-slate-950 px-3 pr-14 text-sm text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500" />
-                <button type="button" onClick={() => setShowSecret((value) => !value)}
-                  aria-label={showSecret ? 'Hide API key' : 'Show API key'}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-2 text-slate-400 hover:text-white focus-visible:outline-2 focus-visible:outline-indigo-300">
-                  {showSecret ? <EyeOff size={18} /> : <Eye size={18} />}
+              <div className="space-y-2">
+                <label htmlFor="ai-secret" className="text-sm font-medium text-slate-200">API key</label>
+                <div className="relative">
+                  <input id="ai-secret" ref={secretInput} type={showSecret ? 'text' : 'password'} required autoComplete="off"
+                    spellCheck={false} className={`${inputClass} pr-14`} {...fieldErrorProps('api_key', errors)} />
+                  <button type="button" onClick={() => setShowSecret((value) => !value)} aria-label={showSecret ? 'Hide API key' : 'Show API key'}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-2 text-slate-400 hover:text-white focus-visible:outline-2 focus-visible:outline-indigo-300">
+                    {showSecret ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                </div>
+                <FieldError field="api_key" errors={errors} />
+              </div>
+              <fieldset className="grid gap-3 sm:grid-cols-3">
+                <legend className="mb-2 text-sm font-medium text-slate-200">Generation parameters</legend>
+                {parameters.map(({ id, label, min, max, step }) => {
+                  const field = `default_params.${id}`
+                  return (
+                    <div key={id} className="grid content-start gap-1 text-xs text-slate-300">
+                      <label htmlFor={`ai-${id}`}>{label}</label>
+                      <input id={`ai-${id}`} name={id} type="number" min={min} max={max} step={step} value={params[id]}
+                        onChange={(event) => setParams({ ...params, [id]: event.target.value })} className={inputClass}
+                        {...fieldErrorProps(field, errors)} />
+                      <FieldError field={field} errors={errors} />
+                    </div>
+                  )
+                })}
+                <FieldError field="default_params" errors={errors} />
+              </fieldset>
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-5">
+                <button type="button" className={buttonClass} onClick={clearSecret}>Clear key</button>
+                <button type="submit" disabled={vaultUnavailable}
+                  className="min-h-11 rounded-lg bg-indigo-600 px-5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50">
+                  Save configuration
                 </button>
               </div>
-              {touched && secretError && <p role="alert" className="text-xs text-rose-400">{secretError}</p>}
-            </div>
-            <fieldset className="grid gap-3 sm:grid-cols-3">
-              <legend className="mb-2 text-sm font-medium text-slate-200">Generation parameters (optional)</legend>
-              {parameters.map(({ id, label, ...bounds }) => (
-                <label key={id} className="grid gap-1 text-xs text-slate-300">
-                  {label}
-                  <input type="number" {...bounds} value={params[id] ?? ''} placeholder="Default"
-                    onChange={(event) => update(setParams, { ...params, [id]: event.target.value })}
-                    className="min-h-11 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100" />
-                </label>
-              ))}
             </fieldset>
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-5">
-              <button type="button" onClick={() => { setSecret(''); setValidated(false); setShowSecret(false) }}
-                className="inline-flex min-h-11 rounded-lg border border-slate-600 px-4 text-sm text-slate-300 hover:bg-slate-800 items-center gap-2"><Eraser size={16} aria-hidden="true" className="shrink-0" /> Clear key</button>
-              <button type="submit" className="inline-flex min-h-11 rounded-lg bg-indigo-600 px-5 text-sm font-medium text-white hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-indigo-300 items-center gap-2"><Check size={16} aria-hidden="true" className="shrink-0" /> Validate fields</button>
-            </div>
           </form>
         </section>
 
-        <section aria-labelledby="provider-validation-title" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900">
-          <h2 id="provider-validation-title" className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">
-            <ClipboardCheck size={17} aria-hidden="true" className="text-indigo-300" /> Local validation
-          </h2>
+        <section aria-labelledby="saved-credentials-title" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900">
+          <h2 id="saved-credentials-title" className="border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">Saved credentials</h2>
           <div className="space-y-4 p-4 sm:p-5">
-            <ul className="divide-y divide-slate-800 rounded-lg border border-slate-800 bg-slate-950 text-sm">
-              {[
-                ['Provider selected', !providerError],
-                ['Model identifier format', !modelError],
-                ['API key format', validated || !secretError],
-              ].map(([label, ready]) => (
-                <li key={label} className="flex items-center gap-2 px-3 py-2.5 text-slate-200">
-                  {ready ? <Check size={16} aria-hidden="true" className="text-emerald-400" /> : <Circle size={16} aria-hidden="true" className="text-slate-500" />}
-                  <span className="sr-only">{ready ? 'Ready: ' : 'Pending: '}</span>{label}
-                </li>
-              ))}
-            </ul>
-            {validated ? (
-              <p role="status" className="rounded-lg border border-emerald-800 bg-emerald-950/30 p-3 text-sm text-emerald-300">
-                Fields passed local validation. The key was cleared. Configuration was not saved.
-              </p>
-            ) : <p className="text-sm text-slate-400">Validate fields to check the values you entered.</p>}
+            {configsQuery.isLoading && <p role="status" className="text-sm text-slate-400">Loading saved credentials…</p>}
+            {configsQuery.isError && !listVaultError && !isApiError(configsQuery.error, 401) && (
+              <div className="space-y-2">
+                <p role="alert" className={errorClass}>Could not load saved credentials.</p>
+                <button type="button" className={buttonClass} onClick={() => configsQuery.refetch()}>Retry saved credentials</button>
+              </div>
+            )}
+            {configsQuery.isSuccess && !configs.length && <p className="text-sm text-slate-400">No saved credentials.</p>}
+            {configs.map((config) => (
+              <article key={config.provider} className="space-y-3 rounded-lg border border-slate-800 bg-slate-950 p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-semibold text-white">{config.provider}</h3>
+                  {config.needs_rotation && <span className="rounded bg-amber-950 px-2 py-1 text-xs text-amber-200">Needs rotation</span>}
+                </div>
+                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 break-words text-sm text-slate-300">
+                  <dt>Model</dt><dd>{config.default_model}</dd>
+                  <dt>Key hint</dt><dd>{config.key_hint}</dd>
+                  <dt>Key ID</dt><dd>{config.key_id}</dd>
+                  <dt>Updated</dt><dd><time dateTime={config.updated_at}>{formatDate(config.updated_at)}</time></dd>
+                </dl>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className={buttonClass} disabled={pending || expired || vaultUnavailable}
+                    onClick={() => rotate(config.provider)}>Rotate Encryption</button>
+                  {deleteControls(config.provider, providers.find(({ id }) => id === config.provider)?.label ?? config.provider)}
+                </div>
+              </article>
+            ))}
+            {listVaultError && !configsQuery.data && providers.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-sm text-slate-400">Saved credentials cannot be listed. You can still delete a credential by provider.</p>
+                {providers.filter(({ id }) => !deletedProviders.includes(id)).map(({ id, label }) => (
+                  <div key={id} className="flex flex-wrap items-center gap-2">
+                    <span>{label}</span>{deleteControls(id, label, 'Delete ' + id)}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </section>
       </div>

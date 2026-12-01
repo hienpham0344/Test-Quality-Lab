@@ -6,6 +6,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from app.core.clock import utcnow
 from app.core.exceptions import AppError, ErrorCode
 from app.infrastructure.database.base import Base
 from app.infrastructure.database.session import get_db
@@ -14,7 +15,8 @@ from app.modules.audit.models import AuditEvent
 from app.modules.auth.dependencies import current_user
 from app.modules.auth.models import User
 from app.modules.projects.service import ProjectService
-from app.modules.prompts.models import PromptVersion
+from app.modules.prompts.models import PromptTemplate, PromptVersion
+from app.modules.prompts.repository import PromptRepository
 
 
 @pytest.fixture
@@ -64,6 +66,55 @@ def test_default_l1_to_l5_slots_are_unapproved_and_block_rendering(prompt_api) -
     )
     assert blocked.status_code == 409
     assert blocked.json()["detail"]["code"] == "PROMPT_NOT_APPROVED"
+
+
+@pytest.mark.parametrize("suffix", ["", "/readiness", "/L1/render"])
+def test_slot_bootstrap_recovers_from_a_competing_insert(prompt_api, monkeypatch, suffix) -> None:
+    client, engine, project_id, *_ = prompt_api
+    base = f"/api/v1/projects/{project_id}/prompts"
+    winner_id = uuid.uuid4()
+    with Session(engine) as db:
+        db.add(
+            PromptTemplate(
+                id=winner_id,
+                project_id=project_id,
+                strategy="L3",
+                title="Existing L3 slot",
+                created_at=utcnow(),
+                updated_at=utcnow(),
+            )
+        )
+        db.commit()
+
+    list_templates = PromptRepository.list_templates
+    stale_read = True
+
+    def list_with_stale_first_read(self, selected_project_id):
+        nonlocal stale_read
+        if stale_read and selected_project_id == project_id:
+            # Simulate reading before the competing commit, then hitting a real unique constraint.
+            stale_read = False
+            return []
+        return list_templates(self, selected_project_id)
+
+    monkeypatch.setattr(PromptRepository, "list_templates", list_with_stale_first_read)
+    if suffix == "/L1/render":
+        # Rendering and experiment validation both resolve an approved version through bootstrap.
+        recovered = client.post(f"{base}{suffix}", json={"context": {}})
+        assert recovered.status_code == 409
+        assert recovered.json()["detail"]["code"] == "PROMPT_NOT_APPROVED"
+    else:
+        recovered = client.get(f"{base}{suffix}")
+        assert recovered.status_code == 200
+        if suffix == "/readiness":
+            assert recovered.json()["missing_strategies"] == ["L1", "L2", "L3", "L4", "L5"]
+        else:
+            assert len(recovered.json()) == 5
+
+    slots = client.get(base).json()
+    assert [slot["strategy"] for slot in slots] == ["L1", "L2", "L3", "L4", "L5"]
+    assert slots[2]["id"] == str(winner_id)
+    assert client.get(base).json() == slots
 
 
 def test_version_lifecycle_approval_deprecation_and_immutability(prompt_api) -> None:

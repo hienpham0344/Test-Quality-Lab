@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Any, cast
 
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
@@ -36,8 +37,12 @@ class ExperimentRepository:
             .group_by(ExperimentSnapshot.experiment_id)
         )
         return {
-            exp_id: (int(total), int(done or 0), int(failed_count or 0))
-            for exp_id, total, done, failed_count in self.db.execute(stmt)
+            cast(uuid.UUID, row[0]): (
+                int(cast(Any, row[1])),
+                int(cast(Any, row[2]) or 0),
+                int(cast(Any, row[3]) or 0),
+            )
+            for row in self.db.execute(stmt)
         }
 
     def job_statuses(self, project_id: uuid.UUID) -> dict[uuid.UUID, list[str]]:

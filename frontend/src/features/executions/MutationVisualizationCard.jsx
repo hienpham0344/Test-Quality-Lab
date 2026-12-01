@@ -1,14 +1,13 @@
 import { useState, useMemo } from 'react'
-import { AlertTriangle, CheckCircle2, ChevronRight, Dna, Info, Search, ShieldCheck, Skull, Timer, X } from 'lucide-react'
+import { CheckCircle2, Dna, Info, Search, ShieldCheck, X } from 'lucide-react'
 import {
   MUTANT_STATUS_DEFINITIONS,
   MUTATION_OPERATORS,
   formatMetricState,
 } from './execution-status'
 
-export function MutationVisualizationCard({ mutationScore, mutationDetails, onInspectCase }) {
+export function MutationVisualizationCard({ mutationScore, mutationDetails }) {
   const [statusFilter, setStatusFilter] = useState('all') // 'all' | 'KILLED' | 'SURVIVED' | 'TIMEOUT' | 'ERROR'
-  const [operatorFilter, setOperatorFilter] = useState('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [showEquationInfo, setShowEquationInfo] = useState(false)
 
@@ -25,13 +24,11 @@ export function MutationVisualizationCard({ mutationScore, mutationDetails, onIn
   const totalMutants = totalViable + errorCount
 
   const isNumeric = metric.state === 'numeric' || metric.state === 'zero'
-  const numericScore = typeof metric.raw === 'number' ? metric.raw : 0
 
   // Filter mutants
   const filteredMutants = useMemo(() => {
     return mutants.filter((m) => {
       if (statusFilter !== 'all' && m.status !== statusFilter) return false
-      if (operatorFilter !== 'all' && m.operator !== operatorFilter) return false
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim()
         const idMatch = (m.id || '').toLowerCase().includes(q)
@@ -42,7 +39,7 @@ export function MutationVisualizationCard({ mutationScore, mutationDetails, onIn
       }
       return true
     })
-  }, [mutants, statusFilter, operatorFilter, searchQuery])
+  }, [mutants, statusFilter, searchQuery])
 
   return (
     <div

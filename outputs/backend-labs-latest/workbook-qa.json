@@ -1,0 +1,23 @@
+[
+  {
+    "file": "Lab1_Black_Box_Test_Cases.xlsx",
+    "sheets": 24,
+    "charts": 0,
+    "formula_errors": 0,
+    "checks": "PASS"
+  },
+  {
+    "file": "Lab2_Unit_Test_Cases.xlsx",
+    "sheets": 63,
+    "charts": 2,
+    "formula_errors": 0,
+    "checks": "PASS"
+  },
+  {
+    "file": "Lab3_Automation_Test_Report.xlsx",
+    "sheets": 4,
+    "charts": 0,
+    "formula_errors": 0,
+    "checks": "PASS"
+  }
+]

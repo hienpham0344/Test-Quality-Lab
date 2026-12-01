@@ -137,7 +137,7 @@ export function validateExperimentInput({
   const expectedRuns = validFuncCount * validModelCount * validStrategyCount * cleanRepeats
 
   if (expectedRuns > runLimit) {
-    const msg = `The matrix exceeds 1,000 runs (calculated: ${expectedRuns.toLocaleString()} runs). Reduce the number of selections or repeats.`
+    const msg = `The matrix exceeds 1,000 runs (calculated: ${new Intl.NumberFormat('en-US').format(expectedRuns)} runs). Reduce the number of selections or repeats.`
     errors.push(msg)
     fieldErrors.limit = msg
   }

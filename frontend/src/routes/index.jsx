@@ -16,6 +16,7 @@ import { DatasetsManager } from '../features/datasets'
 import { ExecutionsManager } from '../features/executions'
 import { PythonSourcePage } from '../features/sources/PythonSourcePage'
 import { ProviderConfigurationPage } from '../features/ai-config/ProviderConfigurationPage'
+import { PromptsManagementPage } from '../features/prompts/PromptsManagementPage'
 import { ExperimentSetupPage } from '../features/experiments/ExperimentSetupPage'
 import { GenerationArtifactsPage } from '../features/generation/GenerationArtifactsPage'
 import { GenerationProgressPage } from '../features/generation/GenerationProgressPage'
@@ -23,7 +24,7 @@ import { ResultsDashboardPage } from '../features/reports/ResultsDashboardPage'
 
 const workspacePaths = [
   '/workspace', '/projects', '/projects/:id', '/projects/:id/sources/new', '/projects/:id/ai-config',
-  '/projects/:id/datasets', '/projects/:id/experiments', '/projects/:id/experiments/new',
+  '/projects/:id/prompts', '/projects/:id/datasets', '/projects/:id/experiments', '/projects/:id/experiments/new',
   '/projects/:id/executions', '/projects/:id/generation', '/projects/:id/generation/runs/:runId',
   '/projects/:id/results', '/projects/:id/reports',
 ]
@@ -72,13 +73,14 @@ export default function AppRoutes({ session, expired, logoutNotice, signingOut, 
           <Route path="/workspace" element={<WorkspaceOverviewPage session={session} onRefresh={onRefresh} onExpire={onExpire} />} />
           <Route path="/projects" element={<ProjectsPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
           <Route path="/projects/:projectId/sources/new" element={<PythonSourcePage session={session} onExpire={onExpire} />} />
-          <Route path="/projects/:projectId/ai-config" element={<ProviderConfigurationPage />} />
+          <Route path="/projects/:projectId/ai-config" element={<ProviderConfigurationPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
+          <Route path="/projects/:projectId/prompts" element={<PromptsManagementPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
           <Route path="/projects/:projectId/datasets" element={<ProjectSection view={DatasetsManager} title="Datasets" session={session} onExpire={onExpire} />} />
           <Route path="/projects/:projectId/experiments" element={<ProjectSection view={ProjectExperimentsTab} session={session} onRefresh={onRefresh} onExpire={onExpire} />} />
           <Route path="/projects/:projectId/executions" element={<ProjectSection view={ExecutionsManager} title="Executions" session={session} onExpire={onExpire} />} />
-          <Route path="/projects/:projectId/experiments/new" element={<ExperimentSetupPage session={session} onExpire={onExpire} />} />
+          <Route path="/projects/:projectId/experiments/new" element={<ExperimentSetupPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
           <Route path="/projects/:projectId/generation/runs/:runId" element={<GenerationArtifactsPage session={session} onExpire={onExpire} />} />
-          <Route path="/projects/:projectId/generation" element={<GenerationProgressPage session={session} onExpire={onExpire} />} />
+          <Route path="/projects/:projectId/generation" element={<GenerationProgressPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
           <Route path="/projects/:projectId/results" element={<ResultsDashboardPage session={session} onExpire={onExpire} />} />
           <Route path="/projects/:projectId/reports" element={<ResultsDashboardPage session={session} onExpire={onExpire} />} />
           <Route path="/projects/new" element={<ProjectEditorPage session={session} onExpire={onExpire} onRefresh={onRefresh} mode="create" />} />

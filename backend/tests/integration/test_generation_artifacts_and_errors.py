@@ -4,16 +4,23 @@ classification (#41, FR-GEN-005, FR-AIC-004). Uses the deterministic mock provid
 from __future__ import annotations
 
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import httpx
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core import security
 from app.core.exceptions import AppError, ErrorCode
 from app.infrastructure.llm import ProviderId
 from app.infrastructure.llm.base import ProviderHTTPError, parse_retry_after
 from app.infrastructure.llm.mock import MockHTTPError, MockLLMAdapter, MockSuccess, MockTimeout
+from app.main import app
+from app.modules.ai_config.dependencies import get_vault
+from app.modules.generation import router as generation_router
 from app.modules.generation.artifacts import StageState, check_generated_output, static_collect
 from app.modules.generation.errors import ProviderErrorKind, RunErrorCode, classify_run_error
 from app.modules.generation.models import GenerationJob, GenerationRun
@@ -273,3 +280,142 @@ def test_unknown_error_is_recorded_and_never_completed(gen_api):
     [run] = _runs(api, job_id)
     assert run.status == "FAILED"
     assert run.error_info["code"] == "UNKNOWN_PROVIDER_ERROR" and run.error_info["occurred_at"]
+
+
+@pytest.mark.parametrize("prompt_part", ["system", "user"])
+def test_rendered_prompt_secret_is_blocked_before_provider(gen_api, monkeypatch, caplog, prompt_part):
+    _, job_id = _start(gen_api, 1, f"req-prompt-secret-{prompt_part}")
+    secret = f"gsk_{uuid.uuid4().hex}"
+    render = GenerationExecutionService._render_frozen_prompt
+
+    def render_with_secret(service, snapshot, run):
+        system, user = render(service, snapshot, run)
+        if prompt_part == "system":
+            return f"{system}\n{secret}", user
+        return system, f"{user}\n{secret}"
+
+    monkeypatch.setattr(GenerationExecutionService, "_render_frozen_prompt", render_with_secret)
+    adapter = MockLLMAdapter(ProviderId.GROQ, steps=[MockSuccess(content=GOOD_TEST)])
+    job = _execute(gen_api, job_id, adapter)
+    assert job.status == "FAILED"
+    assert adapter.calls == []
+    [run] = _runs(gen_api, job_id)
+    assert run.status == "FAILED"
+    assert run.error_info["stage"] == "prompt"
+    assert run.error_info["code"] == "PROMPT_SECRET_DETECTED"
+    assert run.generated_code is None and run.parsed_code is None
+    assert run.response_metadata is None and run.artifact_relpath is None
+    assert list(gen_api["artifact_dir"].rglob("*.py")) == []
+    assert secret not in repr((vars(job), vars(run)))
+    assert secret not in caplog.text
+
+    path = f"/api/v1/projects/{gen_api['proj_a_id']}/generation"
+    result = gen_api["client"].get(f"{path}/runs/{run.id}/artifacts")
+    assert result.status_code == 200
+    assert result.json()["error"]["code"] == "PROMPT_SECRET_DETECTED"
+    assert secret not in result.text
+
+
+def test_progress_artifacts_and_cancel_work_with_empty_keyring(gen_api, monkeypatch):
+    client, proj_id = gen_api["client"], gen_api["proj_a_id"]
+    snap_id, finished_job = _start(gen_api, 1, "req-vault-artifact")
+    secret = f"gsk_{uuid.uuid4().hex}"
+    adapter = MockLLMAdapter(ProviderId.GROQ, steps=[
+        MockSuccess(content=GOOD_TEST.replace("    assert", f"    # {secret}\n    assert")),
+    ])
+    assert _execute(gen_api, finished_job, adapter).status == "COMPLETED"
+    [run] = _runs(gen_api, finished_job)
+    path = f"/api/v1/projects/{proj_id}/generation"
+    queued = client.post(path, json={"snapshot_id": snap_id, "request_id": "req-vault-cancel"})
+    assert queued.status_code == 202
+
+    monkeypatch.delitem(app.dependency_overrides, get_vault)
+    no_vault = gen_api["settings"].model_copy(update={"credential_encryption_keys": SecretStr("")})
+    monkeypatch.setattr(security, "get_settings", lambda: no_vault)
+    assert client.get(path).status_code == 200
+    artifact = client.get(f"{path}/runs/{run.id}/artifacts")
+    assert artifact.status_code == 200
+    assert "[REDACTED]" in artifact.json()["raw_response"]
+    assert "[REDACTED]" in artifact.json()["parsed_test"]
+    assert secret not in artifact.text
+
+    job_id = queued.json()["job_id"]
+    cancelled = client.post(f"{path}/jobs/{job_id}/cancel", json={"reason": "Stop QA run"})
+    assert cancelled.status_code == 200
+    assert cancelled.json()["status"] == "CANCELLED"
+    assert cancelled.json()["cancel_reason"] == "Stop QA run"
+    unavailable = client.post(path, json={"snapshot_id": snap_id, "request_id": "req-no-vault"})
+    assert unavailable.status_code == 503
+    assert unavailable.json()["detail"]["code"] == "SERVICE_UNAVAILABLE"
+
+
+def test_concurrent_starts_allow_only_one_active_job(gen_api):
+    client, proj_id = gen_api["client"], gen_api["proj_a_id"]
+    snap_id = _create_and_freeze_snapshot(client, proj_id, gen_api["src_a_id"], repeats=1)
+    path = f"/api/v1/projects/{proj_id}/generation"
+    ready = Barrier(2, timeout=5)
+
+    def launch(request_id):
+        ready.wait()
+        return client.post(path, json={"snapshot_id": snap_id, "request_id": request_id})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(launch, ("req-concurrent-a", "req-concurrent-b")))
+    assert sorted(res.status_code for res in responses) == [202, 409]
+    conflict = next(res for res in responses if res.status_code == 409)
+    assert conflict.json()["detail"]["code"] == "GENERATION_CONFLICT"
+    dashboard = client.get(path).json()
+    [job] = dashboard["jobs"]
+    assert job["status"] == "QUEUED"
+    assert job["snapshot_id"] == snap_id
+    assert len(dashboard["runs"]) == 1
+    assert gen_api["enqueued_jobs"] == [uuid.UUID(job["id"])]
+
+
+def test_broker_failure_is_recorded_and_same_request_retries_enqueue(gen_api, monkeypatch, caplog):
+    client, proj_id = gen_api["client"], gen_api["proj_a_id"]
+    snap_id = _create_and_freeze_snapshot(client, proj_id, gen_api["src_a_id"], repeats=1)
+    path = f"/api/v1/projects/{proj_id}/generation"
+    payload = {"snapshot_id": snap_id, "request_id": "req-broker"}
+    broker_detail = f"private broker exception {uuid.uuid4()}"
+    calls = []
+
+    def enqueue(job_id):
+        calls.append(job_id)
+        if len(calls) == 1:
+            raise RuntimeError(broker_detail)
+        return "task-recovered"
+
+    monkeypatch.setattr(generation_router, "enqueue_generation_job", enqueue)
+    failed = client.post(path, json=payload)
+    assert failed.status_code == 503
+    assert failed.json()["detail"]["code"] == "SERVICE_UNAVAILABLE"
+    progress = client.get(path)
+    [job] = progress.json()["jobs"]
+    assert job["status"] == "QUEUED" and job["celery_task_id"] is None
+    assert job["error_summary"]["code"] == "BROKER_ENQUEUE_FAILED"
+    assert broker_detail not in failed.text + progress.text + caplog.text
+    assert client.post(path, json={**payload, "request_id": "different"}).status_code == 409
+
+    ready = Barrier(2, timeout=5)
+
+    def retry():
+        ready.wait()
+        return client.post(path, json=payload)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        retries = [pool.submit(retry) for _ in range(2)]
+        for future in retries:
+            retried = future.result()
+            assert retried.status_code == 202
+            assert retried.json()["job_id"] == job["id"]
+            assert retried.json()["deduplicated"] is True
+            assert retried.json()["run_count"] == 1
+    assert client.post(path, json=payload).json()["deduplicated"] is True
+    assert calls == [uuid.UUID(job["id"])] * 2
+
+    dashboard = client.get(path).json()
+    [recovered] = dashboard["jobs"]
+    assert recovered["celery_task_id"] == "task-recovered"
+    assert recovered["error_summary"] is None
+    assert len(dashboard["runs"]) == 1

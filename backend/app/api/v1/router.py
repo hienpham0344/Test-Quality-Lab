@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 from app.modules.ai_config.router import router as ai_config_router
 from app.modules.audit.router import router as audit_router
@@ -29,5 +29,5 @@ router.include_router(sources_router)
 
 
 @router.get("/system/info", tags=["system"])
-def info() -> dict[str, str]:
-    return {"name": "Test Quality Lab", "phase": "scaffold", "features": "not-implemented"}
+def info(request: Request) -> dict[str, str]:
+    return {"name": request.app.title, "version": request.app.version}

@@ -1,4 +1,4 @@
-import { CheckCircle, Database, FileCode, Hash, ShieldCheck, Terminal } from 'lucide-react'
+import { CheckCircle, Database, FileCode, ShieldCheck } from 'lucide-react'
 
 export function ProvenanceAuditCard({ execution }) {
   if (!execution) return null

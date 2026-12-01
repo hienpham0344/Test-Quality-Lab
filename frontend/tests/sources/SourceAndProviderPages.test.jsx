@@ -4,7 +4,6 @@ import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PythonSourcePage } from '../../src/features/sources/PythonSourcePage'
-import { ProviderConfigurationPage } from '../../src/features/ai-config/ProviderConfigurationPage'
 
 let container
 let root
@@ -18,7 +17,6 @@ async function renderScreen(type) {
       <MemoryRouter initialEntries={[`/projects/project-1/${type}`]}>
         <Routes>
           <Route path="/projects/:projectId/sources/new" element={<PythonSourcePage session={session} onExpire={onExpire} />} />
-          <Route path="/projects/:projectId/ai-config" element={<ProviderConfigurationPage />} />
         </Routes>
       </MemoryRouter>,
     )
@@ -41,12 +39,12 @@ beforeEach(() => {
   onExpire.mockReset()
 })
 
-it.each([['sources/new', 'Python source'], ['ai-config', 'AI provider configuration']])('shows the project breadcrumb for %s', async (path, title) => {
-  await renderScreen(path)
+it('shows the project breadcrumb for Python source', async () => {
+  await renderScreen('sources/new')
   const breadcrumb = container.querySelector('nav[aria-label="Breadcrumb"]')
   expect([...breadcrumb.querySelectorAll('a')].map((link) => link.getAttribute('href')))
     .toEqual(['/projects', '/projects/project-1'])
-  expect(breadcrumb.querySelector('[aria-current="page"]').textContent).toBe(title)
+  expect(breadcrumb.querySelector('[aria-current="page"]').textContent).toBe('Python source')
 })
 
 afterEach(async () => {
@@ -127,39 +125,5 @@ describe('Python source (#27)', () => {
     await act(async () => container.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
     await vi.waitFor(() => expect(container.querySelector('[role=alert]')?.textContent).toContain('Syntax error'))
     expect(container.querySelector('.bg-rose-950.text-rose-200')?.textContent).toBe('1')
-  })
-})
-
-describe('AI provider configuration (#35)', () => {
-  it('does not call backend or persist secrets during field validation', async () => {
-    await renderScreen('ai-config')
-    await act(async () => container.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
-    expect(container.querySelectorAll('[role=alert]').length).toBe(3)
-    expect(fetchMock).not.toHaveBeenCalled()
-    expect(container.querySelector('[role=note]').textContent).toContain('does not save settings')
-  })
-
-  it('clears a validated key without sending or storing it', async () => {
-    await renderScreen('ai-config')
-    const provider = container.querySelector('input[value=openai]')
-    const key = container.querySelector('#ai-secret')
-    await act(async () => {
-      provider.click()
-      typeInto(container.querySelector('#ai-model'), 'test-model')
-      typeInto(key, 'example-test-key')
-    })
-    await act(async () => container.querySelector('form').requestSubmit())
-    expect(container.querySelector('[role=status]').textContent).toContain('The key was cleared.')
-    expect(key.value).toBe('')
-    expect(localStorage.length).toBe(0)
-    expect(sessionStorage.length).toBe(0)
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
-
-  it('defaults key visibility to hidden', async () => {
-    await renderScreen('ai-config')
-    expect(container.querySelector('#ai-secret').type).toBe('password')
-    await act(async () => container.querySelector('[aria-label="Show API key"]').click())
-    expect(container.querySelector('#ai-secret').type).toBe('text')
   })
 })

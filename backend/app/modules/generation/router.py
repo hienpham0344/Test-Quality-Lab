@@ -35,9 +35,8 @@ def get_generation_dashboard(
     project_id: uuid.UUID,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
-    vault: CredentialVault = Depends(get_vault),
 ) -> GenerationDashboardOutput:
-    return GenerationService(db, vault=vault).get_dashboard(user.id, project_id)
+    return GenerationService(db).get_dashboard(user.id, project_id)
 
 
 @router.post("", status_code=202, response_model=GenerationLaunchOutput)
@@ -60,10 +59,9 @@ def cancel_generation_job(
     payload: GenerationCancelInput | None = Body(default=None),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
-    vault: CredentialVault = Depends(get_vault),
 ) -> GenerationJobOutput:
     reason = payload.reason if payload is not None else None
-    return GenerationService(db, vault=vault).cancel_job(user.id, project_id, job_id, reason)
+    return GenerationService(db).cancel_job(user.id, project_id, job_id, reason)
 
 
 @router.get("/runs/{run_id}/artifacts", response_model=GenerationArtifactsOutput)
@@ -73,8 +71,7 @@ def get_generation_run_artifacts(
     response: Response,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
-    vault: CredentialVault = Depends(get_vault),
 ) -> GenerationArtifactsOutput:
     """FR-GEN-002/003/004 (#39, #40): raw response, parsed test, metadata and validation stages."""
     response.headers["Cache-Control"] = "no-store"
-    return GenerationService(db, vault=vault).get_run_artifacts(user.id, project_id, run_id)
+    return GenerationService(db).get_run_artifacts(user.id, project_id, run_id)

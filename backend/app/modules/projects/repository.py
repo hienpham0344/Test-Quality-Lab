@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
@@ -60,7 +60,10 @@ class ProjectRepository:
         direction = (lambda c: c.asc()) if order is SortOrder.ASC else (lambda c: c.desc())
         query = _owned_filter(select(Project, experiment_count), owner_id, q)
         query = query.order_by(direction(column), direction(Project.id)).limit(limit).offset(offset)
-        return [(project, int(count)) for project, count in self.db.execute(query).all()]
+        return [
+            (cast(Project, row[0]), int(cast(Any, row[1])))
+            for row in self.db.execute(query).all()
+        ]
 
     def count_owned(self, owner_id: uuid.UUID, *, q: str | None = None) -> int:
         query = _owned_filter(select(func.count()).select_from(Project), owner_id, q)

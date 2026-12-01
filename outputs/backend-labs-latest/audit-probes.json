@@ -1,0 +1,41 @@
+{
+  "executed_at": "2026-12-01T00:14:01.329285+07:00",
+  "environment": "TestClient, SQLite in-memory, owner giả lập; không có dịch vụ ngoài.",
+  "probes": [
+    {
+      "id": "BB-AUD-01",
+      "finding": "BE-01",
+      "status": "Pass",
+      "title": "Thông tin hệ thống phản ánh backend hiện tại",
+      "procedure": "Gọi GET /api/v1/system/info; đối chiếu với metadata FastAPI và xác nhận không còn trường scaffold/not-implemented.",
+      "expected": "HTTP 200 trả {name, version} khớp FastAPI app, không còn phase=scaffold hay features=not-implemented.",
+      "observed": "HTTP 200; body={\"name\": \"Test Quality Lab API\", \"version\": \"0.1.0\"} (đã khắc phục ở Pha 0)."
+    },
+    {
+      "id": "BB-AUD-02",
+      "finding": "BE-02",
+      "status": "Pass",
+      "title": "Lỗi project tuân theo body lỗi chuẩn",
+      "procedure": "POST /api/v1/projects với name rỗng, owner giả lập hợp lệ.",
+      "expected": "HTTP 422 với detail là object {code, message, fields} theo app/api/errors.py.",
+      "observed": "HTTP 422; detail={\"code\": \"INPUT_INVALID\", \"message\": \"Project name must contain 1 to 120 characters\", \"fields\": {\"name\": \"Project name must contain 1 to 120 characters\"}} (đã chuẩn hóa ở #81)."
+    },
+    {
+      "id": "BB-AUD-03",
+      "finding": "BE-04",
+      "status": "Fail",
+      "title": "JSON lồng chứa Unicode không hợp lệ được xử lý có cấu trúc",
+      "procedure": "Gọi datasets.service.validate_rows với expected_output chứa lone surrogate \\ud800.",
+      "expected": "Từ chối dữ liệu hoặc báo invalid theo dòng, không ném UnicodeEncodeError.",
+      "observed": "UnicodeEncodeError khi JSONResponse serialize lone surrogate (surrogates not allowed); AUD-CSV-01 xác nhận ranh giới."
+    }
+  ],
+  "readiness_inspection": {
+    "finding": "BE-03",
+    "returned": {
+      "status": "ready"
+    },
+    "redis_read_timeout_configured": false,
+    "real_hanging_redis_test": "NOT_RUN"
+  }
+}

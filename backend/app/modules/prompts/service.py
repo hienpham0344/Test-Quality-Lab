@@ -4,6 +4,7 @@ import hashlib
 import json
 import uuid
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
@@ -62,26 +63,38 @@ class PromptRegistryService:
 
     def ensure_default_strategies(self, project_id: uuid.UUID) -> list[PromptTemplate]:
         """Bootstrap L1-L5 slots in UNAPPROVED state (SRS TBD-04: no invented prompt text)."""
-        existing = {row.strategy: row for row in self.repo.list_templates(project_id)}
+        templates = self.repo.list_templates(project_id)
         now = utcnow()
-        created = False
-        for code in StrategyCode:
-            if code.value not in existing:
-                row = PromptTemplate(
-                    id=uuid.uuid4(),
-                    project_id=project_id,
-                    strategy=code.value,
-                    title=DEFAULT_STRATEGY_TITLES[code],
-                    current_version=0,
-                    approved_version=None,
-                    created_at=now,
-                    updated_at=now,
-                )
-                self.repo.add_template(row)
-                created = True
-        if created:
+        while True:
+            existing = {row.strategy for row in templates}
+            missing = [code for code in StrategyCode if code.value not in existing]
+            if not missing:
+                return templates
+
+            try:
+                with self.db.begin_nested():
+                    for code in missing:
+                        self.repo.add_template(
+                            PromptTemplate(
+                                id=uuid.uuid4(),
+                                project_id=project_id,
+                                strategy=code.value,
+                                title=DEFAULT_STRATEGY_TITLES[code],
+                                current_version=0,
+                                approved_version=None,
+                                created_at=now,
+                                updated_at=now,
+                            )
+                        )
+            except IntegrityError:
+                # The savepoint leaves the session usable after a competing insert.
+                templates = self.repo.list_templates(project_id)
+                if not any(row.strategy in missing for row in templates):
+                    raise
+                continue
+
             self.db.commit()
-        return self.repo.list_templates(project_id)
+            return self.repo.list_templates(project_id)
 
     @staticmethod
     def _to_summary(row: PromptTemplate) -> PromptTemplateSummary:
