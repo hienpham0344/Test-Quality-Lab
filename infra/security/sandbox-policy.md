@@ -28,12 +28,19 @@ What exists now (backend, all disabled by default):
 - `backend/app/infrastructure/sandbox/launcher.py`: `DisabledLauncher` (default) refuses every run. With it, the
   execution worker ends the run `BLOCKED` before creating a workspace, so generated code is never written to the host.
   `DockerSandboxLauncher` is returned only when `SANDBOX_EXECUTION_ENABLED=true` **and** `SANDBOX_SECURITY_REVIEW_ID`
-  is set; it kills and removes the container on timeout or cancel and caps output at 1 MiB. It must run in a
+  is set **and** the image is pinned by `@sha256:` digest (`--pull never`). It always removes the container, drains and
+  bounds output, reports OOM kills, and keeps no Docker log on disk. It must run in a
   separate launcher service: the API and worker still never mount the Docker socket.
 - `sandbox/runner/main.py` is unchanged and still exits with nonzero status 78; the backend records that as `BLOCKED`.
+- `execution.recover_stale` ends runs whose worker was lost, removing their container and workspace; runs are never replayed.
+- Live evidence: `RUN_LIVE_SANDBOX_TESTS=1 pytest tests/live/test_sandbox_isolation_live.py` runs trusted probes for
+  network, DNS, filesystem, privileges, secrets, CPU/memory/pids limits, fork bomb, timeout, cancel and output flood.
+  It is input for the security review, not an approval.
+- Known residual risk: generated tests share a process with pytest, so they could forge one consistent JUnit report.
+  The reviewed runner must separate them.
 
-Still required before enabling: the security review itself (threat model, seccomp/AppArmor profile, image allowlist
-and digest pinning, launcher service authentication), a reviewed runner that prints the JUnit report between the
-`<<<TQL-JUNIT-BEGIN>>>`/`<<<TQL-JUNIT-END>>>` markers, and live escape tests (network, filesystem, fork bomb,
-memory, timeout) recorded as evidence.
+Still required before enabling: the security review itself (threat model, seccomp/AppArmor profile, image
+allowlist, launcher service authentication), a reviewed runner that prints the JUnit report between the
+`<<<TQL-JUNIT-BEGIN>>>`/`<<<TQL-JUNIT-END>>>` markers, and the live
+probes repeated against that reviewed image in its launcher service.
 

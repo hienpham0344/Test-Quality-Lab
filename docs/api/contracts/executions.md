@@ -8,7 +8,7 @@ All endpoints require authentication and an owned project context.
 Untrusted Python execution remains **DISABLED** pending sandbox security signoff (see `infra/security/sandbox-policy.md`).
 The backend (#45-#49) records executions and hands a read-only workspace to a launcher. The default launcher is **disabled**:
 every run ends `BLOCKED` with `error.code = "SANDBOX_DISABLED"`, no cases and no metrics. Nothing is simulated or invented.
-Running needs both `SANDBOX_EXECUTION_ENABLED=true` and `SANDBOX_SECURITY_REVIEW_ID`, a dedicated launcher service (API and worker never mount the Docker socket), and a reviewed runner image. The current runner (`sandbox/runner/main.py`) still fails closed with exit 78, which is also recorded as `BLOCKED`.
+Running needs `SANDBOX_EXECUTION_ENABLED=true`, `SANDBOX_SECURITY_REVIEW_ID` and a `SANDBOX_IMAGE` pinned by `@sha256:` digest, a dedicated launcher service (API and worker never mount the Docker socket), and a reviewed runner image. The current runner (`sandbox/runner/main.py`) still fails closed with exit 78, which is also recorded as `BLOCKED`.
 Isolation applied by the launcher (`app/infrastructure/sandbox/policy.py`, stored per run as `sandbox_policy`):
 - Network: Disabled
 - Root filesystem: Read-only
@@ -30,13 +30,16 @@ Isolation applied by the launcher (`app/infrastructure/sandbox/policy.py`, store
 | `BLOCKED` | No (terminal) | Sandbox disabled pending the security review; nothing was executed (`SANDBOX_DISABLED`) |
 
 `COMPLETED` means the runner finished (pytest exit 0 or 1); individual tests can still be `FAILED`. Runner problems never become results:
-no structured report or pytest exit 2/3/4 -> `FAILED` `RUNNER_ERROR`; exit 5 -> `FAILED` `NO_TESTS_COLLECTED`; over 60 s -> `TIMEOUT` `RUNNER_TIMEOUT`
+no structured report or pytest exit 2/3/4 -> `FAILED` `RUNNER_ERROR`; exit 5 -> `FAILED` `NO_TESTS_COLLECTED`; over 60 s or over 1 GiB (SRS 3.15) -> `TIMEOUT` `RUNNER_TIMEOUT`
 with every collected test marked `TIMEOUT`; cancelled -> `CANCELLED`. A cancel of a `RUNNING` run returns `CANCELLING` and becomes
 `CANCELLED` only after the worker confirms the stop (SRS 3.13); a cancel that lands while the workspace is being prepared (`PENDING`)
 stops the run before the sandbox starts. Container and workspace cleanup always runs; a cleanup problem is logged as a `SECURITY` incident.
 While the sandbox is disabled the worker returns `BLOCKED` before staging anything, so no generated code is written to the host.
 A workspace that cannot be prepared ends `FAILED` with `error.stage = "workspace"`, `WORKSPACE_ERROR`; an unexpected launcher
 error ends `FAILED` `RUNNER_ERROR`. An execution is never left `PENDING` or `RUNNING` by a worker error.
+A started run is never replayed. If its worker is lost, the `execution.recover_stale` job (every 5 minutes) ends it after
+the 60 s limit plus 5 minutes: container and workspace are removed, then `FAILED` `RUNNER_ERROR` (`CANCELLED` when a cancel was
+pending and the stop was confirmed), never `COMPLETED` (SRS 3.13).
 
 ## Metric States & DoD Verification
 
@@ -229,3 +232,4 @@ Entries `{stream: stdout|stderr|system, level: INFO|PASS|FAIL|WARN|SECURITY, mes
 
 ## Runner results (FR-EXE-002, #47)
 The runner prints a JUnit XML report between `<<<TQL-JUNIT-BEGIN>>>` and `<<<TQL-JUNIT-END>>>`. The backend rejects reports over 2 MiB or with `DOCTYPE`/`ENTITY`, keeps at most 5000 cases, and records one case per `<testcase>`: `{id, name, node_id, status: PASSED|FAILED|ERROR|SKIPPED|TIMEOUT, duration_ms, traceback}`. If the number of cases differs from the statically collected tests, a `WARN` log explains the mismatch.
+More than one report, or a report that contradicts the pytest exit code (0 with failures or no cases, 1 without failures), ends `FAILED` `RUNNER_ERROR`.
