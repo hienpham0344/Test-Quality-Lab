@@ -9,7 +9,7 @@ from __future__ import annotations
 import shutil
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +32,7 @@ from app.infrastructure.sandbox.policy import SandboxPolicy, pytest_command
 from app.infrastructure.sandbox.results import (
     CaseStatus,
     JUnitError,
+    check_exit_code,
     extract_junit,
     parse_junit_xml,
     reconcile_with_collected,
@@ -41,6 +42,7 @@ from app.modules.audit.service import AuditAction, AuditService
 from app.modules.datasets.repository import DatasetRepository
 from app.modules.execution.models import (
     CANCELLABLE_STATUSES,
+    STARTED_STATUSES,
     TERMINAL_STATUSES,
     Execution,
     ExecutionStatus,
@@ -65,6 +67,7 @@ class _WorkspaceError(Exception):
 TEST_FILE = "test_generated.py"
 TARGET_FILE = "target.py"
 PYTEST_EXIT_NO_TESTS = 5
+STALE_GRACE_SECONDS = 300  # on top of the suite timeout: staging, container start and cleanup
 
 
 def _iso(dt: datetime) -> str:
@@ -226,7 +229,10 @@ class ExecutionService:
         self, owner_id: uuid.UUID, project_id: uuid.UUID, execution_id: uuid.UUID, reason: str | None
     ) -> ExecutionOutput:
         """FR-EXE-004: queued runs cancel now; a running one waits for the worker to confirm the stop."""
-        execution = self._require_execution(owner_id, project_id, execution_id)
+        self._require_execution(owner_id, project_id, execution_id)
+        execution = self.repo.lock(execution_id)
+        if execution is None:
+            raise AppError(ErrorCode.NOT_FOUND, "Execution not found")
         status = ExecutionStatus(execution.status)
         if status not in CANCELLABLE_STATUSES:
             raise AppError(
@@ -269,12 +275,16 @@ class ExecutionWorker:
         self.db.refresh(execution)
         return execution.status in (ExecutionStatus.CANCELLING.value, ExecutionStatus.CANCELLED.value)
 
-    def _workspace(self, execution: Execution, run: GenerationRun, code: str) -> Path:
+    def _workspace_path(self, execution: Execution) -> Path:
         root = Path(self.settings.sandbox_workdir).resolve(strict=False)
-        root.mkdir(parents=True, exist_ok=True)
         workspace = root / execution.id.hex
         if workspace.is_symlink() or not workspace.resolve(strict=False).is_relative_to(root):
             raise AppError(ErrorCode.ACCESS_DENIED, "Workspace path escapes the sandbox work directory")
+        return workspace
+
+    def _workspace(self, execution: Execution, run: GenerationRun, code: str) -> Path:
+        workspace = self._workspace_path(execution)
+        workspace.parent.mkdir(parents=True, exist_ok=True)
         workspace.mkdir(mode=0o755, exist_ok=False)
         (workspace / TEST_FILE).write_text(run.parsed_code or "", encoding="utf-8")
         (workspace / TARGET_FILE).write_text(code, encoding="utf-8")
@@ -298,14 +308,52 @@ class ExecutionWorker:
         if execution.started_at is not None:
             execution.duration_ms = execution.duration_ms or int((at - execution.started_at).total_seconds() * 1000)
 
+    def _stale_cutoff(self) -> datetime:
+        return utcnow() - timedelta(seconds=self.launcher.policy.timeout_seconds + STALE_GRACE_SECONDS)
+
+    def _recover(self, execution: Execution) -> None:
+        """Ends a run whose worker was lost: stop, clean up, never replay and never Completed (SRS 3.13)."""
+        at = utcnow()
+        problems: list[str | None] = []
+        if execution.container_name:
+            problems.append(self.launcher.terminate(execution.container_name))
+        try:
+            problems.append(self._cleanup(self._workspace_path(execution)))
+        except (OSError, AppError) as exc:
+            problems.append(f"workspace cleanup failed: {type(exc).__name__}")
+        execution.logs = [
+            *execution.logs,
+            *(_system_log("SECURITY", f"Cleanup incident: {issue}") for issue in problems if issue),
+            _system_log("WARN", "The worker stopped before confirming a result"),
+        ]
+        # A stop that could not be confirmed is never reported as Cancelled (SRS 3.13).
+        if execution.status == ExecutionStatus.CANCELLING.value and not any(problems):
+            self._finish(execution, ExecutionStatus.CANCELLED, at)
+            return
+        execution.error_info = _error("runner", "RUNNER_ERROR", "Worker lost before the run finished", at)
+        self._finish(execution, ExecutionStatus.FAILED, at)
+
+    def recover_stale(self) -> int:
+        """FR-EXE-004: no execution, container or workspace outlives a crashed worker."""
+        cutoff = self._stale_cutoff()
+        recovered = 0
+        for execution_id in self.repo.list_started_before(cutoff):
+            execution = self.repo.lock(execution_id)
+            if execution is not None and execution.status in {s.value for s in STARTED_STATUSES}:
+                self._recover(execution)
+                recovered += 1
+            self.db.commit()
+        return recovered
+
     def run(self, execution_id: uuid.UUID) -> Execution:
-        execution = self.repo.get(execution_id)
+        execution = self.repo.lock(execution_id)
         if execution is None:
             raise AppError(ErrorCode.NOT_FOUND, "Execution not found")
-        if execution.status in {s.value for s in TERMINAL_STATUSES}:
-            return execution  # idempotent redelivery
-        if execution.status == ExecutionStatus.CANCELLING.value:
-            self._finish(execution, ExecutionStatus.CANCELLED, utcnow())
+        if execution.status != ExecutionStatus.QUEUED.value:
+            # Redelivery: a started or finished run is never replayed (SRS 3.13).
+            if (execution.status in {s.value for s in STARTED_STATUSES}
+                    and execution.started_at is not None and execution.started_at < self._stale_cutoff()):
+                self._recover(execution)
             self.db.commit()
             return execution
 
@@ -327,7 +375,7 @@ class ExecutionWorker:
                 workspace = self._workspace(execution, run, snapshot.frozen_code)
             except OSError as exc:
                 raise _WorkspaceError(f"Workspace could not be prepared: {type(exc).__name__}") from exc
-            self.db.refresh(execution)
+            execution = self.repo.lock(execution_id) or execution
             if execution.status != ExecutionStatus.PENDING.value:
                 # Cancelled while the workspace was prepared: never start the sandbox.
                 execution.logs = [*execution.logs, _system_log("WARN", "Cancelled before the sandbox started")]
@@ -344,8 +392,11 @@ class ExecutionWorker:
                     workspace_host_path=str(workspace),
                     command=pytest_command(TEST_FILE),
                 ),
-                should_cancel=lambda: self._cancel_requested(execution.id),
+                should_cancel=lambda: self._cancel_requested(execution_id),
             )
+            execution = self.repo.lock(execution_id) or execution
+            if execution.status in {s.value for s in TERMINAL_STATUSES}:
+                return execution  # recovered meanwhile; a final state never changes
             self._record(execution, run, result, host_paths=[str(workspace)])
         except SandboxDisabledError as exc:
             at = utcnow()
@@ -388,7 +439,7 @@ class ExecutionWorker:
             execution.logs = [*execution.logs, _system_log("WARN", "Sandbox stopped after cancel request")]
             self._finish(execution, ExecutionStatus.CANCELLED, at)
             return
-        if result.timed_out:
+        if result.timed_out or result.oom_killed:
             # No valid pass/fail, coverage or mutation data from a stopped run (FR-EXE-004).
             execution.cases = [
                 {"id": f"case-{i + 1}", "name": name, "status": CaseStatus.TIMEOUT.value,
@@ -396,8 +447,11 @@ class ExecutionWorker:
                 for i, name in enumerate(collected)
             ]
             execution.timeout_cases = len(collected)
+            # SRS 3.15: RUNNER_TIMEOUT covers both the time and the memory limit.
+            limit = (f"{policy.timeout_seconds} seconds" if result.timed_out
+                     else f"the memory limit ({policy.memory_bytes // 1024**2} MiB)")
             execution.error_info = _error("runner", "RUNNER_TIMEOUT",
-                                          f"Suite exceeded {policy.timeout_seconds} seconds", at)
+                                          f"Suite exceeded {limit}", at)
             self._finish(execution, ExecutionStatus.TIMEOUT, at)
             return
         if result.exit_code == RUNNER_DISABLED_EXIT_CODE:
@@ -405,14 +459,12 @@ class ExecutionWorker:
                                           "Sandbox runner is fail-closed pending the security review", at)
             self._finish(execution, ExecutionStatus.BLOCKED, at)
             return
-        junit = extract_junit(result.stdout)
-        if junit is None:
-            execution.error_info = _error("runner", "RUNNER_ERROR",
-                                          f"Runner exited {result.exit_code} without structured results", at)
-            self._finish(execution, ExecutionStatus.FAILED, at)
-            return
         try:
+            junit = extract_junit(result.stdout)
+            if junit is None:
+                raise JUnitError(f"Runner exited {result.exit_code} without structured results")
             suite = parse_junit_xml(junit)
+            check_exit_code(suite, result.exit_code)
         except JUnitError as exc:
             execution.error_info = _error("runner", "RUNNER_ERROR", str(exc), at)
             self._finish(execution, ExecutionStatus.FAILED, at)
