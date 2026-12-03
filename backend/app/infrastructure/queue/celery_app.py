@@ -7,6 +7,7 @@ settings = get_settings()
 celery_app = Celery("test_quality_lab", broker=settings.redis_url, backend=settings.redis_url)
 celery_app.conf.update(task_serializer="json", accept_content=["json"], result_serializer="json")
 celery_app.conf.beat_schedule = {
-    "auth-cleanup-expired": {"task": "auth.cleanup_expired", "schedule": crontab(hour=3, minute=0)}
+    "auth-cleanup-expired": {"task": "auth.cleanup_expired", "schedule": crontab(hour=3, minute=0)},
+    "execution-recover-stale": {"task": "execution.recover_stale", "schedule": crontab(minute="*/5")},
 }
 celery_app.autodiscover_tasks(["app.jobs"])

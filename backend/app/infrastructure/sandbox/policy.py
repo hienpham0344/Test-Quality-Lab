@@ -17,6 +17,15 @@ _IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]{0,127}(:[A-Za-z0-9._-]{1,128})?(@
 WORKSPACE_MOUNT = "/workspace"
 
 
+def is_container_name(name: str) -> bool:
+    return bool(_CONTAINER_NAME_RE.fullmatch(name))
+
+
+def is_pinned_image(image: str) -> bool:
+    """Only a digest identifies the reviewed image; a tag can be moved to another one."""
+    return bool(_IMAGE_RE.fullmatch(image)) and "@sha256:" in image
+
+
 @dataclass(frozen=True)
 class SandboxPolicy:
     """Pilot limits from SRS NFR-SEC-002: 1 CPU, 1 GiB memory, 60 seconds per suite, no network."""
@@ -76,14 +85,17 @@ def build_docker_run_args(
     command: list[str],
 ) -> list[str]:
     """`docker run` argv for one isolated, ephemeral execution. The workspace is mounted read-only."""
-    if not _CONTAINER_NAME_RE.match(container_name):
+    if not is_container_name(container_name):
         raise ValueError("invalid container name")
-    if not _IMAGE_RE.match(image):
+    if not _IMAGE_RE.fullmatch(image):
         raise ValueError("invalid sandbox image reference")
     if "," in workspace_host_path or "\n" in workspace_host_path:
         raise ValueError("invalid workspace path")
     args = [
-        "docker", "run", "--rm",
+        # No --rm: the launcher reads OOMKilled first, then always removes the container itself.
+        "docker", "run",
+        "--pull", "never",
+        "--log-driver", "none",  # output is only streamed, so it cannot fill the host disk
         "--name", container_name,
         "--network", policy.network,
         "--user", policy.user,

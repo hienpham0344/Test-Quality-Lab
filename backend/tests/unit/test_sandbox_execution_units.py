@@ -3,6 +3,7 @@ No container is started and no generated code is executed by these tests."""
 
 from __future__ import annotations
 
+import io
 import subprocess
 
 import pytest
@@ -19,6 +20,7 @@ from app.infrastructure.sandbox.results import (
     JUNIT_BEGIN,
     JUNIT_END,
     JUnitError,
+    check_exit_code,
     extract_junit,
     parse_junit_xml,
     reconcile_with_collected,
@@ -27,6 +29,7 @@ from app.infrastructure.sandbox.results import (
 from app.modules.execution.oracle import ReferenceObservation, outputs_match, resolve_rows
 
 NAME = "tql-exec-" + "a" * 32
+PINNED = "tql-sandbox@sha256:" + "b" * 64
 
 
 # ------------------------------------------------------------------ #45/#46 policy and command
@@ -37,7 +40,7 @@ def test_docker_args_enforce_every_isolation_control():
     joined = " ".join(args)
     for expected in ("--network none", "--user 65534:65534", "--read-only", "--cpus 1",
                      f"--memory {1024**3}", f"--memory-swap {1024**3}", "--pids-limit 128",
-                     "--cap-drop ALL", "--security-opt no-new-privileges:true", "--ipc none", "--rm", "--init",
+                     "--cap-drop ALL", "--security-opt no-new-privileges:true", "--ipc none", "--pull never", "--log-driver none", "--init",
                      "type=bind,source=/srv/work/abc,target=/workspace,readonly"):
         assert expected in joined
     assert "noexec" in joined and "docker.sock" not in joined and "--privileged" not in joined
@@ -70,10 +73,12 @@ def test_command_builder_rejects_unsafe_values(field, value):
 
 
 def test_launcher_is_disabled_unless_flag_and_review_id_are_both_set():
-    assert isinstance(get_launcher(enabled=False, security_review_id="SR-1", image="i"), DisabledLauncher)
-    assert isinstance(get_launcher(enabled=True, security_review_id=None, image="i"), DisabledLauncher)
-    assert isinstance(get_launcher(enabled=True, security_review_id="  ", image="i"), DisabledLauncher)
-    assert isinstance(get_launcher(enabled=True, security_review_id="SR-1", image="i"), DockerSandboxLauncher)
+    assert isinstance(get_launcher(enabled=False, security_review_id="SR-1", image=PINNED), DisabledLauncher)
+    assert isinstance(get_launcher(enabled=True, security_review_id=None, image=PINNED), DisabledLauncher)
+    assert isinstance(get_launcher(enabled=True, security_review_id="  ", image=PINNED), DisabledLauncher)
+    # A tag can be moved to another image, so only a digest counts as the reviewed one.
+    assert isinstance(get_launcher(enabled=True, security_review_id="SR-1", image="tql:reviewed"), DisabledLauncher)
+    assert isinstance(get_launcher(enabled=True, security_review_id="SR-1", image=PINNED), DockerSandboxLauncher)
     with pytest.raises(SandboxDisabledError):
         DisabledLauncher().run(LaunchRequest(NAME, "/w", []), lambda: False)
 
@@ -83,7 +88,7 @@ class FakeProc:
         self.polls = 0
         self.finish_after = finish_after
         self.returncode = returncode
-        self.out, self.err = out, err
+        self.stdout, self.stderr = io.BytesIO(out), io.BytesIO(err)
         self.killed = False
 
     def poll(self):
@@ -95,9 +100,6 @@ class FakeProc:
     def kill(self):
         self.killed = True
 
-    def communicate(self, timeout=None):
-        return self.out, self.err
-
 
 class FakeClock:
     def __init__(self, step: float):
@@ -108,37 +110,89 @@ class FakeClock:
         return self.now
 
 
-def _launcher(proc: FakeProc, step: float, removed: list):
-    def run_cmd(argv, **_):
-        removed.append(argv)
-        return subprocess.CompletedProcess(argv, 0)
+REMOVE = ["docker", "rm", "-f", NAME]
 
-    return DockerSandboxLauncher(SandboxPolicy(), image="tql-sandbox:reviewed", poll_seconds=0,
+
+def _launcher(proc: FakeProc, step: float, commands: list, oom: bytes = b"false\n"):
+    def run_cmd(argv, **_):
+        commands.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout=oom, stderr=b"")
+
+    return DockerSandboxLauncher(SandboxPolicy(), image=PINNED, poll_seconds=0,
                                  popen=lambda *a, **k: proc, run_cmd=run_cmd, clock=FakeClock(step))
 
 
-def test_docker_launcher_collects_output_and_caps_logs():
-    proc = FakeProc(finish_after=1, returncode=1, out=b"x" * (2 * 1024 * 1024), err=b"boom")
-    removed: list = []
-    result = _launcher(proc, 0.1, removed).run(LaunchRequest(NAME, "/w", []), lambda: False)
-    assert result.exit_code == 1 and not result.timed_out and not result.cancelled
-    assert len(result.stdout) == 1024 * 1024 and result.stderr == "boom"
-    assert removed == []
+def test_docker_launcher_collects_output_and_always_removes_the_container():
+    commands: list = []
+    proc = FakeProc(finish_after=1, returncode=1, out=b"hello", err=b"boom")
+    result = _launcher(proc, 0.1, commands).run(LaunchRequest(NAME, "/w", []), lambda: False)
+    assert result.exit_code == 1 and not result.timed_out and not result.cancelled and not result.oom_killed
+    assert (result.stdout, result.stderr) == ("hello", "boom")
+    assert commands[-1] == REMOVE and commands[0][1] == "inspect"
+
+
+def test_docker_launcher_bounds_flooded_output_and_keeps_the_report_at_the_end():
+    flood = b"x" * (8 * 1024 * 1024) + f"{JUNIT_BEGIN}<testsuite/>{JUNIT_END}".encode()
+    proc = FakeProc(finish_after=1, out=flood, err=b"y" * (2 * 1024 * 1024))
+    result = _launcher(proc, 0.1, []).run(LaunchRequest(NAME, "/w", []), lambda: False)
+    assert len(result.stdout) < 4 * 1024 * 1024 and "[output truncated]" in result.stdout
+    assert extract_junit(result.stdout) == "<testsuite/>"
+    assert len(result.stderr) < 1024 * 1024 + 100 and result.stderr.endswith("[output truncated]\n")
 
 
 def test_docker_launcher_kills_and_removes_container_on_timeout():
     proc = FakeProc(finish_after=None)
-    removed: list = []
-    result = _launcher(proc, 30.0, removed).run(LaunchRequest(NAME, "/w", []), lambda: False)
+    commands: list = []
+    result = _launcher(proc, 30.0, commands).run(LaunchRequest(NAME, "/w", []), lambda: False)
     assert result.timed_out and result.exit_code is None and proc.killed
-    assert removed == [["docker", "rm", "-f", NAME]]
+    assert commands == [REMOVE]
 
 
 def test_docker_launcher_stops_on_cancel():
     proc = FakeProc(finish_after=None)
-    removed: list = []
-    result = _launcher(proc, 0.1, removed).run(LaunchRequest(NAME, "/w", []), lambda: True)
-    assert result.cancelled and proc.killed and removed
+    commands: list = []
+    result = _launcher(proc, 0.1, commands).run(LaunchRequest(NAME, "/w", []), lambda: True)
+    assert result.cancelled and proc.killed and commands == [REMOVE]
+
+
+def test_docker_launcher_removes_container_when_the_cancel_check_fails():
+    proc = FakeProc(finish_after=None)
+    commands: list = []
+
+    def broken():
+        raise RuntimeError("database went away")
+
+    with pytest.raises(RuntimeError):
+        _launcher(proc, 0.1, commands).run(LaunchRequest(NAME, "/w", []), broken)
+    assert proc.killed and commands == [REMOVE]
+
+
+def test_docker_launcher_reports_memory_limit():
+    result = _launcher(FakeProc(finish_after=0, returncode=137), 0.1, [], oom=b"true\n").run(
+        LaunchRequest(NAME, "/w", []), lambda: False)
+    assert result.oom_killed and result.exit_code == 137
+
+
+@pytest.mark.parametrize(("returncode", "stderr", "problem"), [
+    (0, b"", None), (1, b"Error: No such container: x", None),
+    (1, b"daemon error", "container cleanup exited 1"),
+])
+def test_terminate_reports_a_container_that_could_not_be_removed(returncode, stderr, problem):
+    launcher = DockerSandboxLauncher(
+        SandboxPolicy(), image=PINNED,
+        run_cmd=lambda argv, **_: subprocess.CompletedProcess(argv, returncode, stdout=b"", stderr=stderr))
+    assert launcher.terminate(NAME) == problem
+    assert "not recognised" in launcher.terminate("production-db")
+
+
+def test_terminate_and_oom_check_survive_a_missing_docker_client():
+    def missing(*_, **__):
+        raise FileNotFoundError("docker")
+
+    launcher = DockerSandboxLauncher(SandboxPolicy(), image=PINNED, run_cmd=missing)
+    assert launcher.terminate(NAME) == "container cleanup failed: FileNotFoundError"
+    assert launcher._oom_killed(NAME) is False
+    assert DisabledLauncher().terminate(NAME) is None
 
 
 # ------------------------------------------------------------------ #47 results, #49 logs
@@ -172,6 +226,39 @@ def test_parse_junit_records_each_status_from_runner_evidence():
 def test_parse_junit_rejects_unsafe_or_broken_reports(xml):
     with pytest.raises(JUnitError):
         parse_junit_xml(xml)
+
+
+@pytest.mark.parametrize("stdout", [
+    f"{JUNIT_BEGIN}<a/>{JUNIT_END}{JUNIT_BEGIN}<b/>{JUNIT_END}",  # generated code printed its own report
+    f"{JUNIT_BEGIN}{JUNIT_BEGIN}<a/>{JUNIT_END}",
+    f"{JUNIT_END}<a/>{JUNIT_BEGIN}",
+])
+def test_extract_junit_rejects_ambiguous_reports(stdout):
+    with pytest.raises(JUnitError):
+        extract_junit(stdout)
+
+
+@pytest.mark.parametrize(("xml", "exit_code", "ok"), [
+    ("<s><testcase name='a'/></s>", 0, True),
+    ("<s><testcase name='a'><failure/></testcase></s>", 1, True),
+    ("<s><testcase name='a'><error/></testcase></s>", 1, True),
+    ("<s/>", 5, True),
+    ("<s><testcase name='a'/></s>", 1, False),
+    ("<s><testcase name='a'><failure/></testcase></s>", 0, False),
+    ("<s/>", 0, False),
+])
+def test_report_must_agree_with_pytest_exit_code(xml, exit_code, ok):
+    suite = parse_junit_xml(xml)
+    if ok:
+        check_exit_code(suite, exit_code)
+    else:
+        with pytest.raises(JUnitError, match="contradicts"):
+            check_exit_code(suite, exit_code)
+
+
+def test_logs_do_not_repeat_the_junit_report():
+    logs = sanitize_logs(f"before\n{JUNIT_BEGIN}\n{JUNIT}\n{JUNIT_END}\nafter", "")
+    assert [entry["message"] for entry in logs] == ["before", "", "after"]
 
 
 def test_extract_junit_absent_returns_none():

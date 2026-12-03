@@ -20,6 +20,7 @@ MAX_CASES = 5000
 JUNIT_BEGIN = "<<<TQL-JUNIT-BEGIN>>>"
 JUNIT_END = "<<<TQL-JUNIT-END>>>"
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_REPORT_RE = re.compile(re.escape(JUNIT_BEGIN) + r".*?" + re.escape(JUNIT_END), re.DOTALL)
 _TRUNCATED = "[log truncated at 1 MiB]"
 
 
@@ -48,11 +49,15 @@ class JUnitError(ValueError):
 
 
 def extract_junit(stdout: str) -> str | None:
-    """The runner prints the JUnit XML between markers; returns None when absent."""
-    start = stdout.find(JUNIT_BEGIN)
-    end = stdout.find(JUNIT_END, start + 1)
-    if start == -1 or end == -1:
+    """The runner prints one JUnit report between markers; returns None when absent.
+
+    Generated code can print markers too, so more than one report is rejected instead of trusting one.
+    """
+    if JUNIT_BEGIN not in stdout or JUNIT_END not in stdout:
         return None
+    start, end = stdout.find(JUNIT_BEGIN), stdout.find(JUNIT_END)
+    if stdout.count(JUNIT_BEGIN) > 1 or stdout.count(JUNIT_END) > 1 or end < start:
+        raise JUnitError("Runner output contains more than one JUnit report")
     return stdout[start + len(JUNIT_BEGIN) : end].strip()
 
 
@@ -115,6 +120,14 @@ def reconcile_with_collected(result: SuiteResult, collected: Sequence[str]) -> N
         result.problem = f"Runner reported {len(result.cases)} test(s) but {len(collected)} were collected"
 
 
+def check_exit_code(result: SuiteResult, exit_code: int | None) -> None:
+    """FR-EXE-002: pytest exits 0 only when nothing failed and 1 only when something did."""
+    counts = result.counts()
+    unsuccessful = counts["FAILED"] + counts["ERROR"]
+    if (exit_code == 0 and (unsuccessful or not result.cases)) or (exit_code == 1 and not unsuccessful):
+        raise JUnitError(f"JUnit report contradicts pytest exit code {exit_code}")
+
+
 def sanitize_logs(
     stdout: str,
     stderr: str,
@@ -126,6 +139,7 @@ def sanitize_logs(
     """Safe log entries `{stream, level, message}`; redacted, path-masked, capped with a marker."""
     entries: list[dict[str, str]] = []
     used = 0
+    stdout = _REPORT_RE.sub("", stdout)
     for stream, text in (("stdout", stdout), ("stderr", stderr)):
         for line in text.splitlines():
             if JUNIT_BEGIN in line or JUNIT_END in line or line.lstrip().startswith(("<?xml", "<testsuite", "<testcase", "</")):

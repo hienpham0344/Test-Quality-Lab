@@ -91,3 +91,10 @@ def run_execution(execution_id: str) -> dict[str, str]:
     with SessionLocal() as db:
         finished = ExecutionWorker(db, settings=_worker_settings()).run(uuid.UUID(execution_id))
         return {"execution_id": str(finished.id), "status": finished.status}
+
+
+@celery_app.task(name="execution.recover_stale")
+def recover_stale_executions() -> dict[str, int]:
+    """FR-EXE-004: ends executions whose worker was lost. Never starts or replays one."""
+    with SessionLocal() as db:
+        return {"recovered": ExecutionWorker(db, settings=_worker_settings()).recover_stale()}

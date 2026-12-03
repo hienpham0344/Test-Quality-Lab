@@ -7,17 +7,21 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.infrastructure.llm import ProviderId
 from app.infrastructure.llm.mock import MockLLMAdapter, MockSuccess
+from app.infrastructure.queue.celery_app import celery_app
 from app.infrastructure.sandbox.launcher import LaunchRequest, LaunchResult
 from app.infrastructure.sandbox.policy import SandboxPolicy
 from app.infrastructure.sandbox.results import JUNIT_BEGIN, JUNIT_END
+from app.jobs import tasks
 from app.modules.audit.models import AuditEvent
 from app.modules.execution import router as execution_router
 from app.modules.execution.models import Execution
@@ -69,6 +73,12 @@ class FakeLauncher:
         self.result = result
         self.requests: list[LaunchRequest] = []
         self.workspace_files: list[str] = []
+        self.terminated: list[str] = []
+        self.terminate_problem: str | None = None
+
+    def terminate(self, container_name):
+        self.terminated.append(container_name)
+        return self.terminate_problem
 
     def run(self, request, should_cancel):
         self.requests.append(request)
@@ -133,6 +143,9 @@ def test_worker_records_runner_results_and_safe_logs(exec_api):
 
 @pytest.mark.parametrize(("result", "status", "code"), [
     (LaunchResult(None, "", "", 60000, timed_out=True), "TIMEOUT", "RUNNER_TIMEOUT"),
+    (LaunchResult(137, "", "", 900, oom_killed=True), "TIMEOUT", "RUNNER_TIMEOUT"),  # SRS 3.15: 60 s or 1 GiB
+    (LaunchResult(0, f"{JUNIT_BEGIN}{JUNIT_OK}{JUNIT_END}", "", 5), "FAILED", "RUNNER_ERROR"),
+    (LaunchResult(1, f"{JUNIT_BEGIN}{JUNIT_OK}{JUNIT_END}" * 2, "", 5), "FAILED", "RUNNER_ERROR"),
     (LaunchResult(78, "", "Sandbox execution is disabled", 5), "BLOCKED", "SANDBOX_DISABLED"),
     (LaunchResult(2, "interrupted", "", 5), "FAILED", "RUNNER_ERROR"),
     (LaunchResult(5, f"{JUNIT_BEGIN}<testsuite/>{JUNIT_END}", "", 5), "FAILED", "NO_TESTS_COLLECTED"),
@@ -255,3 +268,104 @@ def test_cancel_while_pending_is_not_overwritten_by_the_worker(exec_api, monkeyp
     finished = _work(api, body["id"], launcher)
     assert finished.status == "CANCELLED" and launcher.requests == []
     assert not any(Path(api["settings"].sandbox_workdir).iterdir())
+
+
+def _lost_run(api, status: str, *, minutes: int) -> tuple[uuid.UUID, Path]:
+    """An execution whose worker disappeared `minutes` ago, with its workspace left behind."""
+    body = api["client"].post(f"/api/v1/projects/{api['proj_a_id']}/executions", json={}).json()
+    execution_id = uuid.UUID(body["id"])
+    with Session(api["engine"]) as db:
+        execution = db.get(Execution, execution_id)
+        execution.status = status
+        execution.started_at = utcnow() - timedelta(minutes=minutes)
+        execution.container_name = f"tql-exec-{execution_id.hex}"
+        db.commit()
+    workspace = Path(api["settings"].sandbox_workdir) / execution_id.hex
+    workspace.mkdir(parents=True)
+    (workspace / "test_generated.py").write_text("", encoding="utf-8")
+    return execution_id, workspace
+
+
+def _recover(api, launcher) -> int:
+    with Session(api["engine"]) as db:
+        return ExecutionWorker(db, launcher=launcher, settings=api["settings"]).recover_stale()
+
+
+def _load(api, execution_id: uuid.UUID) -> Execution:
+    with Session(api["engine"]) as db:
+        execution = db.get(Execution, execution_id)
+        db.expunge(execution)
+        return execution
+
+
+@pytest.mark.parametrize(("status", "problem", "expected"), [
+    ("PENDING", None, "FAILED"),
+    ("RUNNING", None, "FAILED"),
+    ("CANCELLING", None, "CANCELLED"),
+    ("CANCELLING", "container cleanup exited 1", "FAILED"),  # unconfirmed stop is not Cancelled
+])
+def test_lost_worker_is_recovered_without_replay_or_orphans(exec_api, status, problem, expected):
+    api = exec_api
+    _eligible_run(api)
+    execution_id, workspace = _lost_run(api, status, minutes=30)
+    launcher = FakeLauncher(lambda *_: pytest.fail("a lost run must never be replayed"))
+    launcher.terminate_problem = problem
+    assert _recover(api, launcher) == 1
+    finished = _load(api, execution_id)
+    assert finished.status == expected and finished.completed_at is not None and finished.passed_cases == 0
+    assert launcher.terminated == [f"tql-exec-{execution_id.hex}"] and not workspace.exists()
+    assert (problem is not None) == any("Cleanup incident" in log["message"] for log in finished.logs)
+    if expected == "FAILED":
+        assert finished.error_info["code"] == "RUNNER_ERROR"
+    assert _recover(api, launcher) == 0  # final states never change
+
+
+def test_redelivery_never_replays_a_started_run(exec_api):
+    api = exec_api
+    _eligible_run(api)
+    launcher = FakeLauncher(lambda *_: pytest.fail("must not start twice"))
+    live_id, live_workspace = _lost_run(api, "RUNNING", minutes=0)
+    assert _work(api, str(live_id), launcher).status == "RUNNING"  # another worker still owns it
+    assert live_workspace.exists() and launcher.terminated == [] and _recover(api, launcher) == 0
+    lost_id, lost_workspace = _lost_run(api, "RUNNING", minutes=30)
+    assert _work(api, str(lost_id), launcher).status == "FAILED"
+    assert not lost_workspace.exists()
+
+
+def test_result_does_not_overwrite_a_run_that_was_already_ended(exec_api):
+    api = exec_api
+    _eligible_run(api)
+    body = api["client"].post(f"/api/v1/projects/{api['proj_a_id']}/executions", json={}).json()
+
+    def ended_meanwhile(_req, _cancel):
+        with Session(api["engine"]) as db:
+            db.get(Execution, uuid.UUID(body["id"])).status = "FAILED"
+            db.commit()
+        return LaunchResult(1, f"{JUNIT_BEGIN}{JUNIT_OK}{JUNIT_END}", "", 5)
+
+    finished = _work(api, body["id"], FakeLauncher(ended_meanwhile))
+    assert finished.status == "FAILED" and finished.passed_cases == 0
+
+
+def test_recover_stale_task_is_scheduled_and_uses_the_disabled_launcher(exec_api, monkeypatch):
+    api = exec_api
+    _eligible_run(api)
+    execution_id, _ = _lost_run(api, "RUNNING", minutes=30)
+    monkeypatch.setattr(tasks, "SessionLocal", lambda: Session(api["engine"]))
+    monkeypatch.setattr(tasks, "_worker_settings", lambda: api["settings"])
+    assert tasks.recover_stale_executions() == {"recovered": 1}
+    assert _load(api, execution_id).status == "FAILED"
+    assert celery_app.conf.beat_schedule["execution-recover-stale"]["task"] == "execution.recover_stale"
+
+
+def test_trigger_can_override_the_frozen_source_and_dataset(exec_api):
+    api = exec_api
+    _eligible_run(api)
+    url = f"/api/v1/projects/{api['proj_a_id']}/executions"
+    created = api["client"].post(url, json={"source_id": str(api["src_a_id"]), "dataset_id": str(api["ds_a_id"])})
+    assert created.status_code == 201
+    body = created.json()
+    assert body["source_id"] == str(api["src_a_id"]) and body["dataset_id"] == str(api["ds_a_id"])
+    assert body["source_sha256"] and body["dataset_sha256"]
+    missing = api["client"].post(url, json={"dataset_id": str(uuid.uuid4())})
+    assert missing.status_code == 404 and missing.json()["detail"]["code"] == "NOT_FOUND"

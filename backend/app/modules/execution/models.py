@@ -26,6 +26,7 @@ class ExecutionStatus(StrEnum):
 
 
 CANCELLABLE_STATUSES = (ExecutionStatus.QUEUED, ExecutionStatus.PENDING, ExecutionStatus.RUNNING)
+STARTED_STATUSES = (ExecutionStatus.PENDING, ExecutionStatus.RUNNING, ExecutionStatus.CANCELLING)
 TERMINAL_STATUSES = (
     ExecutionStatus.CANCELLED, ExecutionStatus.COMPLETED, ExecutionStatus.FAILED,
     ExecutionStatus.TIMEOUT, ExecutionStatus.BLOCKED,

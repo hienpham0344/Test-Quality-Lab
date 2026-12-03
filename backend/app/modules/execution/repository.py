@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.modules.execution.models import Execution
+from app.modules.execution.models import STARTED_STATUSES, Execution
 from app.modules.generation.models import GenerationRun, GenerationRunStatus
 
 
@@ -18,6 +19,21 @@ class ExecutionRepository:
 
     def get(self, execution_id: uuid.UUID) -> Execution | None:
         return self.db.get(Execution, execution_id)
+
+    def lock(self, execution_id: uuid.UUID) -> Execution | None:
+        """Current row, locked until commit, so worker and cancel never overwrite each other's status."""
+        return self.db.scalar(
+            select(Execution).where(Execution.id == execution_id)
+            .with_for_update().execution_options(populate_existing=True)
+        )
+
+    def list_started_before(self, cutoff: datetime) -> list[uuid.UUID]:
+        """Active executions whose worker must have stopped by now."""
+        return list(self.db.scalars(
+            select(Execution.id).where(
+                Execution.status.in_([s.value for s in STARTED_STATUSES]), Execution.started_at < cutoff
+            )
+        ))
 
     def get_project_execution(self, project_id: uuid.UUID, execution_id: uuid.UUID) -> Execution | None:
         return self.db.scalar(
