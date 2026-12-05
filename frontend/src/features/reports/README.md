@@ -1,49 +1,75 @@
-# Reports & Results Feature (Sprint 7 / FR-RPT-001, FR-RPT-002, FR-RPT-003, FR-RPT-004, FR-RPT-005, UC-11)
+# Reports & Results Feature (UC-11, UC-13 / FR-RPT-001, 003, 004, 005, 006, FR-EVL-006, BR-11)
 
-The Reports feature delivers the Results Dashboard, History tracking, multi-dimensional Filters, Strategy Quality Comparison Charts, Scientific Comparability Engine, and Benchmark CSV Export for test generation and execution quality evaluation.
+The Results & Reports page (`/projects/:projectId/results` and `/reports`) shows run progress, the filtered run
+history, the comparable L1–L5 strategy summary, server CSV exports and run deletion. Every figure comes from the
+server; the frontend does not aggregate metrics, compare strategies or rank them.
 
-## Data source
+## Data sources (all through `src/services/api.js`)
 
-`ResultsDashboardPage` loads `GET /api/v1/projects/{id}/reports/results` through `getProjectResults` (one row per
-generation run with its evaluated metrics, polled every 10 s). Metric values are numbers or the states `N/A`,
-`FAILED`, `TIMEOUT` and are never coerced to 0. A load error shows the error state; there is no fallback to the
-executions list and no placeholder rows or model names.
+| UI part | Endpoint | API function | SRS |
+|---|---|---|---|
+| Progress overview | `GET /projects/{id}/reports/progress` (polled every 10 s) | `getReportProgress` | FR-RPT-001 |
+| KPI cards, per-run metric badges, Inspect drilldown | `GET /projects/{id}/reports/results` (`summary`, `runs`) | `getProjectResults` | FR-RPT-001/002 |
+| History table + filters | `GET /projects/{id}/reports/history` (`X-Total-Count`) | `getReportHistory` | FR-RPT-003 |
+| Strategy comparison tab | `GET /projects/{id}/reports/strategy-summary` | `getStrategySummary` | FR-EVL-006, FR-RPT-004 |
+| Export runs CSV | `GET /projects/{id}/reports/exports/runs.csv` | `downloadRunsCsv` | FR-RPT-005 |
+| Export strategy CSV | `GET /projects/{id}/reports/exports/strategy-comparison.csv` | `downloadStrategyComparisonCsv` | FR-RPT-005 |
+| Delete run results | `DELETE /projects/{id}/reports/runs/{run_id}` | `deleteReportRun` | FR-RPT-006 |
 
-## Components & Modules
+Errors are `ApiError` (`status`, `code`, `fields`) and are mapped by status + code in `reportErrorMessage`
+(`report-metrics.js`), never by message text. A 401 from any report call triggers `onExpire`.
 
-- **`ResultsDashboardPage.jsx`**: Main page integrating tab navigation between History & Runs and Strategy Comparison & Analytics, campaign progress overview, filters/sorting bar, and results history table with full drilldown inspection modal.
-- **`StrategyComparisonView.jsx`**: Overarching container for prompt strategy benchmark analytics (FR-RPT-004/005), providing model isolation filters, baseline strategy selector, strategy inclusion toggles, comparability banner, comparison charts, performance matrix, and CSV export.
-- **`StrategyComparisonCharts.jsx`**: Responsive SVG visualizations with metric switching:
-  - Multi-metric grouped bar charts (Pass Rate, Line Coverage, Mutation Score, Assertion Quality) across prompt strategies (L1–L5)
-  - Multi-axis radar spider charts evaluating geometric quality signatures
-  - Strict DoD metric state semantics: explicit baseline bar for numeric zero (0.0%), diagonal hatched bars for N/A, and striped patterns for TIMEOUT and FAILED
-  - Interactive tooltip callouts displaying exact values and sample size breakdowns
-- **`StrategyComparabilityNotice.jsx`**: Scientific controls banner and collapsible audit drawer evaluating dataset uniformity, source code SHA-256 provenance, LLM model confounding factors, test case sample size balance, and execution completeness.
-- **`StrategyComparisonMatrix.jsx`**: Benchmark data table calculating percentage point deltas ($\Delta pp$) against selected baseline (default L1: Zero-shot), gold award badges for top performers in each metric, and integrated CSV export button.
-- **`ResultsProgressOverview.jsx`**: Real-time progress tracker and KPI summary cards:
-  - Overall campaign completion progress bar ($$\frac{\text{Terminal Runs}}{\text{Total Runs}} \times 100\%$$)
-  - Aggregate test case pass rate ($$\frac{\text{Passed Cases}}{\text{Completed Cases}} \times 100\%$$)
-  - Average line coverage across evaluated runs ($$\text{Avg}(\text{Coverage})$$)
-  - Average mutation score resistance ($$\text{Avg}(\text{Mutation Score})$$), strictly distinguishing numeric zero (0.0%) from N/A
-  - Total test cases count and pass/fail distribution
-  - Interactive status pill filters with run counts
-- **`ResultsFiltersBar.jsx`**: Search, multi-dimensional filtering, sorting, and export controls:
-  - Instant text search across suite name, run ID, dataset, source file, model, and strategy
-  - Status filter: `All`, `Completed`, `Active` (`Running`, `Queued`, `Pending`), `Failed / Timeout`, `Cancelled`
-  - Prompt strategy filter: `L1: Zero-shot`, `L2: Few-shot`, `L3: Chain-of-thought`, `L4: Self-consistency`, `L5: Hybrid`
-  - LLM model filter: only the models present in the loaded runs (empty when nothing has run yet)
-  - Quality criteria filter: `All Quality Levels`, `100% Passing Only`, `Has Failures / Errors`, `High Coverage (≥ 80%)`
-  - Sorting: Date, Pass Rate, Coverage, Mutation Score, Duration, Suite Name (Ascending / Descending)
-  - Active filter badges with one-click dismiss and "Reset filters" action
-  - Client-side sanitized CSV and JSON export
-- **`ResultsHistoryTable.jsx`**: Detailed results table with status badges, model & strategy tags, pass/fail fraction with mini progress bars, metric badges, formatted duration, timestamp, and "Inspect" drilldown modal trigger.
-- **`report-metrics.js`**: Core mathematical aggregation utilities, metric averaging with numeric zero preservation, filtering, sorting, strategy comparison computation, baseline delta calculations, comparability assessment, and sanitized RFC 4180 CSV export.
+## Components
 
-## Requirement Traceability
+- **`ResultsDashboardPage.jsx`**: tabs ("Progress & history", "Strategy comparison"), queries, debounced filters
+  (300 ms), paging (25 per page), exports and the delete flow. The `?experiment=` URL parameter becomes the
+  `experiment_id` history filter.
+- **`ResultsProgressOverview.jsx`**: planned vs created vs finished runs, a progress bar measured against the
+  planned matrix, per-status counts (buttons that set the history status filter), an UNCONFIRMED warning listing
+  stale jobs and the server `mismatch_reason` (unconfirmed jobs are never shown as completed), and the server KPI
+  values (pass rate, average coverage, mutation score, assertion quality).
+- **`ResultsFiltersBar.jsx`**: status, strategy (`L1`..`L5`), provider, model, function, from/to (UTC dates).
+  Server 422 `fields` are shown beside the matching input. Holds the two server CSV export buttons; the runs CSV
+  is requested with the same filters as the history table (requires the backend change in `fix/backend-followups`).
+- **`ResultsHistoryTable.jsx`**: run, experiment + snapshot, status (+ error code), model/provider, strategy,
+  coverage and mutation badges (from `/reports/results` by run id), created/finished, Inspect and Delete. Delete is
+  disabled for `QUEUED`/`RUNNING` runs (UC-13 exception flow).
+- **`DeleteRunDialog.jsx`**: in-app confirmation (shared `Modal`, not `window.confirm`) showing the deletion
+  scope. Cancel deletes nothing; confirm calls `DELETE`, then every report query of the project is invalidated.
+  A failed delete keeps the dialog open with the mapped error.
+- **`StrategyComparisonView.jsx`** + **`StrategyComparabilityNotice.jsx`** + **`StrategyComparisonMatrix.jsx`** +
+  **`StrategyComparisonCharts.jsx`**: one block per server group (provider, model, function). The group status
+  is shown verbatim (`COMPARABLE`, `INCOMPARABLE`, `INSUFFICIENT_EVIDENCE`) with the server reasons and
+  methodology. Each cell shows the mean (or `N/A` without valid samples, or `Not pooled` when the server withholds
+  values for an INCOMPARABLE group), `n` valid samples, range, pooled numerator/denominator and exclusions by
+  reason (`N/A`, `FAILED`, `TIMEOUT`, `NOT_EVALUATED`). Charts are drawn only for COMPARABLE groups, in server
+  order, with one neutral colour. No strategy is highlighted, ranked or called "best".
+- **`report-metrics.js`**: presentation helpers only (filter → query mapping, progress figures from server
+  counts, cell formatting, error mapping, blob download). Neutral `STRATEGY_TAXONOMY` (`L1`..`L5`).
 
-- **FR-RPT-001**: Results dashboard summary, progress bar, KPI metric cards, and aggregate evaluation statistics.
-- **FR-RPT-002**: Results history table, detailed run records, individual metric states, and drilldown inspection modal.
-- **FR-RPT-003**: Search, multi-filter combinations (status, strategy, model, quality), column sorting, active filter chips, and CSV/JSON export.
-- **FR-RPT-004**: Strategy comparison analytics, multi-metric bar charts, radar spider profiles, scientific comparability controls & warnings, and N/A handling.
-- **FR-RPT-005**: Strategy comparison benchmark matrix and sanitized RFC 4180 CSV export UI with relative baseline deltas.
-- **UC-11**: View Results Dashboard, History & Reports.
+## Rules kept
+
+- Metric states `0.0`, `N/A`, `FAILED`, `TIMEOUT` are always visually distinct (badge class and `data-state`).
+- SRS TBD-04: no official L1–L5 template exists, so levels have neutral labels (no technique names).
+- Exports are the server files (formula-safe, secret-free); there is no client-built CSV or JSON export.
+
+## Guided-tour anchors
+
+`data-tour="reports-filters"` (filter grid), `"reports-progress"` (progress overview, in every state),
+`"reports-history"` (history section, in every state), `"reports-comparison"` (comparison tab),
+`"reports-export"` (export buttons in the filters bar).
+
+## Known gaps (backend)
+
+- Fixed on `fix/backend-followups`: `runs.csv` now takes the history filter set, `Content-Disposition` is exposed
+  to CORS, and `DELETE /reports/runs/{id}` refuses `QUEUED`/`RUNNING` runs with 409 `RUN_INVALID_STATE`. Deploy the frontend
+  together with that branch: an older backend rejects the extra export filters with 422.
+- Progress and KPI cards are project-wide even when the page is opened for one experiment.
+
+## Tests
+
+`frontend/tests/reports/`: `reports-api.test.js` (each API function, success + error codes),
+`ResultsDashboardPage.test.jsx` (integration: endpoints, filters, 422, 401, export blob, delete confirm/cancel/
+error, comparison tab), `ResultsProgressOverview.test.jsx`, `ResultsFiltersBar.test.jsx`,
+`ResultsHistoryTable.test.jsx`, `StrategyComparisonView.test.jsx` (statuses verbatim, no ranking/highlight, value
+states), `report-metrics.test.js`.

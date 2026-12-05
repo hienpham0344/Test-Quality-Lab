@@ -24,7 +24,7 @@ export const STATUS_DEFINITIONS = {
   },
   RUNNING: {
     label: 'Running',
-    description: 'Executing in sandbox simulation',
+    description: 'Executing in the isolated sandbox',
     badgeClass: 'bg-indigo-950/70 text-indigo-300 border-indigo-700/80',
     dotClass: 'bg-indigo-400 animate-ping',
     cancellable: true,
@@ -66,11 +66,28 @@ export const STATUS_DEFINITIONS = {
   },
   BLOCKED: {
     label: 'Blocked',
-    description: 'Sandbox execution is disabled until the security review passes. Nothing was run.',
+    description: 'Sandbox execution is disabled until the security review passes. Nothing was run, so coverage and mutation metrics are N/A.',
     badgeClass: 'bg-slate-800/80 text-slate-200 border-slate-600',
     dotClass: 'bg-slate-400',
     cancellable: false,
   },
+}
+
+/** Plain-English explanations for `execution.error.code` (docs/api/contracts/executions.md). */
+export const EXECUTION_ERROR_EXPLANATIONS = {
+  SANDBOX_DISABLED: 'Nothing was executed: running generated tests is disabled until the sandbox security review passes.',
+  BROKER_ENQUEUE_FAILED: 'The job queue was unavailable when this run was started, so it never ran. Start a new run in a moment.',
+  RUNNER_ERROR: 'The test runner stopped unexpectedly or returned an unusable report. No results were recorded.',
+  NO_TESTS_COLLECTED: 'The runner found no tests to run in the generated test file.',
+  RUNNER_TIMEOUT: 'The run exceeded the 60 second time limit or the 1 GiB memory limit.',
+  WORKSPACE_ERROR: 'The run workspace could not be prepared, so nothing was executed.',
+}
+
+/** Explanation for an execution error code, or null when there is no code. Unknown codes are shown as-is. */
+export function explainExecutionError(error) {
+  const code = error?.code
+  if (!code) return null
+  return EXECUTION_ERROR_EXPLANATIONS[code] ?? `The run ended with error ${code}.`
 }
 
 export const MUTANT_STATUS_DEFINITIONS = {

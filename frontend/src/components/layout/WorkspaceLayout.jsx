@@ -1,14 +1,16 @@
-import { Activity, Braces, Database, FileText, FlaskConical, Folder, LayoutDashboard, ListChecks, LogOut, Settings2, TestTubes, TrendingUp } from 'lucide-react'
+import { Activity, Braces, ClipboardCheck, Database, FileText, FlaskConical, Folder, LayoutDashboard, ListChecks, LogOut, ScrollText, Settings2, TestTubes, TrendingUp } from 'lucide-react'
 import { NavLink, Outlet, useMatch } from 'react-router-dom'
 import { APP_CONFIG } from '../../config'
 import WorkspaceHeader from './WorkspaceHeader'
+import { TourProvider } from '../../features/onboarding/TourProvider'
+import { navTourId } from '../../features/onboarding/nav-tour-id'
 
 const navStyle = 'flex min-h-11 items-center gap-2.5 rounded-lg px-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-indigo-300'
 const inactiveStyle = 'text-slate-400 hover:bg-slate-800/70 hover:text-white'
 
-function WorkspaceLink({ to, end, icon: Icon, children }) {
+function WorkspaceLink({ to, end, icon: Icon, tour, children, ...rest }) {
   return (
-    <NavLink to={to} end={end} className={({ isActive }) =>
+    <NavLink to={to} end={end} data-tour={tour ?? navTourId(to)} {...rest} className={({ isActive }) =>
       navStyle + (isActive ? ' bg-slate-800 text-indigo-200' : ' ' + inactiveStyle)
     }>
       <Icon aria-hidden="true" size={17} className="shrink-0" />
@@ -25,6 +27,7 @@ export default function WorkspaceLayout({ session, signingOut, onSignOut, onRefr
     : null
 
   return (
+    <TourProvider>
     <div className="min-h-screen bg-slate-950 text-slate-100 lg:grid lg:grid-cols-[15rem_minmax(0,1fr)]">
       <aside className="grid grid-cols-[minmax(0,1fr)_auto] border-b border-slate-800 bg-slate-900/60 lg:sticky lg:top-0 lg:flex lg:h-dvh lg:flex-col lg:overflow-y-auto lg:border-r lg:border-b-0">
         <div className="flex min-h-16 items-center px-4 lg:px-5">
@@ -38,6 +41,7 @@ export default function WorkspaceLayout({ session, signingOut, onSignOut, onRefr
           <div className="grid grid-cols-2 gap-1 lg:grid-cols-1">
             <WorkspaceLink to="/workspace" end icon={LayoutDashboard}>Overview</WorkspaceLink>
             <WorkspaceLink to="/projects" icon={Folder}>Projects</WorkspaceLink>
+            <WorkspaceLink to="/audit" end icon={ScrollText} tour="nav-audit">Audit log</WorkspaceLink>
           </div>
           {projectPath && (
             <div className="mt-3 border-t border-slate-800 pt-3 lg:mt-5 lg:pt-4">
@@ -53,6 +57,7 @@ export default function WorkspaceLayout({ session, signingOut, onSignOut, onRefr
                 <WorkspaceLink to={projectPath + '/generation'} icon={Activity}>Generation</WorkspaceLink>
                 <WorkspaceLink to={projectPath + '/executions'} end icon={ListChecks}>Executions</WorkspaceLink>
                 <WorkspaceLink to={projectPath + '/results'} end icon={TrendingUp}>Results & Reports</WorkspaceLink>
+                <WorkspaceLink to={projectPath + '/evaluations'} end icon={ClipboardCheck} tour="nav-evaluations">Evaluations</WorkspaceLink>
               </div>
             </div>
           )}
@@ -71,5 +76,6 @@ export default function WorkspaceLayout({ session, signingOut, onSignOut, onRefr
         </main>
       </div>
     </div>
+    </TourProvider>
   )
 }

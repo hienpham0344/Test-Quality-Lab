@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Bell, CircleHelp, LogOut, UserRound } from 'lucide-react'
+import { Bell, CircleHelp, Compass, LogOut, UserRound } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { getCurrentUser } from '../../services/api'
+import { useTours } from '../../features/onboarding/tour-context'
 
 const controls = [
   { id: 'help', label: 'Help', icon: CircleHelp },
@@ -12,6 +13,8 @@ const controls = [
 
 export default function WorkspaceHeader({ session, signingOut, onSignOut }) {
   const [panel, setPanel] = useState(null)
+  const [toursReset, setToursReset] = useState(false)
+  const tours = useTours()
   const account = useQuery({
     queryKey: ['private', 'workspace-account'],
     queryFn: () => getCurrentUser(session.accessToken),
@@ -28,10 +31,17 @@ export default function WorkspaceHeader({ session, signingOut, onSignOut }) {
       <div className="relative mx-auto flex max-w-7xl items-center justify-end px-4 py-2.5 sm:px-8">
         <div className="flex shrink-0 items-center gap-1"
           onKeyDown={(event) => { if (event.key === 'Escape') setPanel(null) }}>
+          <button type="button" data-tour="tour-help-button" disabled={!tours.currentTour}
+            aria-label={tours.currentTour ? 'Start the guided tour for ' + tours.currentTour.title : 'No guided tour for this page'}
+            title="Guided tour of this page"
+            onClick={() => { setPanel(null); tours.startTour() }}
+            className="mr-1 inline-flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-50">
+            <Compass size={18} aria-hidden="true" /> <span className="hidden sm:inline">Guide</span>
+          </button>
           {controls.map(({ id, label, icon: Icon }) => (
             <button key={id} id={'workspace-' + id} type="button" aria-label={label} title={label}
               aria-expanded={panel === id} aria-controls={panel === id ? 'workspace-header-panel' : undefined}
-              onClick={() => setPanel(panel === id ? null : id)}
+              onClick={() => { setToursReset(false); setPanel(panel === id ? null : id) }}
               className={'grid size-11 place-items-center rounded-lg focus-visible:outline-2 focus-visible:outline-indigo-300 ' +
                 (panel === id ? 'bg-slate-800 text-indigo-200' : 'text-slate-400 hover:bg-slate-800 hover:text-white')}>
               {id === 'account' ? (
@@ -47,7 +57,14 @@ export default function WorkspaceHeader({ session, signingOut, onSignOut }) {
               {panel === 'help' && <>
                 <h2 className="font-semibold text-white">Workspace help</h2>
                 <p>Open a project to edit its details, upload Python source, or check provider fields.</p>
-                <Link to="/workspace" onClick={() => setPanel(null)} className="inline-flex min-h-11 items-center text-indigo-300 hover:underline">View project workflow</Link>
+                {tours.currentTour && (
+                  <button type="button" onClick={() => { setPanel(null); tours.startTour() }}
+                    className="flex min-h-11 items-center text-left text-indigo-300 hover:underline">Take the tour of this page</button>
+                )}
+                <Link to="/workspace" onClick={() => setPanel(null)} className="flex min-h-11 items-center text-indigo-300 hover:underline">View project workflow</Link>
+                <button type="button" onClick={() => { tours.resetTours(); setToursReset(true) }}
+                  className="flex min-h-11 items-center text-left text-indigo-300 hover:underline">Reset tours</button>
+                {toursReset && <p role="status" className="text-xs text-emerald-300">Tours reset. Each page will show its tour again on your next visit.</p>}
               </>}
               {panel === 'notifications' && <>
                 <h2 className="font-semibold text-white">Notifications</h2>

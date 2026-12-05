@@ -5,9 +5,11 @@ import { FileSpreadsheet, PlusCircle, Database, ChevronRight, RefreshCw } from '
 import { CsvUploadCard } from './CsvUploadCard'
 import { HeaderPreviewCard } from './HeaderPreviewCard'
 import { ColumnMappingCard } from './ColumnMappingCard'
-import { MappingValidationCard } from './MappingValidationCard'
+import { DatasetImportCard } from './DatasetImportCard'
 import { DatasetResultsView } from './DatasetResultsView'
-import { suggestInitialMapping } from './column-mapping'
+import { validateMapping } from './column-mapping'
+import { describeDatasetError, mappingFieldErrors } from './dataset-errors'
+import { useCsvImport } from './use-csv-import'
 import { listDatasets, getDataset, AuthApiError } from '../../services/api'
 import { Badge } from '../../components/common'
 import { formatDate } from '../../lib/format-date'
@@ -18,10 +20,10 @@ export function DatasetsManager({ session, projectId, onExpire }) {
   // Navigation mode: 'wizard' (new upload) | 'details' (inspecting a dataset) | 'list'
   const [viewMode, setViewMode] = useState('wizard')
   const [activeDatasetVersion, setActiveDatasetVersion] = useState(null)
+  const [openError, setOpenError] = useState(null)
 
-  // Wizard state
-  const [parsedData, setParsedData] = useState(null)
-  const [mapping, setMapping] = useState({})
+  // Wizard state: upload -> server preview -> mapping -> server import
+  const csv = useCsvImport({ session, projectId, onExpire, onImported: handleDatasetCreated })
 
   // Fetch list of datasets for this project
   const datasetsQuery = useQuery({
@@ -39,17 +41,6 @@ export function DatasetsManager({ session, projectId, onExpire }) {
     }
   }, [datasetsQuery.error, onExpire, session])
 
-  // When CSV is parsed, initialize mapping with suggested defaults
-  function handleCsvParsed(result) {
-    setParsedData(result)
-    if (result?.headers) {
-      const initial = suggestInitialMapping(result.headers)
-      setMapping(initial)
-    } else {
-      setMapping({})
-    }
-  }
-
   // When dataset is created via backend
   function handleDatasetCreated(versionOutput) {
     setActiveDatasetVersion(versionOutput)
@@ -59,6 +50,7 @@ export function DatasetsManager({ session, projectId, onExpire }) {
 
   // When inspecting an existing dataset from list
   async function handleSelectExistingDataset(datasetId) {
+    setOpenError(null)
     try {
       const details = await getDataset(session.accessToken, projectId, datasetId)
       setActiveDatasetVersion(details)
@@ -66,13 +58,14 @@ export function DatasetsManager({ session, projectId, onExpire }) {
     } catch (err) {
       if (err instanceof AuthApiError && err.status === 401) {
         onExpire?.(session)
+        return
       }
+      setOpenError(describeDatasetError(err).message)
     }
   }
 
   function handleStartNewUpload() {
-    setParsedData(null)
-    setMapping({})
+    csv.reset()
     setActiveDatasetVersion(null)
     setViewMode('wizard')
   }
@@ -121,10 +114,10 @@ export function DatasetsManager({ session, projectId, onExpire }) {
 
       {/* VIEW 1: Datasets List */}
       {viewMode === 'list' && (
-        <div className="rounded-2xl border border-slate-700 bg-slate-900 p-6 md:p-8 space-y-6">
+        <section data-tour="datasets-list" aria-labelledby="datasets-list-title" className="rounded-2xl border border-slate-700 bg-slate-900 p-6 md:p-8 space-y-6">
           <div className="flex items-center justify-between border-b border-slate-800 pb-4">
             <div>
-              <h2 className="text-xl font-semibold text-white">Project Datasets</h2>
+              <h2 id="datasets-list-title" className="text-xl font-semibold text-white">Project Datasets</h2>
               <p className="text-sm text-slate-400 mt-0.5">
                 Saved test case datasets and immutable selection snapshots for this project.
               </p>
@@ -146,11 +139,17 @@ export function DatasetsManager({ session, projectId, onExpire }) {
 
           {datasetsQuery.isError && (
             <p role="alert" className="text-sm text-rose-300 bg-rose-950/40 p-4 rounded-xl border border-rose-800">
-              Failed to load datasets.
+              Failed to load datasets. {describeDatasetError(datasetsQuery.error).message}
             </p>
           )}
 
-          {!datasetsQuery.isPending && existingDatasets.length === 0 && (
+          {openError && (
+            <p role="alert" className="text-sm text-rose-300 bg-rose-950/40 p-4 rounded-xl border border-rose-800">
+              Could not open the dataset. {openError}
+            </p>
+          )}
+
+          {!datasetsQuery.isPending && !datasetsQuery.isError && existingDatasets.length === 0 && (
             <div className="text-center py-12 space-y-3">
               <div className="p-3 rounded-full bg-slate-800 text-slate-400 w-12 h-12 mx-auto flex items-center justify-center">
                 <FileSpreadsheet size={24} />
@@ -201,7 +200,7 @@ export function DatasetsManager({ session, projectId, onExpire }) {
               ))}
             </div>
           )}
-        </div>
+        </section>
       )}
 
       {/* VIEW 2: Dataset Results & Row Selection Details */}
@@ -216,42 +215,42 @@ export function DatasetsManager({ session, projectId, onExpire }) {
         />
       )}
 
-      {/* VIEW 3: CSV Upload, Header Preview & Column Mapping Wizard */}
+      {/* VIEW 3: CSV upload -> server preview -> column mapping -> server import */}
       {viewMode === 'wizard' && (
         <div className="space-y-8">
-          {/* Step 1: Upload Card */}
           <CsvUploadCard
-            onParsed={handleCsvParsed}
-            existingData={parsedData}
+            file={csv.file}
+            delimiter={csv.delimiter}
+            onDelimiterChange={csv.setDelimiter}
+            onSelectFile={csv.selectFile}
+            onClear={csv.reset}
+            onRetry={csv.retryPreview}
+            previewing={csv.previewing}
+            previewError={csv.previewError}
+            rowCount={csv.preview?.row_count ?? null}
           />
 
-          {/* Steps 2, 3, 4: Revealed after CSV parsing */}
-          {parsedData && parsedData.headers.length > 0 && (
+          {csv.preview && (
             <>
-              {/* Step 2: Preview Headers */}
               <HeaderPreviewCard
-                headers={parsedData.headers}
-                rows={parsedData.rows}
-                rowCount={parsedData.rowCount}
+                headers={csv.preview.headers}
+                previewRows={csv.preview.preview_rows}
+                rowCount={csv.preview.row_count}
+                delimiter={csv.preview.delimiter}
               />
-
-              {/* Step 3: Configure Mapping */}
               <ColumnMappingCard
-                headers={parsedData.headers}
-                rows={parsedData.rows}
-                mapping={mapping}
-                onMappingChange={setMapping}
+                headers={csv.preview.headers}
+                sampleRow={csv.preview.preview_rows?.[0]?.values ?? []}
+                mapping={csv.mapping}
+                onMappingChange={csv.changeMapping}
+                serverErrors={mappingFieldErrors(csv.importError?.fields)}
               />
-
-              {/* Step 4: Validate Mapping & Submit */}
-              <MappingValidationCard
-                headers={parsedData.headers}
-                rows={parsedData.rows}
-                mapping={mapping}
-                session={session}
-                projectId={projectId}
-                onExpire={onExpire}
-                onDatasetCreated={handleDatasetCreated}
+              <DatasetImportCard
+                rowCount={csv.preview.row_count}
+                canImport={validateMapping(csv.mapping, csv.preview.headers).isValid}
+                importing={csv.importing}
+                importError={csv.importError}
+                onImport={() => { void csv.runImport() }}
               />
             </>
           )}

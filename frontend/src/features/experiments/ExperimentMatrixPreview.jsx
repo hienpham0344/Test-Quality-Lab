@@ -375,7 +375,6 @@ export function ExperimentMatrixPreview({
                   title={`${strat.name}: ${strat.description}`}
                 >
                   <span className="font-semibold">{strat.code}</span>
-                  <span className="text-[11px] opacity-90">{strat.label}</span>
                   {isSelected && <span className="ml-1 text-[10px] text-indigo-400">✓</span>}
                 </div>
               )
@@ -449,7 +448,7 @@ export function ExperimentMatrixPreview({
               <option value="ALL">All Strategies</option>
               {chosenStrategies.map((strat) => (
                 <option key={strat} value={strat}>
-                  {strat}: {STRATEGY_TAXONOMY[strat]?.label || strat}
+                  {strat}
                 </option>
               ))}
             </select>
@@ -488,7 +487,6 @@ export function ExperimentMatrixPreview({
                         >
                           <div className="flex flex-col items-center">
                             <span>{strat.code}</span>
-                            <span className="text-[10px] font-normal opacity-80">{strat.label}</span>
                           </div>
                         </th>
                       )

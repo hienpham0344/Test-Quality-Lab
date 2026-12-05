@@ -145,10 +145,14 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
           <p className="text-sm text-slate-400 mt-1">
             Manage the projects you use to evaluate Python tests.
           </p>
+          <p className="text-sm text-slate-400 mt-1">
+            A project holds everything for one piece of Python code: its source files, datasets, AI settings, prompts and experiments.
+          </p>
         </div>
         {projects.isSuccess && (
           <button
             type="button"
+            data-tour="projects-create"
             onClick={() => openCreateModal()}
             className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-indigo-300 shadow-sm transition"
           >
@@ -186,7 +190,7 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
       )}
 
       {projects.isSuccess && (
-        <dl className="grid gap-3 sm:grid-cols-3">
+        <dl data-tour="projects-summary" className="grid gap-3 sm:grid-cols-3">
           {summaries.map(({ label, value, icon: Icon }) => (
             <div key={label} className="min-w-0 space-y-2 rounded-xl border border-slate-800 bg-slate-900 px-4 py-3 sm:px-5">
               <div className="flex items-center justify-between gap-2">
@@ -202,7 +206,7 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
       {projects.isSuccess && (
         projects.data.length ? (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-3">
+            <div data-tour="projects-search" className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-3">
               <div className="flex min-w-0 basis-full items-center gap-2 sm:flex-1">
                 <label htmlFor="search-projects" className="sr-only">Search projects</label>
                 <div className="relative min-w-0 flex-1">
@@ -247,6 +251,7 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
                 </div>
               </div>
             </div>
+            <div data-tour="projects-list">
             {filteredProjects.length === 0 ? (
               <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-8 text-center space-y-2">
                 <p className="text-slate-300">No projects match &ldquo;{query}&rdquo;.</p>
@@ -268,6 +273,7 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
                 ))}
               </ul>
             )}
+            </div>
             {filteredProjects.length > PAGE_SIZE && (
               <nav aria-label="Project pages" className="flex flex-wrap items-center justify-between gap-3 text-sm text-slate-300">
                 <span>Page {safePage} of {pageCount} · {filteredProjects.length} projects</span>
@@ -279,7 +285,7 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
             )}
           </div>
         ) : (
-          <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/40 p-12 text-center space-y-4">
+          <div data-tour="projects-list" className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/40 p-12 text-center space-y-4">
             <h2 className="font-semibold text-white">No projects yet</h2>
             <p className="text-sm text-slate-400 max-w-md mx-auto">
               Get started by creating your first project to test and benchmark LLM prompt variations.
@@ -287,6 +293,7 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
             <div>
               <button
                 type="button"
+                data-tour="projects-create"
                 onClick={() => openCreateModal()}
                 className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-indigo-600 px-5 text-sm font-medium text-white hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-indigo-300 shadow-sm transition"
               >

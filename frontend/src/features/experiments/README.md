@@ -15,12 +15,8 @@ model identifiers, L1–L5 strategy IDs and a positive repeat count.
 ### Experiment Matrix Preview (#69, Sprint 3 FE1/FE2)
 Implemented in `ExperimentMatrixPreview.jsx` and backed by `matrix-calculator.js`:
 - **KPI Summary Cards**: Live breakdown of Total Planned Runs, Target Functions, LLM Models, Prompt Strategies (L1–L5), and Repetitions per cell.
-- **Prompt Strategy Taxonomy**:
-  - `L1: Zero-shot`: Direct prompt instruction without demonstration examples
-  - `L2: Few-shot`: In-context demonstration examples showing expected behavior
-  - `L3: Chain-of-thought`: Step-by-step reasoning prompts breaking down complex logic
-  - `L4: Self-consistency`: Multiple reasoning generation paths with majority vote consensus
-  - `L5: Hybrid`: Combined iterative refinement and multi-prompt strategies
+- **Prompt strategy levels**: `L1`..`L5` with neutral labels only. SRS TBD-04 has not approved an official
+  template for any level, so the UI does not attach technique names (or descriptions) to the levels.
 - **Dual View Modes**:
   - **Matrix Grid View**: 2D tabular representation mapping target functions and models across prompt strategies L1–L5 with cell multipliers (`×N`), row totals, and column sub-totals.
   - **Planned Runs List View**: Detailed itemized combinations table displaying Run #, Target Function, Line, Model, Strategy badge, Repetition index, and Planned status. Supports real-time text search, strategy filtering dropdown, and pagination.
