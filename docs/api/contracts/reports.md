@@ -103,7 +103,10 @@ Base path: `/api/v1/projects/{project_id}/reports`
 ### 3. Export Sanitized Runs CSV (`FR-RPT-005`)
 `GET /api/v1/projects/{project_id}/reports/exports/runs.csv`
 
-- Optional filters: `status`, `strategy`, `model`, `search`.
+- Optional filters: exactly the run filter set of **7. Run history** (`experiment_id`, `snapshot_id`, `status`, `strategy`, `provider`, `model`, `function_name`, `from`, `to`; same validation, case rules and AND semantics, one shared implementation), plus `search` (substring across `suite_name`, `id`, `dataset_name`, `source_name`, `function_name`, `model`, `provider`). Pagination (`limit`/`offset`) does not apply: the file holds every matching run, newest first.
+- For the same filters the CSV holds the same runs as `/history` (FR-RPT-003/005). Runs recorded only through the report API have no experiment, so they are included only when no `experiment_id` filter is set.
+- **Changed (S7 follow-up):** `status` accepts only `QUEUED|RUNNING|COMPLETED|FAILED|TIMEOUT|CANCELLED` (case-insensitive); the old `ALL`/`ACTIVE` values now return `422` — omit `status` for all runs. `model` is a case-insensitive **exact** match (was substring), like `/history`.
+- Errors: `401`; `404 NOT_FOUND` (missing/foreign project); `422 INPUT_INVALID` with `fields.status|strategy|from|to` (same messages as `/history`). Frontend should send the same filter values it sends to `/history` and show `fields` errors beside the filter controls.
 - Response: `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="project-<id>-runs.csv"`, `\r\n` line endings).
 - Includes full provenance columns (`project_id`, `snapshot_id`, `snapshot_sha256`, `source_sha256`, `dataset_sha256`, `strategy`, `prompt_version`, `prompt_sha256`, `provider`, `model`), metric state fidelity (`"0.0"` vs `"N/A"` vs `"FAILED"` vs `"TIMEOUT"`), `redact_secrets()` scrubbing, and spreadsheet formula neutralization (prefixing `'` when `cell.lstrip()` starts with `=`, `+`, `-`, `@` or raw `cell` starts with `\t` or `\r`, while leaving genuine numeric `int`/`float` cells unprefixed).
 

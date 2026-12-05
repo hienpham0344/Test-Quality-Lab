@@ -10,6 +10,7 @@ from __future__ import annotations
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import Select, func, select
@@ -112,6 +113,71 @@ def _bound(raw: str | None, field: str, *, end_of_day: bool) -> datetime | None:
     return parsed.astimezone(UTC).replace(tzinfo=None) if parsed.tzinfo else parsed
 
 
+def _clean(raw: str | None) -> str | None:
+    return raw.strip() if raw and raw.strip() else None
+
+
+@dataclass(frozen=True)
+class RunFilter:
+    """Validated history filters; the one rule set for `/history` (SQL) and `runs.csv` (in memory)."""
+
+    experiment_id: uuid.UUID | None
+    snapshot_id: uuid.UUID | None
+    status: str | None
+    strategy: str | None
+    provider: str | None  # lower-case
+    model: str | None  # lower-case, exact match
+    function_name: str | None
+    start: datetime | None
+    end: datetime | None
+
+    def matches(self, run: RunFields) -> bool:
+        checks = (
+            (self.experiment_id, run.experiment_id), (self.snapshot_id, run.snapshot_id),
+            (self.status, run.status.upper()), (self.strategy, run.strategy),
+            (self.provider, run.provider.lower()), (self.model, run.model.lower()),
+            (self.function_name, run.function_name),
+        )
+        if any(wanted is not None and wanted != actual for wanted, actual in checks):
+            return False
+        return (self.start is None or run.created_at >= self.start) and (
+            self.end is None or run.created_at <= self.end)
+
+
+class RunFields(Protocol):
+    experiment_id: uuid.UUID | None
+    snapshot_id: uuid.UUID | None
+    status: str
+    strategy: str
+    provider: str
+    model: str
+    function_name: str | None
+    created_at: datetime
+
+
+def normalize_run_filters(f: HistoryFilters, fields: dict[str, str] | None = None) -> RunFilter:
+    """Validate the history filter set; raises INPUT_INVALID with every bad field (plus ``fields``)."""
+    errors = dict(fields or {})
+    status = (_clean(f.status) or "").upper() or None
+    if status and status not in RUN_STATUSES:
+        errors["status"] = f"Allowed: {', '.join(RUN_STATUSES)}"
+    strategy = (_clean(f.strategy) or "").upper() or None
+    if strategy and strategy not in STRATEGIES:
+        errors["strategy"] = "Must be one of L1, L2, L3, L4, L5"
+    if errors:
+        raise AppError(ErrorCode.INPUT_INVALID, "Invalid filter", errors)
+    start = _bound(f.created_from, "from", end_of_day=False)
+    end = _bound(f.created_to, "to", end_of_day=True)
+    if start and end and start > end:
+        raise AppError(ErrorCode.INPUT_INVALID, "Invalid filter", {"from": "Must be <= to"})
+    provider, model = _clean(f.provider), _clean(f.model)
+    return RunFilter(
+        experiment_id=f.experiment_id, snapshot_id=f.snapshot_id, status=status, strategy=strategy,
+        provider=provider.lower() if provider else None, model=model.lower() if model else None,
+        function_name=_clean(f.function_name), start=start, end=end,
+    )
+
+
 class ReportHistoryService:
     def __init__(self, db: Session) -> None:
         self.db = db
@@ -186,18 +252,7 @@ class ReportHistoryService:
             fields["limit"] = f"Must be between 1 and {HISTORY_LIMIT_MAX}"
         if f.offset < 0:
             fields["offset"] = "Must be >= 0"
-        status = f.status.strip().upper() if f.status and f.status.strip() else None
-        if status and status not in RUN_STATUSES:
-            fields["status"] = f"Allowed: {', '.join(RUN_STATUSES)}"
-        strategy = f.strategy.strip().upper() if f.strategy and f.strategy.strip() else None
-        if strategy and strategy not in STRATEGIES:
-            fields["strategy"] = "Must be one of L1, L2, L3, L4, L5"
-        if fields:
-            raise AppError(ErrorCode.INPUT_INVALID, "Invalid filter", fields)
-        start = _bound(f.created_from, "from", end_of_day=False)
-        end = _bound(f.created_to, "to", end_of_day=True)
-        if start and end and start > end:
-            raise AppError(ErrorCode.INPUT_INVALID, "Invalid filter", {"from": "Must be <= to"})
+        n = normalize_run_filters(f, fields)
 
         query = (
             select(GenerationRun, ExperimentSnapshot, Experiment)
@@ -205,24 +260,24 @@ class ReportHistoryService:
             .join(Experiment, Experiment.id == ExperimentSnapshot.experiment_id)
             .where(GenerationRun.project_id == project_id)  # owner scope first; filters only narrow it
         )
-        if f.experiment_id:
-            query = query.where(Experiment.id == f.experiment_id)
-        if f.snapshot_id:
-            query = query.where(GenerationRun.snapshot_id == f.snapshot_id)
-        if status:
-            query = query.where(GenerationRun.status == status)
-        if strategy:
-            query = query.where(GenerationRun.strategy == strategy)
-        if f.provider and f.provider.strip():
-            query = query.where(GenerationRun.provider == f.provider.strip().lower())
-        if f.model and f.model.strip():
-            query = query.where(func.lower(GenerationRun.model) == f.model.strip().lower())
-        if f.function_name and f.function_name.strip():
-            query = query.where(GenerationRun.function_name == f.function_name.strip())
-        if start:
-            query = query.where(GenerationRun.created_at >= start)
-        if end:
-            query = query.where(GenerationRun.created_at <= end)
+        if n.experiment_id:
+            query = query.where(Experiment.id == n.experiment_id)
+        if n.snapshot_id:
+            query = query.where(GenerationRun.snapshot_id == n.snapshot_id)
+        if n.status:
+            query = query.where(GenerationRun.status == n.status)
+        if n.strategy:
+            query = query.where(GenerationRun.strategy == n.strategy)
+        if n.provider:
+            query = query.where(GenerationRun.provider == n.provider)
+        if n.model:
+            query = query.where(func.lower(GenerationRun.model) == n.model)
+        if n.function_name:
+            query = query.where(GenerationRun.function_name == n.function_name)
+        if n.start:
+            query = query.where(GenerationRun.created_at >= n.start)
+        if n.end:
+            query = query.where(GenerationRun.created_at <= n.end)
         return query
 
     def history(self, owner_id: uuid.UUID, project_id: uuid.UUID, filters: HistoryFilters) -> tuple[list[HistoryItemOutput], int]:

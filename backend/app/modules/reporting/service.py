@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from typing import Literal
 
 from sqlalchemy.orm import Session
@@ -18,6 +19,7 @@ from app.modules.reporting.csv_export import (
     resolve_safe_artifact_path,
     serialize_csv_rows,
 )
+from app.modules.reporting.history import HistoryFilters, normalize_run_filters
 from app.modules.reporting.models import ReportRunRecord
 from app.modules.reporting.repository import ReportingRepository, UnifiedRunView
 from app.modules.reporting.schemas import (
@@ -683,21 +685,18 @@ class ReportingService:
         self,
         owner_id: uuid.UUID,
         project_id: uuid.UUID,
+        filters: HistoryFilters | None = None,
         *,
-        status: str | None = None,
-        strategy: str | None = None,
-        model: str | None = None,
         search: str | None = None,
     ) -> str:
+        """FR-RPT-005: the rows match `/reports/history` for the same filters (plus optional search)."""
         self._require_project(owner_id, project_id)
-        all_runs = self.repo.list_unified_runs(project_id)
-        filtered = self._filter_and_sort_runs(
-            all_runs,
-            status=status,
-            strategy=strategy,
-            model=model,
-            search=search,
-        )
+        run_filter = normalize_run_filters(filters or HistoryFilters())
+        matching = [
+            r for r in self.repo.list_unified_runs(project_id)
+            if run_filter.matches(replace(r, strategy=_normalize_strategy_code(r.strategy)))
+        ]
+        filtered = self._filter_and_sort_runs(matching, search=search)
         rows = [
             [
                 str(r.id),

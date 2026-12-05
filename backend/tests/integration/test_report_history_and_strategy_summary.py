@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import uuid
 from datetime import datetime, timedelta
 
@@ -283,3 +285,56 @@ def test_delete_refuses_active_runs_and_keeps_their_data(report_api):
 
     assert client.delete(f"{base}/runs/{ids['COMPLETED']}").status_code == 200
     assert {r["status"] for r in client.get(f"{base}/history").json()} == {"TIMEOUT", "RUNNING", "QUEUED"}
+
+
+def _seed_two_experiments(api) -> tuple[uuid.UUID, uuid.UUID]:
+    _seed_matrix(api)
+    with Session(api["engine"]) as db:
+        seed = Seed(db, api["project_id"])
+        snap = seed.snapshot()
+        job = seed.job(snap)
+        seed.run(job, snap, 0, "L5", "COMPLETED", function="sub", minutes=10)
+        seed.run(job, snap, 1, "L1", "FAILED", function="sub", minutes=11)
+        db.commit()
+        return seed.exp.id, snap.id
+
+
+def _csv_run_ids(response) -> set[str]:
+    assert response.status_code == 200, response.text
+    return {row["run_id"] for row in csv.DictReader(io.StringIO(response.text))}
+
+
+@pytest.mark.parametrize("params", [
+    {},
+    {"experiment_id": "EXP"},
+    {"snapshot_id": "SNAP"},
+    {"status": "timeout"},
+    {"strategy": "L5"},
+    {"provider": "GROQ"},
+    {"provider": "gemini"},
+    {"model": "M"},
+    {"function_name": "sub"},
+    {"from": "2026-11-20T08:02:00", "to": "2026-11-20T08:10:00"},
+    {"experiment_id": "EXP", "status": "failed", "function_name": "sub"},
+])
+def test_runs_csv_export_matches_history_filters(report_api, params):
+    exp_id, snap_id = _seed_two_experiments(report_api)
+    resolved = {k: {"EXP": str(exp_id), "SNAP": str(snap_id)}.get(v, v) for k, v in params.items()}
+    client, base = report_api["client"], f"/api/v1/projects/{report_api['project_id']}/reports"
+
+    history = client.get(f"{base}/history", params={**resolved, "limit": 200})
+    exported = client.get(f"{base}/exports/runs.csv", params=resolved)
+
+    assert _csv_run_ids(exported) == {r["run_id"] for r in history.json()}
+    assert exported.text.startswith("run_id,") and "\r\n" in exported.text
+
+
+@pytest.mark.parametrize(("params", "field"), [
+    ({"status": "DONE"}, "status"), ({"strategy": "L9"}, "strategy"), ({"from": "yesterday"}, "from"),
+    ({"from": "2026-11-21", "to": "2026-11-20"}, "from"),
+])
+def test_runs_csv_export_rejects_invalid_filters_like_history(report_api, params, field):
+    res = report_api["client"].get(
+        f"/api/v1/projects/{report_api['project_id']}/reports/exports/runs.csv", params=params)
+    assert res.status_code == 422 and res.json()["detail"]["code"] == "INPUT_INVALID"
+    assert field in res.json()["detail"]["fields"]

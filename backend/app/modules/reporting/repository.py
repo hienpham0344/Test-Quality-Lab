@@ -55,6 +55,7 @@ class UnifiedRunView:
     artifact_sha256: str | None
     error_message: str | None
     created_at: datetime
+    experiment_id: uuid.UUID | None = None
 
 
 _UUID_COLS = frozenset(
@@ -331,6 +332,7 @@ class ReportingRepository:
                     artifact_sha256=row.get("artifact_sha256"),
                     error_message=err_msg,
                     created_at=_coerce_dt(row.get("created_at")),
+                    experiment_id=matched_exp.id if matched_exp is not None else None,
                 )
             )
         return views
