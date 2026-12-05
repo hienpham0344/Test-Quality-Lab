@@ -55,6 +55,7 @@ class UnifiedRunView:
     artifact_sha256: str | None
     error_message: str | None
     created_at: datetime
+    experiment_id: uuid.UUID | None = None
 
 
 _UUID_COLS = frozenset(
@@ -331,6 +332,7 @@ class ReportingRepository:
                     artifact_sha256=row.get("artifact_sha256"),
                     error_message=err_msg,
                     created_at=_coerce_dt(row.get("created_at")),
+                    experiment_id=matched_exp.id if matched_exp is not None else None,
                 )
             )
         return views
@@ -345,13 +347,16 @@ class ReportingRepository:
 
     def find_run_artifacts_and_exists(
         self, project_id: uuid.UUID, run_id: uuid.UUID
-    ) -> tuple[bool, list[str]]:
+    ) -> tuple[bool, list[str], list[str]]:
+        """Return (found, artifact relpaths, upper-case statuses); the generation row is row-locked."""
         relpaths: list[str] = []
+        statuses: list[str] = []
         found = False
 
         rep = self.get_report_run(project_id, run_id)
         if rep is not None:
             found = True
+            statuses.append(str(rep.status).upper())
             if rep.artifact_relpath:
                 relpaths.append(rep.artifact_relpath)
 
@@ -361,15 +366,16 @@ class ReportingRepository:
                 select(gen_tbl).where(
                     gen_tbl.c.project_id == project_id,
                     gen_tbl.c.id == run_id,
-                )
+                ).with_for_update()
             ).mappings().first()
             if grow is not None:
                 found = True
+                statuses.append(str(grow.get("status") or "").upper())
                 rel = grow.get("artifact_relpath")
                 if rel and rel not in relpaths:
                     relpaths.append(str(rel))
 
-        return found, relpaths
+        return found, relpaths, statuses
 
     def delete_run_records(self, project_id: uuid.UUID, run_id: uuid.UUID) -> None:
         review_tbl = load_optional_table(self.db, "assertion_reviews")

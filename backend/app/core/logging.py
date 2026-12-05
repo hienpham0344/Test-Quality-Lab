@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 REDACTED = "[REDACTED]"
@@ -45,10 +45,42 @@ def redact_secrets(text: str, extra_secrets: Sequence[str] = ()) -> str:
     return cleaned
 
 
+def _redact_arg(value: object) -> object:
+    return redact_secrets(value) if isinstance(value, str) else value
+
+
+def _redacted_args(args: Any) -> Any:
+    if isinstance(args, Mapping):
+        return {key: _redact_arg(value) for key, value in args.items()}
+    if isinstance(args, tuple):
+        return tuple(_redact_arg(value) for value in args)
+    return args
+
+
+def _scrub_message(record: logging.LogRecord) -> None:
+    """Redact msg and string args but keep ``args`` populated when it is safe.
+
+    Formatters such as uvicorn's ``AccessFormatter`` unpack ``record.args``; emptying it
+    makes every access log fail with "Logging error". When a secret is only detectable
+    in the rendered message (template and argument together), fall back to the rendered,
+    redacted text with empty args.
+    """
+    if isinstance(record.msg, str):
+        record.msg = redact_secrets(record.msg)
+    if record.args:
+        record.args = _redacted_args(record.args)
+    try:
+        rendered = record.getMessage()
+    except (TypeError, ValueError, KeyError):
+        record.msg, record.args = redact_secrets(str(record.msg)), ()
+        return
+    redacted = redact_secrets(rendered)
+    if redacted != rendered or not isinstance(record.msg, str):
+        record.msg, record.args = redacted, ()
+
+
 def _scrub_record_in_place(record: logging.LogRecord) -> None:
-    rendered = record.getMessage()
-    record.msg = redact_secrets(rendered)
-    record.args = ()
+    _scrub_message(record)
     if record.exc_info:
         formatted_exc = _FORMATTER.formatException(record.exc_info)
         record.exc_text = redact_secrets(formatted_exc)

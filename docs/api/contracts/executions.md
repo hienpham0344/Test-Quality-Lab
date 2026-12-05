@@ -87,7 +87,8 @@ Base path: `/api/v1/projects/{project_id}/executions`
 - Optional `generation_run_id`: the generated test artifact to run. It must belong to the project and have `validation.eligible = true` (FR-GEN-004). When omitted, the newest eligible completed run of the project is used.
 - `source_id` / `dataset_id` override the snapshot's frozen source/dataset (current revision; must be owned, else `404`).
 - Returns: `201 Created` with the initial execution object (status: `QUEUED`), `total_cases` = statically collected tests, `sandbox_policy`, and `oracle` (below).
-- Errors: `401`; `404 NOT_FOUND` (project, run, source or dataset missing or foreign); `422 INPUT_INVALID` with `fields.generation_run_id` when no eligible artifact exists or the chosen one is not eligible, or for unknown body fields.
+- Errors: `401`; `404 NOT_FOUND` (project, run, source or dataset missing or foreign); `422 INPUT_INVALID` with `fields.generation_run_id` when no eligible artifact exists or the chosen one is not eligible, or for unknown body fields; `503 SERVICE_UNAVAILABLE` when the job queue (Celery broker) refuses the job.
+- Broker unavailable: the run row was already saved (with its `execution.started` audit event), so it is ended in the same request as `FAILED` with `error = {stage: "queue", code: "BROKER_ENQUEUE_FAILED"}`, `completed_at` set and no cases or metrics. It is never left `QUEUED`, and a late delivery of the job does not start it (SRS 3.13, NFR-REL-002). The broker's own error text is not returned. Frontend should show "Execution queue unavailable, try again later", refresh the list (the `FAILED` run appears there) and let the user start a new execution.
 
 #### Oracle (`oracle`, FR-EVL-002, #48)
 `{"rows": [...], "summary": {"DATASET_VERIFIED": n, "DATASET_UNVERIFIED": n, "REFERENCE_OBSERVED": n, "QUARANTINED": n, "UNAVAILABLE": n}, "reference_run": false}`.
