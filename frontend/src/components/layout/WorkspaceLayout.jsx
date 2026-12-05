@@ -2,13 +2,15 @@ import { Activity, Braces, Database, FileText, FlaskConical, Folder, LayoutDashb
 import { NavLink, Outlet, useMatch } from 'react-router-dom'
 import { APP_CONFIG } from '../../config'
 import WorkspaceHeader from './WorkspaceHeader'
+import { TourProvider } from '../../features/onboarding/TourProvider'
+import { navTourId } from '../../features/onboarding/nav-tour-id'
 
 const navStyle = 'flex min-h-11 items-center gap-2.5 rounded-lg px-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-indigo-300'
 const inactiveStyle = 'text-slate-400 hover:bg-slate-800/70 hover:text-white'
 
-function WorkspaceLink({ to, end, icon: Icon, children }) {
+function WorkspaceLink({ to, end, icon: Icon, children, ...rest }) {
   return (
-    <NavLink to={to} end={end} className={({ isActive }) =>
+    <NavLink to={to} end={end} data-tour={navTourId(to)} {...rest} className={({ isActive }) =>
       navStyle + (isActive ? ' bg-slate-800 text-indigo-200' : ' ' + inactiveStyle)
     }>
       <Icon aria-hidden="true" size={17} className="shrink-0" />
@@ -25,6 +27,7 @@ export default function WorkspaceLayout({ session, signingOut, onSignOut, onRefr
     : null
 
   return (
+    <TourProvider>
     <div className="min-h-screen bg-slate-950 text-slate-100 lg:grid lg:grid-cols-[15rem_minmax(0,1fr)]">
       <aside className="grid grid-cols-[minmax(0,1fr)_auto] border-b border-slate-800 bg-slate-900/60 lg:sticky lg:top-0 lg:flex lg:h-dvh lg:flex-col lg:overflow-y-auto lg:border-r lg:border-b-0">
         <div className="flex min-h-16 items-center px-4 lg:px-5">
@@ -71,5 +74,6 @@ export default function WorkspaceLayout({ session, signingOut, onSignOut, onRefr
         </main>
       </div>
     </div>
+    </TourProvider>
   )
 }

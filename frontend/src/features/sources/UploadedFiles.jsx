@@ -68,7 +68,7 @@ export function useUploadedFiles(listFiles, session, projectId, onExpire) {
 export function UploadedFiles({ projectId, registry, onOpen, activeId, busy, fallbackName }) {
   const { files, loadingFiles, listError, retry } = registry
   return (
-    <section aria-label="Uploaded files" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900">
+    <section aria-label="Uploaded files" data-tour="sources-files" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900">
       <h2 className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">
         <FileCheck size={17} aria-hidden="true" className="text-indigo-300" /> Uploaded files
       </h2>
