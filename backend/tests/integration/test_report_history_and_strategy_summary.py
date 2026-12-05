@@ -338,3 +338,14 @@ def test_runs_csv_export_rejects_invalid_filters_like_history(report_api, params
         f"/api/v1/projects/{report_api['project_id']}/reports/exports/runs.csv", params=params)
     assert res.status_code == 422 and res.json()["detail"]["code"] == "INPUT_INVALID"
     assert field in res.json()["detail"]["fields"]
+
+
+def test_export_filename_header_is_exposed_to_cors(report_api):
+    res = report_api["client"].get(
+        f"/api/v1/projects/{report_api['project_id']}/reports/exports/runs.csv",
+        headers={"Origin": "http://localhost:5173"},
+    )
+    assert res.status_code == 200
+    assert "attachment; filename=" in res.headers["content-disposition"]
+    exposed = res.headers.get("access-control-expose-headers", "").lower()
+    assert "content-disposition" in exposed and "x-total-count" in exposed

@@ -107,13 +107,13 @@ Base path: `/api/v1/projects/{project_id}/reports`
 - For the same filters the CSV holds the same runs as `/history` (FR-RPT-003/005). Runs recorded only through the report API have no experiment, so they are included only when no `experiment_id` filter is set.
 - **Changed (S7 follow-up):** `status` accepts only `QUEUED|RUNNING|COMPLETED|FAILED|TIMEOUT|CANCELLED` (case-insensitive); the old `ALL`/`ACTIVE` values now return `422` — omit `status` for all runs. `model` is a case-insensitive **exact** match (was substring), like `/history`.
 - Errors: `401`; `404 NOT_FOUND` (missing/foreign project); `422 INPUT_INVALID` with `fields.status|strategy|from|to` (same messages as `/history`). Frontend should send the same filter values it sends to `/history` and show `fields` errors beside the filter controls.
-- Response: `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="project-<id>-runs.csv"`, `\r\n` line endings).
+- Response: `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="project-<id>-runs.csv"`, `\r\n` line endings). CORS exposes `Content-Disposition` (and `X-Total-Count`), so a cross-origin frontend can read the filename from the response headers.
 - Includes full provenance columns (`project_id`, `snapshot_id`, `snapshot_sha256`, `source_sha256`, `dataset_sha256`, `strategy`, `prompt_version`, `prompt_sha256`, `provider`, `model`), metric state fidelity (`"0.0"` vs `"N/A"` vs `"FAILED"` vs `"TIMEOUT"`), `redact_secrets()` scrubbing, and spreadsheet formula neutralization (prefixing `'` when `cell.lstrip()` starts with `=`, `+`, `-`, `@` or raw `cell` starts with `\t` or `\r`, while leaving genuine numeric `int`/`float` cells unprefixed).
 
 ### 4. Export Sanitized Strategy Comparison CSV (`FR-RPT-005`)
 `GET /api/v1/projects/{project_id}/reports/exports/strategy-comparison.csv`
 
-- Response: `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="project-<id>-strategy-comparison.csv"`).
+- Response: `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="project-<id>-strategy-comparison.csv"`; exposed through CORS like `runs.csv`).
 - Includes full provenance columns (`project_id`, `snapshot_id`, `snapshot_sha256`, `source_sha256`, `dataset_sha256`, `strategy`, `prompt_version`, `prompt_sha256`, `provider`, `model`), baseline deltas, and `comparability_status` (`COMPATIBLE` | `CAUTION` | `INCOMPARABLE`).
 
 ### 5. Delete Run Result (`FR-RPT-006`)
