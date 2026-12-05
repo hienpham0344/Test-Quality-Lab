@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useOutletContext, useParams, useSearchParams } from 'react-router-dom'
 import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
+import { GlossaryHint } from '../onboarding/HelpHint'
 import {
   ApiError, createProjectExperiment, freezeExperimentSnapshot, getProjectExperiment, getPythonSource,
   listAiConfigs, listAiProviders, listDatasets, listPythonSources, patchProjectExperiment,
@@ -366,7 +367,8 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
 
   return (
     <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
-      <ProjectPageHeader projectId={projectId} title="Set up experiment" description={experiment ? `Editing ${savedForm.name}.` : undefined} />
+      <ProjectPageHeader projectId={projectId} title="Set up experiment" description={experiment ? `Editing ${savedForm.name}.`
+        : 'Pick the code to test, the AI models and the L1–L5 strategies to compare, then save and freeze the setup so every run uses the same settings.'} />
       {recovery && (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-700 p-3 text-sm text-slate-200">
           <p>An unsaved draft can be recovered from this tab.</p>
@@ -383,7 +385,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
         </div>
       )}
       <div className="rounded-xl border border-slate-800 bg-slate-900">
-        <ol aria-label="Setup steps" className="grid grid-cols-3 gap-1 rounded-t-xl border-b border-slate-800 bg-slate-950/40 p-2 sm:gap-2 sm:p-3">
+        <ol aria-label="Setup steps" data-tour="wizard-steps" className="grid grid-cols-3 gap-1 rounded-t-xl border-b border-slate-800 bg-slate-950/40 p-2 sm:gap-2 sm:p-3">
           {steps.map(({ label, icon: Icon }, index) => {
             const completed = index < step
             const current = index === step
@@ -408,7 +410,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                 <p className="mt-1 text-sm text-slate-400">{activeStep.hint}</p>
               </div>
               {step === 0 && (
-                <div className="space-y-5">
+                <div data-tour="wizard-source" className="space-y-5">
                   <ResourceState query={sources} label="Python sources" />
                   {sources.isSuccess && !sources.data.length && (
                     <div className="space-y-3 rounded-xl border border-dashed border-slate-700 bg-slate-950/30 p-5">
@@ -436,7 +438,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                   {selectedFile && <ResourceState query={sourceVersion} label="source functions"
                     notFound="The selected source revision is unavailable." />}
                   {selectedFile && sourceVersion.isSuccess && (
-                    <fieldset id="experiment-functions" tabIndex={-1} aria-describedby={fieldError?.id === 'experiment-functions' ? 'experiment-functions-error' : undefined} className="min-w-0">
+                    <fieldset id="experiment-functions" data-tour="wizard-functions" tabIndex={-1} aria-describedby={fieldError?.id === 'experiment-functions' ? 'experiment-functions-error' : undefined} className="min-w-0">
                       <legend className="mb-2 flex items-center gap-2 text-sm font-medium text-slate-200"><Braces size={16} aria-hidden="true" className="text-slate-400" /> Target functions</legend>
                       {availableFunctions.size === 0 ? <p className="text-sm text-slate-400">This source has no selectable functions.</p> : (
                         <>
@@ -478,7 +480,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                       }} />
                     {showError('experiment-name')}
                   </div>
-                  <div className="space-y-2">
+                  <div data-tour="wizard-models" className="space-y-2">
                     <ResourceState query={providers} label="AI providers" />
                     {statusIs(aiConfigs.error, 503) ? (
                       <p role="status" className="text-sm text-slate-300">Saved AI configurations are unavailable. You can add models manually.</p>
@@ -544,8 +546,8 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                     </div>
                     {showError('experiment-models')}
                   </div>
-                  <fieldset id="experiment-strategies" tabIndex={-1} aria-describedby={fieldError?.id === 'experiment-strategies' ? 'experiment-strategies-error' : undefined}>
-                    <legend className="mb-2 text-sm font-medium text-slate-200">Strategies</legend>
+                  <fieldset id="experiment-strategies" data-tour="wizard-strategy" tabIndex={-1} aria-describedby={fieldError?.id === 'experiment-strategies' ? 'experiment-strategies-error' : undefined}>
+                    <legend className="mb-2 flex items-center gap-1 text-sm font-medium text-slate-200">Strategies <GlossaryHint term="strategies" /></legend>
                     <button type="button" onClick={() => { updateConfig({ strategies }) }}
                       className="mb-2 text-sm text-indigo-300 hover:underline">Select all L1–L5</button>
                     <div className="flex flex-wrap gap-2">
@@ -663,7 +665,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                 </div>
               )}
             </fieldset>
-            <footer className="mt-auto flex flex-wrap justify-end gap-2 border-t border-slate-800 bg-slate-950/25 px-4 py-3 sm:px-6">
+            <footer data-tour="wizard-actions" className="mt-auto flex flex-wrap items-center justify-end gap-2 border-t border-slate-800 bg-slate-950/25 px-4 py-3 sm:px-6">
               {step > 0 && <button type="button" className={secondary} disabled={Boolean(operation)}
                 onClick={() => goTo(step - 1)}><ArrowLeft size={16} aria-hidden="true" /> Previous</button>}
               {step < 2 ? (
@@ -677,7 +679,8 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                   <button type="submit" className={secondary} disabled={Boolean(operation) || !sourceReady || !configurationReady || clean}>
                     <Save size={16} aria-hidden="true" /> {operation === 'save' ? 'Saving…' : 'Save Draft'}
                   </button>
-                  <button type="button" className={primary}
+                  <GlossaryHint term="freeze" />
+                  <button type="button" className={primary} data-tour="wizard-freeze"
                     disabled={Boolean(operation) || !clean || !sourceReady || !configurationReady || validationResult?.can_freeze === false}
                     onClick={() => void runAction('freeze')}>{operation === 'freeze' ? 'Freezing…' : 'Freeze Snapshot'}</button>
                 </>
@@ -685,7 +688,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
             </footer>
           </form>
           {step < 2 && (
-            <aside aria-label="Run estimate" className="space-y-4 rounded-b-xl border-t border-slate-800 bg-slate-950/40 p-4 sm:p-6 lg:sticky lg:top-4 lg:self-start lg:rounded-bl-none lg:border-t-0 lg:border-l">
+            <aside aria-label="Run estimate" data-tour="wizard-estimate" className="space-y-4 rounded-b-xl border-t border-slate-800 bg-slate-950/40 p-4 sm:p-6 lg:sticky lg:top-4 lg:self-start lg:rounded-bl-none lg:border-t-0 lg:border-l">
               <div>
                 <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-200"><Calculator size={17} aria-hidden="true" className="text-slate-400" /> Estimated runs</h2>
                 <p className={`mt-2 text-4xl font-semibold tracking-tight tabular-nums ${expectedRuns > runLimit ? 'text-rose-300' : expectedRuns >= runLimit * 0.8 ? 'text-amber-300' : 'text-white'}`}

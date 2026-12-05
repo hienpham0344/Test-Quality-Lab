@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useParams } from 'react-router-dom'
 import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
+import { GlossaryHint } from '../onboarding/HelpHint'
 import {
   ApiError,
   approvePromptVersion,
@@ -71,7 +72,7 @@ function PromptError({ error }) {
 
 function ReadinessBanner({ readiness }) {
   return (
-    <div role="status" className={`rounded-xl border px-4 py-3 text-sm ${readiness.all_approved
+    <div role="status" data-tour="prompts-readiness" className={`rounded-xl border px-4 py-3 text-sm ${readiness.all_approved
       ? 'border-emerald-900 bg-emerald-950/40 text-emerald-200'
       : 'border-amber-900 bg-amber-950/30 text-amber-200'}`}>
       <p className="font-semibold">{readiness.all_approved ? 'All five strategies approved' : 'Prompt approvals pending'}</p>
@@ -90,7 +91,7 @@ function StatusBadge({ status }) {
 function StrategySelector({ slots, selected, onSelect, disabled }) {
   const byStrategy = new Map(slots.map((slot) => [slot.strategy, slot]))
   return (
-    <section aria-label="Strategy selector" className={panelClass}>
+    <section aria-label="Strategy selector" data-tour="prompts-strategies" className={panelClass}>
       <h2 className={headingClass}>Strategies</h2>
       <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-1">
         {strategies.map((strategy) => {
@@ -164,7 +165,7 @@ function Digest({ label, value }) {
 
 function VersionHistory({ history, onApprove, writing, error, notice }) {
   return (
-    <section aria-label="Version history" className={panelClass}>
+    <section aria-label="Version history" data-tour="prompts-versions" className={panelClass}>
       <h3 className={headingClass}>Version history</h3>
       <PromptError error={history.error || error} />
       {notice && <p role="status" className="text-sm text-emerald-300">{notice}</p>}
@@ -224,7 +225,7 @@ function RenderPreview({ projectId, strategy, approved, request }) {
   }
 
   return (
-    <section aria-label="Render preview" className={panelClass}>
+    <section aria-label="Render preview" data-tour="prompts-preview" className={panelClass}>
       <h3 className={headingClass}>Render preview</h3>
       <p className="text-sm text-slate-400">{approved
         ? `Using approved v${approved.version}. Use only synthetic sample values.`
@@ -283,7 +284,7 @@ function StrategyPanel({ projectId, strategy, slot, history, draft, updateDraft,
   return (
     <div className="min-w-0 space-y-4" aria-label={`${strategy} registry`} role="region">
       <h2 className="text-lg font-semibold text-white">{strategy} prompt</h2>
-      <section aria-label="Create new version" className={panelClass}>
+      <section aria-label="Create new version" data-tour="prompts-create" className={panelClass}>
         <h3 className={headingClass}>Create new version</h3>
         <form noValidate onSubmit={createVersion}>
           <fieldset disabled={Boolean(writing)} className="space-y-3">
@@ -337,7 +338,7 @@ function BundleFinalize({ projectId, runWrite, writing }) {
   }
 
   return (
-    <details className={panelClass}>
+    <details data-tour="prompts-bundle" className={panelClass}>
       <summary className={`cursor-pointer rounded ${headingClass} ${focusClass}`}>Finalize prompt bundle</summary>
       <p className="text-sm text-slate-400">Create and approve a new version for each strategy in one submission. Confirm placeholder verification for every strategy to enable finalization.</p>
       <form noValidate onSubmit={finalize} aria-label="Finalize prompt bundle" className="space-y-4">
@@ -432,18 +433,19 @@ function PromptRegistry({ projectId, session, onExpire, onRefresh }) {
 
   return (
     <div className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
-      <ProjectPageHeader projectId={projectId} title="Prompts" actions={(
+      <ProjectPageHeader projectId={projectId} title="Prompts"
+        description={<>Write the instructions sent to the AI for each strategy level (L1–L5). A level can be used in an experiment only after you approve a version of it. <GlossaryHint term="strategies" /></>} actions={(
         <button type="button" onClick={refresh} disabled={expired || registry.isFetching || history.isFetching || Boolean(writing)}
           className={secondaryButton}>Refresh registry</button>
       )} />
-      <p role="note" className="rounded-lg border border-indigo-900 bg-indigo-950/40 p-4 text-sm text-indigo-200">
+      <p role="note" data-tour="prompts-note" className="rounded-lg border border-indigo-900 bg-indigo-950/40 p-4 text-sm text-indigo-200">
         Official TBD-04 templates are not bundled. Authorized project owners author, version, review, and approve project-scoped templates here.
       </p>
       {registry.isPending && <p role="status" className="text-sm text-slate-400">Loading prompt registry…</p>}
       <PromptError error={registry.error || (expired && history.error)} />
       {registry.data && !expired && registry.error?.status !== 404 && <>
         <ReadinessBanner readiness={registry.data.readiness} />
-        <div className={panelClass}>
+        <div data-tour="prompts-placeholders" className={panelClass}>
           <h2 className={headingClass}>Allowed placeholders</h2>
           <ul className="flex flex-wrap gap-2 text-xs text-indigo-200">
             {placeholders.map((name) => <li key={name}><code className="inline-block rounded bg-slate-800 px-2 py-1">{`{${name}}`}</code></li>)}

@@ -13,7 +13,7 @@ function Artifact({ id, title, text, emptyMessage, theme }) {
   const Icon = theme === 'python' ? FileCode2 : Braces
   const fileName = theme === 'python' ? 'generated-test.py' : 'model-response.txt'
   return (
-    <section aria-labelledby={id} className="min-w-0 overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
+    <section aria-labelledby={id} data-tour={'artifacts-' + id} className="min-w-0 overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3 sm:px-5">
         <h2 id={id} className="flex items-center gap-2 font-semibold text-slate-100">
           <Icon size={17} aria-hidden="true" className="text-slate-400" /> {title}
@@ -64,7 +64,7 @@ function formatWhen(value) {
 /** FR-GEN-005 (#41): why the run failed, exactly as recorded; never replaced by a fake response. */
 function RunErrorPanel({ error }) {
   return (
-    <section aria-labelledby="run-error" className="space-y-2 rounded-xl border border-rose-800/70 bg-rose-950/40 p-4 sm:p-5">
+    <section aria-labelledby="run-error" data-tour="artifacts-error" className="space-y-2 rounded-xl border border-rose-800/70 bg-rose-950/40 p-4 sm:p-5">
       <h2 id="run-error" className="flex items-center gap-2 text-base font-semibold text-rose-100">
         <AlertTriangle size={17} aria-hidden="true" /> Why this run failed
       </h2>
@@ -83,7 +83,7 @@ function ValidationPanel({ validation }) {
   const stages = validation.stages || {}
   const collected = Array.isArray(validation.collected_tests) ? validation.collected_tests : []
   return (
-    <section aria-labelledby="validation" className="space-y-3 rounded-xl border border-slate-700 bg-slate-900/70 p-4 sm:p-5">
+    <section aria-labelledby="validation" data-tour="artifacts-validation" className="space-y-3 rounded-xl border border-slate-700 bg-slate-900/70 p-4 sm:p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 id="validation" className="flex items-center gap-2 text-base font-semibold text-slate-100">
           <ListChecks size={17} aria-hidden="true" /> Validation steps
@@ -130,7 +130,7 @@ function ResponseDetails({ metadata }) {
     ['Response SHA-256', metadata.response_sha256],
   ].filter(([, value]) => value !== null && value !== undefined && value !== '')
   return (
-    <section aria-labelledby="response-details" className="space-y-3 rounded-xl border border-slate-700 bg-slate-900/70 p-4 sm:p-5">
+    <section aria-labelledby="response-details" data-tour="artifacts-response" className="space-y-3 rounded-xl border border-slate-700 bg-slate-900/70 p-4 sm:p-5">
       <h2 id="response-details" className="flex items-center gap-2 text-base font-semibold text-slate-100">
         <Info size={17} aria-hidden="true" /> Response details
       </h2>
@@ -168,7 +168,7 @@ export function GenerationArtifactsPage({ session, onExpire }) {
   return (
     <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
       <ProjectPageHeader projectId={projectId} title="Generation artifacts"
-        description={<>Run <span className="font-mono">{runId}</span></>}
+        description={<>Run <span className="font-mono">{runId}</span>. Check the test the AI wrote and whether it passed the automatic checks.</>}
         actions={<Link to={`/projects/${encodeURIComponent(projectId)}/generation`} className={buttonClass}>Back to generation</Link>} />
       {(query.isPending || status === 401 || (query.isError && query.isFetching)) &&
         <p role="status" className="text-sm text-slate-300">Loading generation artifacts…</p>}
@@ -184,7 +184,7 @@ export function GenerationArtifactsPage({ session, onExpire }) {
       )}
       {query.isSuccess && (
         <div className="space-y-4">
-          <p className="text-sm text-slate-300">
+          <p data-tour="artifacts-status" className="text-sm text-slate-300">
             Status: <span data-testid="run-status" className="font-semibold text-slate-100">{query.data.status}</span>
           </p>
           {query.data.error && <RunErrorPanel error={query.data.error} />}
