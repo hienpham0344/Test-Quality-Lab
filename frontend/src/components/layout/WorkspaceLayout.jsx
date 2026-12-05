@@ -1,4 +1,4 @@
-import { Activity, Braces, Database, FileText, FlaskConical, Folder, LayoutDashboard, ListChecks, LogOut, Settings2, TestTubes, TrendingUp } from 'lucide-react'
+import { Activity, Braces, ClipboardCheck, Database, FileText, FlaskConical, Folder, LayoutDashboard, ListChecks, LogOut, Settings2, TestTubes, TrendingUp } from 'lucide-react'
 import { NavLink, Outlet, useMatch } from 'react-router-dom'
 import { APP_CONFIG } from '../../config'
 import WorkspaceHeader from './WorkspaceHeader'
@@ -6,9 +6,9 @@ import WorkspaceHeader from './WorkspaceHeader'
 const navStyle = 'flex min-h-11 items-center gap-2.5 rounded-lg px-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-indigo-300'
 const inactiveStyle = 'text-slate-400 hover:bg-slate-800/70 hover:text-white'
 
-function WorkspaceLink({ to, end, icon: Icon, children }) {
+function WorkspaceLink({ to, end, icon: Icon, tour, children }) {
   return (
-    <NavLink to={to} end={end} className={({ isActive }) =>
+    <NavLink to={to} end={end} data-tour={tour} className={({ isActive }) =>
       navStyle + (isActive ? ' bg-slate-800 text-indigo-200' : ' ' + inactiveStyle)
     }>
       <Icon aria-hidden="true" size={17} className="shrink-0" />
@@ -52,6 +52,7 @@ export default function WorkspaceLayout({ session, signingOut, onSignOut, onRefr
                 <WorkspaceLink to={projectPath + '/experiments/new'} end icon={FlaskConical}>Set up experiment</WorkspaceLink>
                 <WorkspaceLink to={projectPath + '/generation'} icon={Activity}>Generation</WorkspaceLink>
                 <WorkspaceLink to={projectPath + '/executions'} end icon={ListChecks}>Executions</WorkspaceLink>
+                <WorkspaceLink to={projectPath + '/evaluations'} end icon={ClipboardCheck} tour="nav-evaluations">Evaluations</WorkspaceLink>
                 <WorkspaceLink to={projectPath + '/results'} end icon={TrendingUp}>Results & Reports</WorkspaceLink>
               </div>
             </div>

@@ -465,3 +465,37 @@ export async function getProjectResults(accessToken, projectId, signal) {
   return data
 }
 
+// --- UC-10 Quality evaluation (S6, FR-EVL-001..007, NFR-REP-001) ---
+function evaluationsPath(projectId) {
+  return `/projects/${encodeURIComponent(projectId)}/evaluations`
+}
+
+function assertRunEvaluation(data) {
+  if (!data || typeof data.run_id !== 'string' || !Array.isArray(data.metric_records)) {
+    throw new Error('Invalid run evaluation response')
+  }
+  return data
+}
+
+/** Persisted evaluation of one generation run. 404 NOT_FOUND: the run is not evaluated yet, or not owned. */
+export async function getRunEvaluation(accessToken, projectId, runId, signal) {
+  const path = `${evaluationsPath(projectId)}/runs/${encodeURIComponent(runId)}`
+  return assertRunEvaluation(await request(path, { accessToken, signal }))
+}
+
+/**
+ * Evaluates a run with static AST analysis only (no code is executed). Without a payload the backend resolves
+ * the run status, generated code and source hash from the owned generation run.
+ */
+export async function evaluateRun(accessToken, projectId, runId, payload, signal) {
+  const path = `${evaluationsPath(projectId)}/runs/${encodeURIComponent(runId)}/evaluate`
+  return assertRunEvaluation(await request(path, { accessToken, method: 'POST', body: payload ?? undefined, signal }))
+}
+
+/** FR-EVL-005: recomputes the snapshot-level generation success metric from the evaluated runs. */
+export async function computeSnapshotGenerationSuccess(accessToken, projectId, snapshotId, signal) {
+  const path = `${evaluationsPath(projectId)}/snapshots/${encodeURIComponent(snapshotId)}/generation-success`
+  const data = await request(path, { accessToken, method: 'POST', signal })
+  if (!data || typeof data.metric !== 'object' || data.metric === null) throw new Error('Invalid generation success response')
+  return data
+}
