@@ -1,4 +1,4 @@
-import { AlertOctagon, Ban, CheckCircle2, Clock, Loader2, RotateCcw, TimerOff } from 'lucide-react'
+import { AlertOctagon, Ban, CheckCircle2, Clock, Loader2, RotateCcw, ShieldOff, TimerOff } from 'lucide-react'
 import { STATUS_DEFINITIONS } from './execution-status'
 
 export function ExecutionStatusBadge({ status, size = 'md', showPulse = true }) {
@@ -28,6 +28,8 @@ export function ExecutionStatusBadge({ status, size = 'md', showPulse = true }) 
         return <AlertOctagon size={iconSize} className="text-rose-400 shrink-0" aria-hidden="true" />
       case 'TIMEOUT':
         return <TimerOff size={iconSize} className="text-red-400 shrink-0" aria-hidden="true" />
+      case 'BLOCKED':
+        return <ShieldOff size={iconSize} className="text-slate-300 shrink-0" aria-hidden="true" />
       default:
         return null
     }
@@ -43,6 +45,7 @@ export function ExecutionStatusBadge({ status, size = 'md', showPulse = true }) 
     >
       {renderIcon()}
       <span>{config.label}</span>
+      {normalized === 'BLOCKED' && <span className="sr-only">: {config.description}</span>}
       {normalized === 'RUNNING' && showPulse && (
         <span className="relative flex h-2 w-2 ml-0.5">
           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75" />

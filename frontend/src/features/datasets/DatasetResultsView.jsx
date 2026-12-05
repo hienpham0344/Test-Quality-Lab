@@ -9,10 +9,13 @@ import {
   Link as LinkIcon,
   PlusCircle,
   Hash,
+  History,
 } from 'lucide-react'
 import { Badge } from '../../components/common'
-import { selectDatasetRows, linkDatasetReference, AuthApiError } from '../../services/api'
+import { selectDatasetRows, getDatasetVersion, AuthApiError } from '../../services/api'
 import { formatDate } from '../../lib/format-date'
+import { ReferenceSourceForm } from './ReferenceSourceForm'
+import { describeDatasetError } from './dataset-errors'
 
 export function DatasetResultsView({
   dataset,
@@ -31,13 +34,16 @@ export function DatasetResultsView({
 
   // Reference link state
   const [showLinkRef, setShowLinkRef] = useState(false)
-  const [sourceId, setSourceId] = useState(dataset.reference_source_id || '')
-  const [sourceRevision, setSourceRevision] = useState(dataset.reference_revision || 1)
-  const [linking, setLinking] = useState(false)
-  const [linkError, setLinkError] = useState(null)
-  const [linkSuccess, setLinkSuccess] = useState(null)
 
-  const rows = dataset.rows || []
+  // Earlier immutable revisions (GET .../versions/{revision}); null = the latest revision in `dataset`
+  const [historical, setHistorical] = useState(null)
+  const [revisionLoading, setRevisionLoading] = useState(false)
+  const [revisionError, setRevisionError] = useState(null)
+
+  const shown = historical ?? dataset
+  const readOnly = Boolean(historical) && historical.revision !== dataset.revision
+  const rows = shown.rows || []
+  const shownSelection = readOnly ? (shown.selected_rows || []) : selectedRows
 
   const stats = useMemo(() => {
     let valid = 0
@@ -116,43 +122,35 @@ export function DatasetResultsView({
         onExpire?.(session)
         return
       }
-      const msg =
-        typeof err.detail === 'object' && err.detail?.message
-          ? err.detail.message
-          : err.detail || err.message || 'Failed to save selection snapshot.'
-      setSelectionError(msg)
+      setSelectionError(describeDatasetError(err, 'Failed to save selection snapshot.').message)
     } finally {
       setSavingSelection(false)
     }
   }
 
-  async function handleLinkReference(e) {
-    e.preventDefault()
-    if (!sourceId.trim() || linking) return
-    setLinking(true)
-    setLinkError(null)
-    setLinkSuccess(null)
-
+  async function handleRevisionChange(value) {
+    const revision = Number(value)
+    setRevisionError(null)
+    if (revision === dataset.revision) {
+      setHistorical(null)
+      return
+    }
+    setRevisionLoading(true)
     try {
-      const updated = await linkDatasetReference(
-        session?.accessToken,
-        projectId,
-        dataset.dataset_id,
-        sourceId.trim(),
-        Number(sourceRevision) || 1
-      )
-      onDatasetUpdated?.(updated)
-      setLinkSuccess(`Linked reference source version ${sourceRevision}. Rows revalidated; new revision ${updated.revision} created.`)
+      const version = await getDatasetVersion(session?.accessToken, projectId, dataset.dataset_id, revision)
+      setHistorical(version)
     } catch (err) {
       if (err instanceof AuthApiError && err.status === 401) {
         onExpire?.(session)
         return
       }
-      setLinkError(err.detail || err.message || 'Failed to link reference source.')
+      setRevisionError(describeDatasetError(err).message)
     } finally {
-      setLinking(false)
+      setRevisionLoading(false)
     }
   }
+
+  const revisionOptions = Array.from({ length: dataset.revision }, (_, index) => dataset.revision - index)
 
   return (
     <div className="space-y-6">
@@ -162,18 +160,37 @@ export function DatasetResultsView({
           <div>
             <div className="flex items-center gap-2.5">
               <h2 className="text-xl font-bold text-white">Dataset Snapshot</h2>
-              <Badge variant="info">Revision {dataset.revision}</Badge>
-              {dataset.selected_rows?.length > 0 && (
-                <Badge variant="success">{dataset.selected_rows.length} Selected</Badge>
+              <Badge variant="info">Revision {shown.revision}</Badge>
+              {shown.selected_rows?.length > 0 && (
+                <Badge variant="success">{shown.selected_rows.length} Selected</Badge>
               )}
             </div>
             <p className="text-xs text-slate-400 mt-1">
-              Dataset ID: <span className="font-mono text-slate-300">{dataset.dataset_id}</span> · Created {formatDate(dataset.created_at)}
+              Dataset ID: <span className="font-mono text-slate-300">{shown.dataset_id}</span> · Created {formatDate(shown.created_at)}
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {dataset.revision > 1 && (
+              <div className="flex items-center gap-1.5">
+                <History size={14} className="text-slate-400" aria-hidden="true" />
+                <label htmlFor="dataset-revision-select" className="text-xs text-slate-300">View revision</label>
+                <select
+                  id="dataset-revision-select"
+                  value={shown.revision}
+                  disabled={revisionLoading}
+                  onChange={(event) => { void handleRevisionChange(event.target.value) }}
+                  className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
+                >
+                  {revisionOptions.map((value) => (
+                    <option key={value} value={value}>Revision {value}{value === dataset.revision ? ' (latest)' : ''}</option>
+                  ))}
+                </select>
+              </div>
+            )}
             <button
               type="button"
+              disabled={readOnly}
+              aria-expanded={showLinkRef}
               onClick={() => setShowLinkRef(!showLinkRef)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition"
             >
@@ -192,75 +209,37 @@ export function DatasetResultsView({
         </div>
 
         {/* SHA256 Snapshot Checksum */}
-        {dataset.sha256 && (
+        {shown.sha256 && (
           <div className="flex items-center gap-2 text-xs font-mono text-slate-400 bg-slate-950/60 p-2.5 rounded-lg border border-slate-800 overflow-x-auto">
             <Hash size={14} className="text-indigo-400 shrink-0" />
             <span className="text-slate-500 uppercase">SHA256:</span>
-            <span className="text-slate-300 select-all">{dataset.sha256}</span>
+            <span className="text-slate-300 select-all">{shown.sha256}</span>
           </div>
         )}
 
+        {revisionLoading && (
+          <p role="status" className="text-xs text-slate-400">Loading revision…</p>
+        )}
+        {revisionError && (
+          <p role="alert" className="text-xs text-rose-300 bg-rose-950/50 border border-rose-800 p-2 rounded">
+            Could not load that revision. {revisionError}
+          </p>
+        )}
+        {readOnly && (
+          <p role="status" className="text-xs text-sky-200 bg-sky-950/40 border border-sky-800/70 p-2.5 rounded">
+            You are viewing revision {shown.revision}, an immutable earlier snapshot. Row selection and reference links apply to the latest revision ({dataset.revision}).
+          </p>
+        )}
+
         {/* Reference Source Linking Drawer */}
-        {showLinkRef && (
-          <form onSubmit={handleLinkReference} className="rounded-xl border border-indigo-900/50 bg-indigo-950/20 p-4 space-y-3">
-            <h3 className="text-sm font-semibold text-white">Link Python Reference Source</h3>
-            <p className="text-xs text-slate-300">
-              Link an owned Python source version to validate <code className="text-amber-300 font-mono">preview_only</code> rows against external function definitions.
-            </p>
-
-            {linkError && (
-              <p role="alert" className="text-xs text-rose-300 bg-rose-950/50 border border-rose-800 p-2 rounded">
-                {linkError}
-              </p>
-            )}
-
-            {linkSuccess && (
-              <p role="status" className="text-xs text-emerald-300 bg-emerald-950/50 border border-emerald-800 p-2 rounded">
-                {linkSuccess}
-              </p>
-            )}
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="sm:col-span-2 space-y-1">
-                <label htmlFor="source-id-input" className="text-xs font-medium text-slate-300">
-                  Source UUID
-                </label>
-                <input
-                  id="source-id-input"
-                  type="text"
-                  required
-                  placeholder="e.g. 123e4567-e89b-12d3-a456-426614174000"
-                  value={sourceId}
-                  onChange={(e) => setSourceId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="source-revision-input" className="text-xs font-medium text-slate-300">
-                  Revision
-                </label>
-                <input
-                  id="source-revision-input"
-                  type="number"
-                  min={1}
-                  required
-                  value={sourceRevision}
-                  onChange={(e) => setSourceRevision(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-mono text-slate-200 focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-            </div>
-
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={linking || !sourceId.trim()}
-                className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
-              >
-                {linking ? 'Linking and revalidating…' : 'Link Reference & Revalidate'}
-              </button>
-            </div>
-          </form>
+        {showLinkRef && !readOnly && (
+          <ReferenceSourceForm
+            dataset={dataset}
+            projectId={projectId}
+            session={session}
+            onExpire={onExpire}
+            onLinked={(updated) => onDatasetUpdated?.(updated)}
+          />
         )}
 
         {/* KPI Summary Cards */}
@@ -298,7 +277,7 @@ export function DatasetResultsView({
           <div className="space-y-1">
             <p className="font-semibold text-amber-300">Sandbox Security Review & Execution Policy</p>
             <p>
-              Untrusted code execution is currently disabled pending sandbox security approval. Rows with embedded or linked code are statically inspected. Rows without reference code remain <code className="text-amber-300 font-mono">preview_only</code> (runtime status: N/A) and cannot be selected for execution until linked.
+              Untrusted code execution is currently disabled pending sandbox security approval (FR-CSV-005: embedded code is never run). Rows with embedded or linked code are statically inspected. Rows without reference code remain <code className="text-amber-300 font-mono">preview_only</code> (runtime status: N/A) and cannot be selected for execution until linked.
             </p>
           </div>
         </div>
@@ -313,8 +292,8 @@ export function DatasetResultsView({
           </p>
           <div className="flex items-center gap-2 text-indigo-200 shrink-0 font-mono">
             <span>Selected:</span>
-            <Badge variant={selectedRows.length > 0 ? 'success' : 'neutral'}>
-              {selectedRows.length} of {stats.valid} valid
+            <Badge variant={shownSelection.length > 0 ? 'success' : 'neutral'}>
+              {shownSelection.length} of {stats.valid} valid
             </Badge>
           </div>
         </div>
@@ -382,7 +361,7 @@ export function DatasetResultsView({
 
           {/* Selection Action Controls */}
           <div className="flex items-center gap-2">
-            {stats.valid > 0 && (
+            {stats.valid > 0 && !readOnly && (
               <button
                 type="button"
                 onClick={handleToggleAllValid}
@@ -394,7 +373,7 @@ export function DatasetResultsView({
             <button
               type="button"
               onClick={handleSaveSelection}
-              disabled={selectedRows.length === 0 || savingSelection}
+              disabled={readOnly || selectedRows.length === 0 || savingSelection}
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50 transition"
             >
               {savingSelection ? (
@@ -448,10 +427,11 @@ export function DatasetResultsView({
                 </tr>
               ) : (
                 filteredRows.map((row) => {
-                  const isSelectable = row.status === 'valid'
-                  const isSelected = selectedRows.includes(row.row_number)
-                  const disabledTitle =
-                    row.status === 'invalid'
+                  const isSelectable = row.status === 'valid' && !readOnly
+                  const isSelected = shownSelection.includes(row.row_number)
+                  const disabledTitle = readOnly
+                    ? `Revision ${shown.revision} is read-only. Switch to the latest revision to change the selection.`
+                    : row.status === 'invalid'
                       ? `Row ${row.row_number} is invalid and cannot be selected: ${row.reasons?.join('; ') || 'Validation error'}`
                       : row.status === 'preview_only'
                       ? `Row ${row.row_number} is preview only: Link reference Python source before selecting.`

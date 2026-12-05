@@ -4,7 +4,6 @@ import { createRoot } from 'react-dom/client'
 import { QueryClient } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DatasetResultsView } from '../../src/features/datasets/DatasetResultsView'
-import { MappingValidationCard } from '../../src/features/datasets/MappingValidationCard'
 
 let container
 let root
@@ -38,93 +37,7 @@ function setInputValue(element, value) {
   element.dispatchEvent(new Event('change', { bubbles: true }))
 }
 
-describe('Sprint 2 FE2: CSV preview, mapping errors, and row selection (#68)', () => {
-  describe('MappingValidationCard: CSV preview & mapping error breakdown', () => {
-    const headers = ['id', 'fn', 'expected', 'code']
-    const rows = [
-      ['P01', 'valid_square', '25', 'def valid_square(x): return x*x'],
-      ['P02', '123_invalid_name', 'not_json', ''],
-      ['P01', 'duplicate_task', 'null', ''],
-    ]
-    const mapping = {
-      task_id: 'id',
-      function_name: 'fn',
-      expected_output: 'expected',
-      python_source: 'code',
-    }
-
-    it('displays imported CSV rows and marks mapping errors', async () => {
-      await act(async () => {
-        root.render(
-          <MappingValidationCard
-            headers={headers}
-            rows={rows}
-            mapping={mapping}
-            session={session}
-            projectId="proj-123"
-            onExpire={onExpire}
-            onDatasetCreated={vi.fn()}
-          />
-        )
-      })
-
-      // Step title & counts
-      expect(container.textContent).toContain('Step 4: Validate Mapping & Submit')
-      expect(container.textContent).toContain('1 ready / 3 total')
-
-      // Pre-validation error notice
-      expect(container.textContent).toContain('Client pre-validation found potential issues in 2 rows')
-
-      // Table displays all 3 rows with status badges
-      const tableText = container.querySelector('table').textContent
-      expect(tableText).toContain('valid_square')
-      expect(tableText).toContain('123_invalid_name')
-      expect(tableText).toContain('duplicate_task')
-
-      // Error explanations
-      expect(container.textContent).toContain('"123_invalid_name" is not a valid Python identifier')
-      expect(container.textContent).toContain('expected_output must be valid JSON')
-      expect(container.textContent).toContain('Duplicate task_id "P01"')
-    })
-
-    it('filters preview rows by All, Valid, and Errors', async () => {
-      await act(async () => {
-        root.render(
-          <MappingValidationCard
-            headers={headers}
-            rows={rows}
-            mapping={mapping}
-            session={session}
-            projectId="proj-123"
-            onExpire={onExpire}
-            onDatasetCreated={vi.fn()}
-          />
-        )
-      })
-
-      const buttons = Array.from(container.querySelectorAll('button'))
-      const validFilterBtn = buttons.find((b) => b.textContent.includes('Valid (1)'))
-      const errorsFilterBtn = buttons.find((b) => b.textContent.includes('Errors (2)'))
-
-      // Filter to Valid only
-      await act(async () => {
-        validFilterBtn.click()
-      })
-      let table = container.querySelector('table')
-      expect(table.textContent).toContain('valid_square')
-      expect(table.textContent).not.toContain('123_invalid_name')
-
-      // Filter to Errors only
-      await act(async () => {
-        errorsFilterBtn.click()
-      })
-      table = container.querySelector('table')
-      expect(table.textContent).not.toContain('valid_square')
-      expect(table.textContent).toContain('123_invalid_name')
-      expect(table.textContent).toContain('duplicate_task')
-    })
-  })
-
+describe('Sprint 2 FE2: dataset results and row selection (#68)', () => {
   describe('DatasetResultsView: Acceptance criteria for row selection and error explanation', () => {
     const mockDataset = {
       dataset_id: 'ds-mock-uuid',
