@@ -499,3 +499,19 @@ export async function computeSnapshotGenerationSuccess(accessToken, projectId, s
   if (!data || typeof data.metric !== 'object' || data.metric === null) throw new Error('Invalid generation success response')
   return data
 }
+
+// --- Audit trail and integrity (SRS §4.8, NFR-OBS-001, NFR-DAT) ---
+/** The signed-in user's own audit events, newest first. `from`/`to`: YYYY-MM-DD or ISO 8601; `limit` 1..200. */
+export async function listAuditEvents(accessToken, { action, from, to, limit, offset } = {}, signal) {
+  const data = await request(`/audit-events${queryString({ action, from, to, limit, offset })}`, { accessToken, signal })
+  if (!Array.isArray(data)) throw new Error('Invalid audit events response')
+  return data
+}
+
+/** Recomputes the SHA-256 digests of the project's stored records and artifacts (read-only). */
+export async function verifyProjectIntegrity(accessToken, projectId, signal) {
+  const data = await request(`/projects/${encodeURIComponent(projectId)}/audit/integrity`, { accessToken, signal })
+  if (!data || typeof data.ok !== 'boolean' || !Array.isArray(data.violations)) throw new Error('Invalid integrity response')
+  return data
+}
+

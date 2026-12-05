@@ -1,4 +1,4 @@
-import { Activity, Braces, ClipboardCheck, Database, FileText, FlaskConical, Folder, LayoutDashboard, ListChecks, LogOut, Settings2, TestTubes, TrendingUp } from 'lucide-react'
+import { Activity, Braces, ClipboardCheck, Database, FileText, FlaskConical, Folder, LayoutDashboard, ListChecks, LogOut, ScrollText, Settings2, TestTubes, TrendingUp } from 'lucide-react'
 import { NavLink, Outlet, useMatch } from 'react-router-dom'
 import { APP_CONFIG } from '../../config'
 import WorkspaceHeader from './WorkspaceHeader'
@@ -38,6 +38,7 @@ export default function WorkspaceLayout({ session, signingOut, onSignOut, onRefr
           <div className="grid grid-cols-2 gap-1 lg:grid-cols-1">
             <WorkspaceLink to="/workspace" end icon={LayoutDashboard}>Overview</WorkspaceLink>
             <WorkspaceLink to="/projects" icon={Folder}>Projects</WorkspaceLink>
+            <WorkspaceLink to="/audit" end icon={ScrollText} tour="nav-audit">Audit log</WorkspaceLink>
           </div>
           {projectPath && (
             <div className="mt-3 border-t border-slate-800 pt-3 lg:mt-5 lg:pt-4">
