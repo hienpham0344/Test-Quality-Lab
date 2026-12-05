@@ -15,6 +15,7 @@ from app.core.clock import utcnow
 from app.infrastructure.database.base import Base
 from app.infrastructure.database.session import get_db
 from app.main import app
+from app.modules.audit.models import AuditEvent
 from app.modules.auth.dependencies import current_user
 from app.modules.auth.models import User
 from app.modules.evaluation.models import MetricRecord
@@ -252,3 +253,33 @@ def test_strategy_summary_scope_and_empty_state(report_api):
     assert client.get(f"/api/v1/projects/{report_api['other_project_id']}/reports/strategy-summary").status_code == 404
     assert client.get(f"/api/v1/projects/{report_api['project_id']}/reports/strategy-summary",
                       params={"snapshot_id": str(uuid.uuid4())}).status_code == 404
+
+
+# ------------------------------------------------------------------ UC-13 delete, export filters, CORS
+
+def _run_ids_by_status(api) -> dict[str, uuid.UUID]:
+    with Session(api["engine"]) as db:
+        return {run.status: run.id for run in db.query(GenerationRun).all()}
+
+
+def test_delete_refuses_active_runs_and_keeps_their_data(report_api):
+    _seed_matrix(report_api)
+    with Session(report_api["engine"]) as db:
+        seed = Seed(db, report_api["project_id"])
+        snap = seed.snapshot()
+        seed.run(seed.job(snap, status="QUEUED"), snap, 0, "L4", "QUEUED", minutes=4)
+        db.commit()
+    ids = _run_ids_by_status(report_api)
+    client, base = report_api["client"], f"/api/v1/projects/{report_api['project_id']}/reports"
+
+    for status in ("RUNNING", "QUEUED"):
+        refused = client.delete(f"{base}/runs/{ids[status]}")
+        assert refused.status_code == 409, status
+        assert refused.json()["detail"]["code"] == "RUN_INVALID_STATE"
+    history = client.get(f"{base}/history").json()
+    assert {r["status"] for r in history} == {"COMPLETED", "TIMEOUT", "RUNNING", "QUEUED"}
+    with Session(report_api["engine"]) as db:
+        assert db.query(AuditEvent).filter(AuditEvent.action == "report.result_deleted").count() == 0
+
+    assert client.delete(f"{base}/runs/{ids['COMPLETED']}").status_code == 200
+    assert {r["status"] for r in client.get(f"{base}/history").json()} == {"TIMEOUT", "RUNNING", "QUEUED"}

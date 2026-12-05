@@ -117,6 +117,14 @@ Base path: `/api/v1/projects/{project_id}/reports`
 `DELETE /api/v1/projects/{project_id}/reports/runs/{run_id}`
 
 - Verifies project ownership (`404`), validates any referenced `artifact_relpath` inside `settings.artifact_dir` (`resolved.is_relative_to(artifact_root)` and `not candidate.is_symlink()`, returning `403 ACCESS_DENIED` on traversal or symlink), unlinks the artifact file, deletes the run record and associated metric/review rows, records `AuditEvent("report.result_deleted")`, and returns the freshly recomputed `ReportSummaryOutput` (`200 OK`).
+- Active runs are refused (UC-13 exception flow, SRS 3.13): a run whose status is `QUEUED` or `RUNNING` returns `409 RUN_INVALID_STATE` with `fields.status` = the current status. Nothing is deleted, no file is touched and no audit event is written.
+
+| Status | code | When | Frontend should |
+|---|---|---|---|
+| 401 | — | missing/expired token | refresh, retry once, else go to login |
+| 403 | ACCESS_DENIED | artifact path escapes the artifact dir or is a symlink | show "Result cannot be deleted safely" |
+| 404 | NOT_FOUND | project or run missing or not owned | show "Result not found" and refresh the list |
+| 409 | RUN_INVALID_STATE | run is `QUEUED` or `RUNNING` | show "This run is still in progress; cancel it or wait until it ends", keep the row; hide/disable delete for active runs |
 
 ---
 

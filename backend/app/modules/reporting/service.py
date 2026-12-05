@@ -96,7 +96,8 @@ STRATEGY_COMPARISON_CSV_HEADERS: tuple[str, ...] = (
 _ALLOWED_STATUS_FILTERS = frozenset(
     {"ALL", "COMPLETED", "ACTIVE", "QUEUED", "RUNNING", "FAILED", "TIMEOUT", "CANCELLED"}
 )
-_ALLOWED_QUALITY_FILTERS = frozenset({"ALL", "ONLY_PASSING", "HAS_FAILURES", "HIGH_COVERAGE"})
+ACTIVE_RUN_STATUSES = frozenset({"QUEUED", "RUNNING"})
+_ALLOWED_QUALITY_FILTERS =frozenset({"ALL", "ONLY_PASSING", "HAS_FAILURES", "HIGH_COVERAGE"})
 _ALLOWED_SORT_KEYS = frozenset(
     {"date", "pass_rate", "coverage", "mutation", "duration", "suite_name"}
 )
@@ -564,7 +565,7 @@ class ReportingService:
             r_status = r.status.upper()
             if norm_status != "ALL":
                 if norm_status == "ACTIVE":
-                    if r_status not in {"QUEUED", "RUNNING"}:
+                    if r_status not in ACTIVE_RUN_STATUSES:
                         continue
                 elif r_status != norm_status:
                     continue
@@ -773,9 +774,18 @@ class ReportingService:
         self, owner_id: uuid.UUID, project_id: uuid.UUID, run_id: uuid.UUID
     ) -> ReportSummaryOutput:
         self._require_project(owner_id, project_id)
-        found, relpaths = self.repo.find_run_artifacts_and_exists(project_id, run_id)
+        found, relpaths, statuses = self.repo.find_run_artifacts_and_exists(project_id, run_id)
         if not found:
             raise AppError(ErrorCode.NOT_FOUND, "Run result not found")
+        active = sorted(ACTIVE_RUN_STATUSES.intersection(statuses))
+        if active:
+            # UC-13 exception flow: a run still in progress is refused, nothing is deleted (SRS 3.13).
+            self.db.rollback()
+            raise AppError(
+                ErrorCode.RUN_INVALID_STATE,
+                f"Run is still {active[0]}; cancel it or wait until it ends before deleting",
+                {"status": active[0]},
+            )
 
         # Validate ALL referenced artifact paths BEFORE mutating DB or unlinking files
         safe_targets = [
