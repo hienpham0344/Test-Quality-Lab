@@ -159,7 +159,7 @@ export function ResultsDashboardPage({ session, onExpire }) {
     setExporting(kind)
     try {
       const file = kind === 'runs'
-        ? await downloadRunsCsv(token, projectId, runsExportParams(filters))
+        ? await downloadRunsCsv(token, projectId, runsExportParams(filters, { experimentId }))
         : await downloadStrategyComparisonCsv(token, projectId)
       downloadBlob(file.blob, file.filename)
       setFeedback({ type: 'success', message: `Downloaded ${file.filename}.` })

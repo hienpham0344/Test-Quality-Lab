@@ -52,18 +52,10 @@ export function historyQueryParams(filters = {}, { experimentId, limit = HISTORY
   }
 }
 
-/** UI filters -> `GET /reports/exports/runs.csv` parameters. That endpoint accepts status, strategy and model only. */
-export function runsExportParams(filters = {}) {
-  return { status: selected(filters.status), strategy: selected(filters.strategy), model: selected(filters.model) }
-}
-
-/** History filters that the runs CSV endpoint cannot apply (shown to the user beside the export button). */
-export function filtersIgnoredByExport(filters = {}) {
-  const ignored = []
-  if (selected(filters.provider)) ignored.push('provider')
-  if (filters.functionName?.trim()) ignored.push('function')
-  if (filters.from || filters.to) ignored.push('date range')
-  return ignored
+/** UI filters -> `GET /reports/exports/runs.csv` parameters: the same filter set as history, without paging. */
+export function runsExportParams(filters = {}, { experimentId } = {}) {
+  const { limit: _limit, offset: _offset, ...params } = historyQueryParams(filters, { experimentId })
+  return params
 }
 
 /**

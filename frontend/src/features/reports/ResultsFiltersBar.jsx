@@ -1,5 +1,5 @@
 import { FileSpreadsheet, Loader2, RotateCcw } from 'lucide-react'
-import { RUN_STATUSES, STRATEGY_KEYS, filtersIgnoredByExport, hasActiveHistoryFilters } from './report-metrics'
+import { RUN_STATUSES, STRATEGY_KEYS, hasActiveHistoryFilters } from './report-metrics'
 
 const selectClass = 'w-full rounded-lg border bg-slate-950 px-2.5 py-1.5 text-slate-200 focus:border-indigo-500 focus:outline-none'
 const exportButtonClass = 'inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-50'
@@ -34,7 +34,6 @@ export function ResultsFiltersBar({
   const set = (key) => (event) => onFilterChange({ ...filters, [key]: event.target.value })
   const border = (key) => (fieldErrors[key] ? 'border-rose-600' : 'border-slate-700')
   const describedBy = (key) => (fieldErrors[key] ? `filter-${key}-error` : undefined)
-  const ignored = filtersIgnoredByExport(filters)
 
   return (
     <div className="space-y-3.5 rounded-xl border border-slate-800 bg-slate-900/90 p-4" data-testid="results-filters-bar">
@@ -62,11 +61,9 @@ export function ResultsFiltersBar({
               <span>Export strategy CSV</span>
             </button>
           </div>
-          {ignored.length > 0 && (
-            <p data-testid="export-filter-note" className="text-[11px] text-slate-500">
-              The runs CSV applies status, strategy and model only (not {ignored.join(', ')}).
-            </p>
-          )}
+          <p data-testid="export-filter-note" className="text-[11px] text-slate-500">
+            The runs CSV contains the runs that match the filters below.
+          </p>
         </div>
       </div>
 

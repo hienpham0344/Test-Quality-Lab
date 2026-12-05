@@ -93,12 +93,16 @@ describe('reports API client (FR-RPT-001, 003, 004, 005, 006)', () => {
     fetchMock.mockResolvedValue(new Response('id,status\r\n', {
       headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="project-p1-runs.csv"' },
     }))
-    const file = await downloadRunsCsv('tok', 'p1', { status: 'COMPLETED', strategy: 'L1', model: 'm' })
+    const file = await downloadRunsCsv('tok', 'p1', {
+      status: 'COMPLETED', strategy: 'L1', model: 'm', provider: 'groq', functionName: 'add', from: '2026-01-01', experimentId: 'e1',
+    })
     expect(file.filename).toBe('project-p1-runs.csv')
     expect(await file.blob.text()).toBe('id,status\r\n')
     const url = calledUrl()
     expect(url.pathname).toBe('/api/v1/projects/p1/reports/exports/runs.csv')
-    expect(Object.fromEntries(url.searchParams)).toEqual({ status: 'COMPLETED', strategy: 'L1', model: 'm' })
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      status: 'COMPLETED', strategy: 'L1', model: 'm', provider: 'groq', function_name: 'add', from: '2026-01-01', experiment_id: 'e1',
+    })
   })
 
   it('downloadStrategyComparisonCsv falls back to a filename when Content-Disposition is not exposed', async () => {

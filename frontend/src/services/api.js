@@ -549,9 +549,16 @@ export async function getStrategySummary(accessToken, projectId, { snapshotId } 
   return data
 }
 
-/** FR-RPT-005: server-built, formula-safe runs CSV. Filters: status, strategy, model, search. Returns { blob, filename }. */
-export function downloadRunsCsv(accessToken, projectId, { status, strategy, model, search } = {}, signal) {
-  const query = queryString({ status, strategy, model, search })
+/**
+ * FR-RPT-005: server-built, formula-safe runs CSV, filtered with the same rules as `/reports/history`
+ * (plus `search`). Omit `status` for all runs; `ALL` is rejected. Returns { blob, filename }.
+ */
+export function downloadRunsCsv(accessToken, projectId, filters = {}, signal) {
+  const { experimentId, snapshotId, status, strategy, provider, model, functionName, from, to, search } = filters
+  const query = queryString({
+    experiment_id: experimentId, snapshot_id: snapshotId, status, strategy, provider, model,
+    function_name: functionName, from, to, search,
+  })
   return requestFile(`${reportsPath(projectId)}/exports/runs.csv${query}`, { accessToken, signal }, `project-${projectId}-runs.csv`)
 }
 

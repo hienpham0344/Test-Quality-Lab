@@ -7,7 +7,6 @@ const {
   STRATEGY_TAXONOMY,
   describeSummaryCell,
   exclusionEntries,
-  filtersIgnoredByExport,
   formatMetricPercent,
   formatPooled,
   formatRange,
@@ -47,12 +46,15 @@ describe('report-metrics helpers', () => {
       { experimentId: 'e1' })).toMatchObject({ experimentId: 'e1', status: 'FAILED', strategy: 'L3', functionName: 'add', from: '2026-01-01' })
   })
 
-  it('detects active filters and the filters the runs CSV cannot apply', () => {
+  it('detects active filters and sends the history filter set to the runs CSV', () => {
     expect(hasActiveHistoryFilters(EMPTY_HISTORY_FILTERS)).toBe(false)
     expect(hasActiveHistoryFilters({ ...EMPTY_HISTORY_FILTERS, model: 'm' })).toBe(true)
     const filters = { ...EMPTY_HISTORY_FILTERS, status: 'COMPLETED', provider: 'groq', functionName: 'f', to: '2026-01-01' }
-    expect(runsExportParams(filters)).toEqual({ status: 'COMPLETED', strategy: undefined, model: undefined })
-    expect(filtersIgnoredByExport(filters)).toEqual(['provider', 'function', 'date range'])
+    expect(runsExportParams(filters, { experimentId: 'e1' })).toEqual({
+      experimentId: 'e1', status: 'COMPLETED', strategy: undefined, provider: 'groq', model: undefined,
+      functionName: 'f', from: undefined, to: '2026-01-01',
+    })
+    expect(runsExportParams({ ...EMPTY_HISTORY_FILTERS, status: 'ALL' }).status).toBeUndefined()
   })
 
   it('reads progress figures from the server counts without counting active runs as finished', () => {

@@ -65,7 +65,7 @@ describe('ResultsFiltersBar (FR-RPT-003, FR-RPT-005)', () => {
     expect(onResetFilters).toHaveBeenCalledOnce()
   })
 
-  it('triggers server exports, disables them while exporting and notes filters the CSV ignores', async () => {
+  it('triggers server exports, disables them while exporting and says the CSV follows the filters', async () => {
     const onExportRunsCsv = vi.fn()
     const onExportStrategyCsv = vi.fn()
     await render({ onExportRunsCsv, onExportStrategyCsv, filters: { ...EMPTY_HISTORY_FILTERS, provider: 'groq' } })
@@ -73,7 +73,7 @@ describe('ResultsFiltersBar (FR-RPT-003, FR-RPT-005)', () => {
     await act(async () => get('[data-testid="export-strategy-csv-btn"]').click())
     expect(onExportRunsCsv).toHaveBeenCalledOnce()
     expect(onExportStrategyCsv).toHaveBeenCalledOnce()
-    expect(get('[data-testid="export-filter-note"]').textContent).toContain('not provider')
+    expect(get('[data-testid="export-filter-note"]').textContent).toContain('match the filters')
     await render({ exporting: 'runs' })
     expect(get('[data-testid="export-runs-csv-btn"]').disabled).toBe(true)
     expect(get('[data-testid="export-strategy-csv-btn"]').disabled).toBe(true)

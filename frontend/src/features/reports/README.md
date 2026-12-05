@@ -30,7 +30,7 @@ Errors are `ApiError` (`status`, `code`, `fields`) and are mapped by status + co
   values (pass rate, average coverage, mutation score, assertion quality).
 - **`ResultsFiltersBar.jsx`**: status, strategy (`L1`..`L5`), provider, model, function, from/to (UTC dates).
   Server 422 `fields` are shown beside the matching input. Holds the two server CSV export buttons; the runs CSV
-  endpoint only accepts status, strategy and model, so the bar says which active filters the CSV does not apply.
+  is requested with the same filters as the history table (requires the backend change in `fix/backend-followups`).
 - **`ResultsHistoryTable.jsx`**: run, experiment + snapshot, status (+ error code), model/provider, strategy,
   coverage and mutation badges (from `/reports/results` by run id), created/finished, Inspect and Delete. Delete is
   disabled for `QUEUED`/`RUNNING` runs (UC-13 exception flow).
@@ -61,12 +61,9 @@ Errors are `ApiError` (`status`, `code`, `fields`) and are mapped by status + co
 
 ## Known gaps (backend)
 
-- `runs.csv` does not accept `provider`, `function_name`, `from`/`to` or `experiment_id`, so an export can
-  contain more runs than the filtered history.
-- `Content-Disposition` is not in the CORS `expose_headers`; on a cross-origin setup the browser hides it and the
-  UI falls back to `project-<id>-runs.csv` / `project-<id>-strategy-comparison.csv`.
-- `DELETE /reports/runs/{id}` does not refuse `QUEUED`/`RUNNING` runs (UC-13 exception flow); the UI disables
-  Delete for them, but the API itself still accepts the call.
+- Fixed on `fix/backend-followups`: `runs.csv` now takes the history filter set, `Content-Disposition` is exposed
+  to CORS, and `DELETE /reports/runs/{id}` refuses `QUEUED`/`RUNNING` runs with 409 `RUN_INVALID_STATE`. Deploy the frontend
+  together with that branch: an older backend rejects the extra export filters with 422.
 - Progress and KPI cards are project-wide even when the page is opened for one experiment.
 
 ## Tests
