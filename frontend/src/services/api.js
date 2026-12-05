@@ -23,7 +23,8 @@ async function readJson(response) {
   }
 }
 
-async function requestWithHeaders(path, { method = 'GET', body, accessToken, signal } = {}) {
+/** Sends the request and throws ApiError for a non-2xx response; returns the raw Response otherwise. */
+async function send(path, { method = 'GET', body, accessToken, signal } = {}) {
   const headers = {}
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
@@ -34,12 +35,25 @@ async function requestWithHeaders(path, { method = 'GET', body, accessToken, sig
     cache: 'no-store',
     body: body === undefined ? undefined : JSON.stringify(body),
   })
-  const data = await readJson(response)
   if (!response.ok) {
+    const data = await readJson(response)
     const detail = data?.detail ?? {}
     throw new ApiError(response.status, detail.code ?? null, detail.fields ?? {}, typeof detail === 'string' ? detail : detail.message)
   }
-  return { data, headers: response.headers }
+  return response
+}
+
+async function requestWithHeaders(path, options) {
+  const response = await send(path, options)
+  return { data: await readJson(response), headers: response.headers }
+}
+
+/** File download: the server-built body as a Blob plus the attachment filename (or `fallbackName`). */
+async function requestFile(path, options, fallbackName) {
+  const response = await send(path, options)
+  const disposition = response.headers?.get?.('Content-Disposition') ?? ''
+  const match = /filename="?([^";]+)"?/i.exec(disposition)
+  return { blob: await response.blob(), filename: match ? match[1] : fallbackName }
 }
 
 async function request(path, options) {
@@ -463,5 +477,60 @@ export async function getProjectResults(accessToken, projectId, signal) {
   const data = await request(`/projects/${encodeURIComponent(projectId)}/reports/results`, { accessToken, signal })
   if (!data || !Array.isArray(data.runs)) throw new Error('Invalid results response')
   return data
+}
+
+function reportsPath(projectId) {
+  return `/projects/${encodeURIComponent(projectId)}/reports`
+}
+
+/** FR-RPT-001: planned vs actual runs, counts per status, UNCONFIRMED jobs and the position of every run. */
+export async function getReportProgress(accessToken, projectId, { snapshotId } = {}, signal) {
+  const data = await request(`${reportsPath(projectId)}/progress${queryString({ snapshot_id: snapshotId })}`, { accessToken, signal })
+  if (!data || !Number.isInteger(data.planned_runs) || !Number.isInteger(data.total_runs) || !data.by_status ||
+    !Array.isArray(data.unconfirmed_jobs) || !Array.isArray(data.runs)) {
+    throw new Error('Invalid progress response')
+  }
+  return data
+}
+
+/**
+ * FR-RPT-003: one page of the owner's run history, newest first; `total` comes from `X-Total-Count`.
+ * Filters: experimentId, snapshotId, status, strategy, provider, model, functionName, from, to, limit (1-200), offset.
+ */
+export async function getReportHistory(accessToken, projectId, filters = {}, signal) {
+  const { experimentId, snapshotId, status, strategy, provider, model, functionName, from, to, limit, offset } = filters
+  const query = queryString({
+    experiment_id: experimentId, snapshot_id: snapshotId, status, strategy, provider, model,
+    function_name: functionName, from, to, limit, offset,
+  })
+  const { data, headers } = await requestWithHeaders(`${reportsPath(projectId)}/history${query}`, { accessToken, signal })
+  if (!Array.isArray(data)) throw new Error('Invalid history response')
+  return { items: data, total: totalFrom(headers, data.length) }
+}
+
+/** FR-EVL-006 / FR-RPT-004: comparable L1-L5 summary per model and function. The server never ranks strategies. */
+export async function getStrategySummary(accessToken, projectId, { snapshotId } = {}, signal) {
+  const data = await request(`${reportsPath(projectId)}/strategy-summary${queryString({ snapshot_id: snapshotId })}`, { accessToken, signal })
+  if (!data || !Array.isArray(data.groups) || typeof data.methodology !== 'string') {
+    throw new Error('Invalid strategy summary response')
+  }
+  return data
+}
+
+/** FR-RPT-005: server-built, formula-safe runs CSV. Filters: status, strategy, model, search. Returns { blob, filename }. */
+export function downloadRunsCsv(accessToken, projectId, { status, strategy, model, search } = {}, signal) {
+  const query = queryString({ status, strategy, model, search })
+  return requestFile(`${reportsPath(projectId)}/exports/runs.csv${query}`, { accessToken, signal }, `project-${projectId}-runs.csv`)
+}
+
+/** FR-RPT-005: server-built, formula-safe strategy comparison CSV. Returns { blob, filename }. */
+export function downloadStrategyComparisonCsv(accessToken, projectId, signal) {
+  return requestFile(`${reportsPath(projectId)}/exports/strategy-comparison.csv`, { accessToken, signal },
+    `project-${projectId}-strategy-comparison.csv`)
+}
+
+/** FR-RPT-006: deletes one run's response, artifact and metrics; returns the recomputed report summary. */
+export function deleteReportRun(accessToken, projectId, runId, signal) {
+  return request(`${reportsPath(projectId)}/runs/${encodeURIComponent(runId)}`, { accessToken, method: 'DELETE', signal })
 }
 
