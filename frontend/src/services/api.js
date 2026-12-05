@@ -23,16 +23,24 @@ async function readJson(response) {
   }
 }
 
-async function requestWithHeaders(path, { method = 'GET', body, accessToken, signal } = {}) {
+/**
+ * `body` is sent as JSON. `rawBody` (a Blob/File) is sent unchanged with `contentType`,
+ * for endpoints that read raw file bytes (e.g. CSV preview/import).
+ */
+async function requestWithHeaders(path, { method = 'GET', body, rawBody, contentType, accessToken, signal } = {}) {
   const headers = {}
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (rawBody !== undefined) headers['Content-Type'] = contentType || 'application/octet-stream'
+  else if (body !== undefined) headers['Content-Type'] = 'application/json'
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
+  let payload
+  if (rawBody !== undefined) payload = rawBody
+  else if (body !== undefined) payload = JSON.stringify(body)
   const response = await fetch(`${baseUrl}/api/v1${path}`, {
     method,
     headers,
     signal,
     cache: 'no-store',
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: payload,
   })
   const data = await readJson(response)
   if (!response.ok) {
@@ -208,6 +216,26 @@ export async function getProjectHistory(accessToken, projectId, { from, to, limi
 }
 
 // --- UC-05 Datasets & CSV input ---
+/**
+ * FR-CSV-001/002: the server reads the raw CSV file (UTF-8, comma or semicolon) and returns
+ * `{headers, delimiter, row_count, preview_rows: [{row_number, values}]}`. Nothing is saved.
+ * `delimiter` is optional (',' or ';'); omit it to let the server detect it.
+ */
+export function previewDatasetCsv(accessToken, projectId, file, { delimiter } = {}, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/datasets/preview${queryString({ delimiter })}`
+  return request(path, { accessToken, method: 'POST', rawBody: file, contentType: 'text/csv', signal })
+}
+
+/**
+ * FR-CSV-002..004/006: imports the same raw CSV file with `mapping` (canonical field -> CSV header)
+ * and the delimiter returned by preview. Returns dataset revision 1 with per-row statuses and reasons.
+ */
+export function importDatasetCsv(accessToken, projectId, file, { mapping, delimiter } = {}, signal) {
+  const query = queryString({ delimiter, mapping: JSON.stringify(mapping ?? {}) })
+  const path = `/projects/${encodeURIComponent(projectId)}/datasets/import${query}`
+  return request(path, { accessToken, method: 'POST', rawBody: file, contentType: 'text/csv', signal })
+}
+
 export function createDataset(accessToken, projectId, { rows }, signal) {
   return request(`/projects/${projectId}/datasets`, {
     accessToken,
@@ -375,8 +403,12 @@ export async function listExecutions(accessToken, projectId, signal) {
   return data
 }
 
-export function getExecution(accessToken, projectId, executionId, signal) {
-  return request(`/projects/${projectId}/executions/${executionId}`, { accessToken, signal })
+export async function getExecution(accessToken, projectId, executionId, signal) {
+  const data = await request(`/projects/${projectId}/executions/${executionId}`, { accessToken, signal })
+  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.id !== 'string') {
+    throw new Error('Invalid execution response')
+  }
+  return data
 }
 
 export function triggerExecution(accessToken, projectId, { datasetId, sourceId, suiteName } = {}, signal) {
