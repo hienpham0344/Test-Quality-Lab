@@ -111,4 +111,64 @@ describe('StrategyComparabilityNotice component (FR-RPT-004 Acceptance Criteria)
     })
     expect(container.querySelector('[data-testid="comparability-audit-panel"]')).toBeNull()
   })
+
+  it('renders INSUFFICIENT_EVIDENCE banner, missing provenance fields, provenance conditions, and retry notice (FE-02)', async () => {
+    const mockInsufficientAudit = {
+      status: 'INSUFFICIENT_EVIDENCE',
+      label: 'Insufficient Provenance Evidence',
+      badgeClass: 'border-amber-700/80 bg-amber-950/60 text-amber-200',
+      summary: 'Provenance evidence is incomplete.',
+      isComparable: false,
+      missingProvenanceFields: ['source_sha256', 'metric_records.provenance'],
+      provenanceConditions: [
+        {
+          condition_key: 'cond-123',
+          snapshot_id: 'snap-12345678',
+          source_sha256: null,
+          dataset_sha256: 'deadbeef12345678',
+          dataset_revision: 2,
+          frozen_parameters: { temperature: 0 },
+        },
+      ],
+      checks: [
+        {
+          id: 'source_consistency',
+          name: 'Source Code Revision (Provenance)',
+          status: 'INSUFFICIENT_EVIDENCE',
+          message: 'Source SHA-256 provenance is missing.',
+          recommendation: 'Freeze source code revisions.',
+        },
+      ],
+    }
+    const onRetry = vi.fn()
+
+    await act(async () => {
+      root.render(
+        <StrategyComparabilityNotice
+          comparability={mockInsufficientAudit}
+          strategySummaryError={new Error('Network timeout')}
+          onRetryStrategySummary={onRetry}
+        />,
+      )
+    })
+
+    const badge = container.querySelector('[data-testid="comparability-status-badge"]')
+    expect(badge.textContent).toBe('Insufficient Provenance Evidence')
+    expect(container.querySelector('[data-testid="strategy-summary-error-notice"]').textContent).toContain('Network timeout')
+
+    await act(async () => {
+      container.querySelector('[data-testid="retry-strategy-summary-btn"]').click()
+    })
+    expect(onRetry).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      container.querySelector('[data-testid="comparability-toggle-audit-btn"]').click()
+    })
+    expect(container.querySelector('[data-testid="audit-check-source_consistency"]').textContent).toContain('Insufficient Evidence')
+    expect(container.querySelector('[data-testid="missing-provenance-fields"]').textContent).toContain('metric_records.provenance')
+    const conditionsEl = container.querySelector('[data-testid="provenance-conditions-list"]')
+    expect(conditionsEl.textContent).toContain('cond-123')
+    expect(conditionsEl.textContent).toContain('rev: 2')
+    expect(conditionsEl.textContent).toContain('{"temperature":0}')
+  })
 })

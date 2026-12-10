@@ -435,5 +435,119 @@ describe('Sprint 2 FE2: CSV preview, mapping errors, and row selection (#68)', (
       expect(table.textContent).toContain('preview_func')
       expect(table.textContent).not.toContain('valid_func')
     })
+
+    it('refreshes 401 and expires with refreshed session on createDataset, selectDatasetRows, and linkDatasetReference with double-submit guards', async () => {
+      const refreshed = { accessToken: 'refreshed-token' }
+      const onRefresh = vi.fn(async () => refreshed)
+      let finishPost
+      const fetchMock = vi.fn(async (_url, opts) => {
+        if (opts?.method === 'POST') {
+          if (opts?.headers?.Authorization === 'Bearer refreshed-token') {
+            return { ok: false, status: 401 }
+          }
+          return new Promise((resolve) => {
+            finishPost = () => resolve({ ok: false, status: 401 })
+          })
+        }
+        return { ok: true, json: async () => ({}) }
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      await act(async () => {
+        root.render(
+          <MappingValidationCard
+            headers={['id', 'fn', 'expected', 'code']}
+            rows={[['P01', 'valid_square', '25', 'def valid_square(x): return x*x']]}
+            mapping={{ task_id: 'id', function_name: 'fn', expected_output: 'expected', python_source: 'code' }}
+            session={session}
+            projectId="proj-123"
+            onExpire={onExpire}
+            onRefresh={onRefresh}
+            onDatasetCreated={vi.fn()}
+          />
+        )
+      })
+      const submitBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent.includes('Validate & Upload Dataset'))
+      await act(async () => {
+        submitBtn.click()
+        submitBtn.click()
+      })
+      expect(fetchMock.mock.calls.filter(([, opts]) => opts?.method === 'POST')).toHaveLength(1)
+      await act(async () => finishPost())
+      await vi.waitFor(() => {
+        expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+        expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+      })
+
+      // Now test DatasetResultsView selectDatasetRows & linkDatasetReference
+      onRefresh.mockClear()
+      onExpire.mockClear()
+      let finishSelect
+      let finishLink
+      fetchMock.mockImplementation(async (url, opts) => {
+        if (url.includes('/selection') && opts?.method === 'POST') {
+          if (opts?.headers?.Authorization === 'Bearer refreshed-token') {
+            return { ok: false, status: 401 }
+          }
+          return new Promise((resolve) => {
+            finishSelect = () => resolve({ ok: false, status: 401 })
+          })
+        }
+        if (url.includes('/reference') && opts?.method === 'POST') {
+          if (opts?.headers?.Authorization === 'Bearer refreshed-token') {
+            return { ok: false, status: 401 }
+          }
+          return new Promise((resolve) => {
+            finishLink = () => resolve({ ok: false, status: 401 })
+          })
+        }
+        return { ok: true, json: async () => ({}) }
+      })
+      await act(async () => {
+        root.render(
+          <DatasetResultsView
+            dataset={mockDataset}
+            projectId="proj-123"
+            session={session}
+            onExpire={onExpire}
+            onRefresh={onRefresh}
+          />
+        )
+      })
+      const validCheckbox = container.querySelector('input[aria-label="Select row 2"]')
+      await act(async () => { validCheckbox.click() })
+      const saveBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent.includes('Save Selection Snapshot (1)'))
+      await act(async () => {
+        saveBtn.click()
+        saveBtn.click()
+      })
+      expect(fetchMock.mock.calls.filter(([url]) => url.includes('/selection'))).toHaveLength(1)
+      await act(async () => finishSelect())
+      await vi.waitFor(() => {
+        expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+        expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+      })
+
+      // linkDatasetReference
+      onRefresh.mockClear()
+      onExpire.mockClear()
+      const linkToggleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Link Reference Source')
+      )
+      await act(async () => { linkToggleBtn.click() })
+      const sourceInput = container.querySelector('#source-id-input')
+      await act(async () => { setInputValue(sourceInput, 'src-999') })
+      const linkForm = sourceInput.closest('form')
+      await act(async () => {
+        linkForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+        linkForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      })
+      expect(fetchMock.mock.calls.filter(([url]) => url.includes('/reference'))).toHaveLength(1)
+      await act(async () => finishLink())
+      await vi.waitFor(() => {
+        expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+        expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+      })
+    })
   })
 })

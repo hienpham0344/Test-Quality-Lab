@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { defaultScheduler, notifyManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -327,5 +327,61 @@ describe('Prompts management', () => {
     expect(requests('', 'GET').map(([, options]) => options.headers.Authorization)).toEqual([
       `Bearer ${session.accessToken}`, `Bearer ${refreshed.accessToken}`,
     ])
+  })
+
+  it('coalesces concurrent registry and history 401s on Refresh registry, calls onExpire once with S2, and recovers on S3', async () => {
+    const s1 = { accessToken: 'access-1' }
+    const s2 = { accessToken: 'access-2' }
+    const s3 = { accessToken: 'access-3' }
+    const onRefresh = vi.fn(async () => s2)
+    let rejectWith401 = false
+    let setSessionExternal
+
+    fetchMock.mockImplementation(async (url, options) => {
+      const auth = options?.headers?.Authorization
+      if (rejectWith401 && (auth === 'Bearer access-1' || auth === 'Bearer access-2')) {
+        return apiError(401, 'AUTH_SESSION_INVALID', 'Invalid session')
+      }
+      return registryApi(url, options)
+    })
+
+    function Harness() {
+      const [currentSession, setCurrentSession] = useState(s1)
+      setSessionExternal = setCurrentSession
+      const handleExpire = (expiredSession) => {
+        onExpire(expiredSession)
+        setCurrentSession(null)
+      }
+      return <PromptsManagementPage session={currentSession} onRefresh={onRefresh} onExpire={handleExpire} />
+    }
+
+    await act(async () => root.render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/projects/project-1/prompts']}>
+          <Routes>
+            <Route path="/projects/:projectId/prompts" element={<Harness />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ))
+
+    await waitForHistory()
+    expect(container.textContent).toContain('Prompt approvals pending')
+
+    rejectWith401 = true
+    await act(async () => button(container, 'Refresh registry').click())
+
+    await waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledTimes(1)
+      expect(onExpire).toHaveBeenCalledTimes(1)
+    })
+    expect(onRefresh).toHaveBeenCalledExactlyOnceWith(s1)
+    expect(onExpire).toHaveBeenCalledExactlyOnceWith(s2)
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain('Your session has expired')
+
+    await act(async () => setSessionExternal(s3))
+    await waitFor(() => expect(container.textContent).toContain('Prompt approvals pending'))
+    await waitForHistory()
+    expect(container.querySelector('[role="alert"]')).toBeNull()
   })
 })

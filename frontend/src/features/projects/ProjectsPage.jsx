@@ -61,13 +61,31 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
     setSearchParams(next)
   }
 
-  // All owned projects (fetched in pages of 100): search, sort and the summary tiles cover every project.
-  const projects = useAllProjects({ session, onRefresh }, { refetchInterval: 60000 })
-  const expired = projects.error instanceof AuthApiError && projects.error.status === 401
+  const [expired, setExpired] = useState(false)
 
   useEffect(() => {
-    if (expired) onExpire(session)
-  }, [expired, onExpire, session])
+    if (session?.accessToken) setExpired(false)
+  }, [session?.accessToken])
+
+  // All owned projects (fetched in pages of 100): search, sort and the summary tiles cover every project.
+  const projects = useAllProjects(
+    {
+      session,
+      onRefresh,
+      onExpire: (attempted) => {
+        setExpired(true)
+        onExpire?.(attempted)
+      },
+    },
+    {
+      enabled: !expired,
+      refetchInterval: ({ state }) =>
+        expired || (state.error instanceof AuthApiError && state.error.status === 401) ? false : 60000,
+      refetchOnWindowFocus: !expired,
+      refetchOnReconnect: !expired,
+    },
+  )
+  const isAuthExpired = expired || (projects.error instanceof AuthApiError && projects.error.status === 401)
 
   function openCreateModal(project = null) {
     setDuplicate(project)
@@ -80,8 +98,14 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
     createInProgress.current = true
     setIsCreating(true)
     setCreateError(null)
+    let attemptedSession = session
+    const refreshSession = onRefresh && (async (staleSession) => {
+      const refreshed = await onRefresh(staleSession)
+      if (refreshed?.accessToken) attemptedSession = refreshed
+      return refreshed
+    })
     try {
-      const created = await withSessionRefresh(session, onRefresh, (token) => createProject(token, { name, description }))
+      const created = await withSessionRefresh(session, refreshSession, (token) => createProject(token, { name, description }))
       const listKey = projectKeys.all()
       await queryClient.cancelQueries({ queryKey: listKey })
       queryClient.setQueryData(listKey, (current = []) => [created, ...current.filter(({ id }) => id !== created.id)])
@@ -94,7 +118,8 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
       }
     } catch (error) {
       if (error instanceof AuthApiError && error.status === 401) {
-        onExpire(session)
+        setExpired(true)
+        onExpire?.(attemptedSession)
         return
       }
       if (!(error instanceof AuthApiError) || error.status === 503) {
@@ -158,7 +183,7 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
         )}
       </div>
 
-      {(projects.isPending || expired) && <div role="status">
+      {(projects.isPending || isAuthExpired) && <div role="status">
         <span className="sr-only">Checking access to your projects…</span>
         <div aria-hidden="true" className="grid gap-4 motion-safe:animate-pulse md:grid-cols-2">
           {[1, 2].map((item) => (
@@ -170,7 +195,7 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
         </div>
       </div>}
 
-      {projects.isError && !expired && (
+      {projects.isError && !isAuthExpired && (
         <div className="space-y-3">
           <p role="alert">We couldn’t load your projects. Please try again.</p>
           <button

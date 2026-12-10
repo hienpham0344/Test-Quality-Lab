@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   CheckCircle2,
   AlertOctagon,
@@ -11,7 +11,7 @@ import {
   Hash,
 } from 'lucide-react'
 import { Badge } from '../../components/common'
-import { selectDatasetRows, linkDatasetReference, AuthApiError } from '../../services/api'
+import { selectDatasetRows, linkDatasetReference, AuthApiError, withSessionRefresh } from '../../services/api'
 import { formatDate } from '../../lib/format-date'
 
 export function DatasetResultsView({
@@ -19,6 +19,7 @@ export function DatasetResultsView({
   projectId,
   session,
   onExpire,
+  onRefresh,
   onNewUpload,
   onDatasetUpdated,
 }) {
@@ -36,6 +37,8 @@ export function DatasetResultsView({
   const [linking, setLinking] = useState(false)
   const [linkError, setLinkError] = useState(null)
   const [linkSuccess, setLinkSuccess] = useState(null)
+  const savingSelectionRef = useRef(false)
+  const linkingRef = useRef(false)
 
   const rows = dataset.rows || []
 
@@ -96,24 +99,43 @@ export function DatasetResultsView({
     setSelectionError(null)
   }
 
+  async function requestAuthed(call) {
+    let attemptedSession = session
+    const refreshSession = onRefresh && (async (staleSession) => {
+      const refreshed = await onRefresh(staleSession)
+      if (refreshed?.accessToken) attemptedSession = refreshed
+      return refreshed
+    })
+    try {
+      return await withSessionRefresh(session, refreshSession, call)
+    } catch (error) {
+      if (error instanceof AuthApiError && error.status === 401) {
+        onExpire?.(attemptedSession)
+      }
+      throw error
+    }
+  }
+
   async function handleSaveSelection() {
-    if (selectedRows.length === 0 || savingSelection) return
+    if (selectedRows.length === 0 || savingSelection || savingSelectionRef.current) return
+    savingSelectionRef.current = true
     setSavingSelection(true)
     setSelectionError(null)
     setSelectionMessage(null)
 
     try {
-      const updated = await selectDatasetRows(
-        session?.accessToken,
-        projectId,
-        dataset.dataset_id,
-        selectedRows
+      const updated = await requestAuthed((token) =>
+        selectDatasetRows(
+          token,
+          projectId,
+          dataset.dataset_id,
+          selectedRows
+        )
       )
       onDatasetUpdated?.(updated)
       setSelectionMessage(`Selection snapshot saved as revision ${updated.revision} (${selectedRows.length} rows selected).`)
     } catch (err) {
       if (err instanceof AuthApiError && err.status === 401) {
-        onExpire?.(session)
         return
       }
       const msg =
@@ -122,34 +144,38 @@ export function DatasetResultsView({
           : err.detail || err.message || 'Failed to save selection snapshot.'
       setSelectionError(msg)
     } finally {
+      savingSelectionRef.current = false
       setSavingSelection(false)
     }
   }
 
   async function handleLinkReference(e) {
     e.preventDefault()
-    if (!sourceId.trim() || linking) return
+    if (!sourceId.trim() || linking || linkingRef.current) return
+    linkingRef.current = true
     setLinking(true)
     setLinkError(null)
     setLinkSuccess(null)
 
     try {
-      const updated = await linkDatasetReference(
-        session?.accessToken,
-        projectId,
-        dataset.dataset_id,
-        sourceId.trim(),
-        Number(sourceRevision) || 1
+      const updated = await requestAuthed((token) =>
+        linkDatasetReference(
+          token,
+          projectId,
+          dataset.dataset_id,
+          sourceId.trim(),
+          Number(sourceRevision) || 1
+        )
       )
       onDatasetUpdated?.(updated)
       setLinkSuccess(`Linked reference source version ${sourceRevision}. Rows revalidated; new revision ${updated.revision} created.`)
     } catch (err) {
       if (err instanceof AuthApiError && err.status === 401) {
-        onExpire?.(session)
         return
       }
       setLinkError(err.detail || err.message || 'Failed to link reference source.')
     } finally {
+      linkingRef.current = false
       setLinking(false)
     }
   }

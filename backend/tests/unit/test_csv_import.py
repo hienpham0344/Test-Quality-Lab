@@ -146,6 +146,9 @@ def test_invalid_mapping_is_rejected_before_creating_rows(mapping):
 @pytest.mark.parametrize("value", [
     None, "", "not JSON", "[]", "null", "1", '"name"',
     '{"function_name":"a","function_name":"b"}',
+    '{"function_name":"\\ud800"}',
+    '{"\\ud800":"name"}',
+    '{"function_name":NaN}',
 ])
 def test_mapping_parameter_must_be_a_json_object_with_unique_keys(value):
     with pytest.raises(AppError) as error:
@@ -156,3 +159,4 @@ def test_mapping_parameter_must_be_a_json_object_with_unique_keys(value):
 
 def test_mapping_parameter_decodes_canonical_to_original_headers():
     assert decode_mapping('{"function_name":"Tên hàm"}') == {"function_name": "Tên hàm"}
+    assert decode_mapping('{"function_name":"Tên hàm 😀"}') == {"function_name": "Tên hàm 😀"}

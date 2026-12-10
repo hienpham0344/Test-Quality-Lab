@@ -1,6 +1,6 @@
 import { ListSkeleton } from '../../components/common/ListSkeleton'
 import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useParams, useSearchParams, Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -12,7 +12,7 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react'
-import { AuthApiError, getProject, getProjectResults, listExperimentSnapshots } from '../../services/api'
+import { AuthApiError, getProject, getProjectResults, getStrategySummary, listExperimentSnapshots, withSessionRefresh } from '../../services/api'
 import {
   assessComparability,
   computeStrategyComparison,
@@ -29,7 +29,7 @@ import { ResultsHistoryTable } from './ResultsHistoryTable'
 import { StrategyComparisonView } from './StrategyComparisonView'
 import { ExecutionDetailModal } from '../executions/ExecutionDetailModal'
 
-export function ResultsDashboardPage({ session, onExpire }) {
+export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
   const { projectId } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const experimentId = searchParams.get('experiment')
@@ -62,6 +62,13 @@ export function ResultsDashboardPage({ session, onExpire }) {
   const [sortKey, setSortKey] = useState('date')
   const [sortDirection, setSortDirection] = useState('desc')
 
+  // Snapshot scope for Strategy Comparison tab
+  const [selectedSnapshotId, setSelectedSnapshotId] = useState('ALL')
+
+  useEffect(() => {
+    setSelectedSnapshotId('ALL')
+  }, [projectId, experimentId])
+
   // Selected run for full inspection modal (FR-RPT-002)
   const [selectedRunForInspect, setSelectedRunForInspect] = useState(null)
 
@@ -75,46 +82,136 @@ export function ResultsDashboardPage({ session, onExpire }) {
     return () => clearTimeout(timer)
   }, [feedback])
 
+  const [expired, setExpired] = useState(false)
+  const refreshInFlightRef = useRef(null)
+  const expiredSessionRef = useRef(null)
+  const hasExpiredRef = useRef(false)
+
+  useEffect(() => {
+    if (session?.accessToken) {
+      setExpired(false)
+      expiredSessionRef.current = null
+      hasExpiredRef.current = false
+    }
+  }, [session?.accessToken])
+
+  async function requestAuthed(call) {
+    let attemptedSession = session
+    const refreshSession = onRefresh && (async (staleSession) => {
+      if (!staleSession?.accessToken || hasExpiredRef.current || expiredSessionRef.current) return null
+      if (!refreshInFlightRef.current) {
+        const inFlight = Promise.resolve(onRefresh(staleSession)).finally(() => {
+          Promise.resolve().then(() => {
+            if (refreshInFlightRef.current === inFlight) {
+              refreshInFlightRef.current = null
+            }
+          })
+        })
+        refreshInFlightRef.current = inFlight
+      }
+      const refreshed = await refreshInFlightRef.current
+      if (refreshed?.accessToken) attemptedSession = refreshed
+      return refreshed
+    })
+    try {
+      return await withSessionRefresh(session, refreshSession, call)
+    } catch (error) {
+      if (error instanceof AuthApiError && error.status === 401) {
+        setExpired(true)
+        if (!hasExpiredRef.current && expiredSessionRef.current !== attemptedSession) {
+          hasExpiredRef.current = true
+          expiredSessionRef.current = attemptedSession
+          onExpire?.(attemptedSession)
+        }
+      }
+      throw error
+    }
+  }
+
   // Query Project Info
   const projectQuery = useQuery({
     queryKey: ['private', 'project', projectId],
-    queryFn: ({ signal }) => getProject(session?.accessToken, projectId, signal),
-    enabled: Boolean(session?.accessToken && projectId),
+    queryFn: ({ signal }) => requestAuthed((token) => getProject(token, projectId, signal)),
+    enabled: Boolean(session?.accessToken && projectId) && !expired,
     retry: false,
     gcTime: 0,
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
   })
 
   // Query project results (FR-RPT-001/002/003): every generation run with its evaluated metrics.
   const resultsQuery = useQuery({
     queryKey: ['private', 'report-results', projectId, experimentId],
     queryFn: async ({ signal }) => {
-      const results = getProjectResults(session?.accessToken, projectId, signal)
-      if (!experimentId) return results
+      const resultsPromise = requestAuthed((token) => getProjectResults(token, projectId, signal))
+      if (!experimentId) return resultsPromise
       const [data, snapshots] = await Promise.all([
-        results,
-        listExperimentSnapshots(session?.accessToken, projectId, experimentId, signal),
+        resultsPromise,
+        requestAuthed((token) => listExperimentSnapshots(token, projectId, experimentId, signal)),
       ])
       const snapshotIds = new Set(snapshots.map(({ id }) => id))
-      return { ...data, runs: data.runs.filter((run) => snapshotIds.has(run.snapshot_id)) }
+      return {
+        ...data,
+        runs: data.runs.filter((run) => snapshotIds.has(run.snapshot_id)),
+        experimentSnapshots: snapshots,
+      }
     },
-    enabled: Boolean(session?.accessToken && projectId),
+    enabled: Boolean(session?.accessToken && projectId) && !expired,
     retry: false,
     gcTime: 0,
-    refetchInterval: 10000, // Background poll every 10s for active runs
+    refetchInterval: ({ state }) =>
+      expired || [401, 403, 404, 501].includes(state.error?.status) ? false : 10000, // Background poll every 10s for active runs
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
   })
 
-  // Session expiry check
-  useEffect(() => {
-    const isExpired =
-      (projectQuery.error instanceof AuthApiError && projectQuery.error.status === 401) ||
-      (resultsQuery.error instanceof AuthApiError && resultsQuery.error.status === 401)
+  // Query backend strategy summary only when Comparison tab is active (preserves History-tab mount invariants)
+  const strategySummaryQuery = useQuery({
+    queryKey: ['private', 'strategy-summary', projectId, experimentId, selectedSnapshotId],
+    queryFn: ({ signal }) =>
+      requestAuthed((token) =>
+        getStrategySummary(
+          token,
+          projectId,
+          {
+            experimentId: experimentId || undefined,
+            snapshotId: selectedSnapshotId !== 'ALL' ? selectedSnapshotId : undefined,
+          },
+          signal,
+        ),
+      ),
+    enabled: Boolean(session?.accessToken && projectId) && !expired && activeTab === 'comparison',
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
+  })
 
-    if (isExpired && onExpire) {
-      onExpire(session)
-    }
-  }, [projectQuery.error, resultsQuery.error, onExpire, session])
+  const isAuthExpired =
+    expired ||
+    (projectQuery.error instanceof AuthApiError && projectQuery.error.status === 401) ||
+    (resultsQuery.error instanceof AuthApiError && resultsQuery.error.status === 401) ||
+    (activeTab === 'comparison' &&
+      strategySummaryQuery.error instanceof AuthApiError &&
+      strategySummaryQuery.error.status === 401)
 
   const runs = useMemo(() => resultsQuery.data?.runs ?? [], [resultsQuery.data])
+  const availableSnapshots = useMemo(() => {
+    const byId = new Map()
+    for (const snap of resultsQuery.data?.experimentSnapshots || []) {
+      if (snap?.id) byId.set(snap.id, snap)
+    }
+    for (const r of runs) {
+      if (r?.snapshot_id && !byId.has(r.snapshot_id)) {
+        byId.set(r.snapshot_id, {
+          id: r.snapshot_id,
+          dataset_name: r.dataset_name,
+          dataset_revision: r.dataset_revision,
+        })
+      }
+    }
+    return Array.from(byId.values())
+  }, [resultsQuery.data, runs])
   const projectName = projectQuery.data?.name || 'Project'
 
   // Filter options come only from models that actually ran (no placeholder model names).
@@ -183,14 +280,45 @@ export function ResultsDashboardPage({ session, onExpire }) {
 
   function handleExportComparisonCSV() {
     try {
-      const comp = computeStrategyComparison(runs)
-      const audit = assessComparability(runs, comp.strategies)
-      const csv = exportStrategyComparisonToCSV(comp, audit)
+      const selectedKeys = filters.strategy !== 'ALL' ? [filters.strategy] : undefined
+      const baselineKey = filters.strategy !== 'ALL' ? filters.strategy : 'L1'
+      const hasHistoryRowFilters =
+        filters.status !== 'ALL' ||
+        filters.qualityFilter !== 'ALL' ||
+        filters.searchQuery.trim() !== '' ||
+        filters.dateRange !== 'ALL'
+      const canUseLoadedSummary =
+        !hasHistoryRowFilters &&
+        filters.strategy === 'ALL' &&
+        selectedSnapshotId === 'ALL' &&
+        Boolean(strategySummaryQuery.data)
+      const comp = computeStrategyComparison(sortedAndFilteredRuns, {
+        model: filters.model,
+        baselineKey,
+        ...(selectedKeys ? { selectedKeys } : {}),
+      })
+      const audit = assessComparability(
+        sortedAndFilteredRuns,
+        comp.strategies,
+        filters.model,
+        canUseLoadedSummary ? strategySummaryQuery.data : null,
+      )
+      const provenanceScope = canUseLoadedSummary
+        ? 'Backend Strategy Summary + Run Provenance (History unfiltered)'
+        : hasHistoryRowFilters
+        ? 'Client-side Run Provenance (History filtered)'
+        : 'Client-side Run Provenance (History)'
+      const csv = exportStrategyComparisonToCSV(comp, audit, {
+        ...(experimentId && availableSnapshots.length > 0
+          ? { snapshotScope: `Experiment Snapshots (${availableSnapshots.length})` }
+          : {}),
+        provenanceScope,
+      })
       const filename = `strategy-comparison-${projectId}-${new Date().toISOString().slice(0, 10)}.csv`
       downloadBlob(csv, filename, 'text/csv;charset=utf-8;')
       setFeedback({
         type: 'success',
-        message: `Successfully exported strategy benchmark comparison to ${filename}.`,
+        message: `Successfully exported filtered strategy comparison (${sortedAndFilteredRuns.length} runs) to ${filename}.`,
       })
     } catch (err) {
       setFeedback({
@@ -211,6 +339,9 @@ export function ResultsDashboardPage({ session, onExpire }) {
               onClick={() => {
                 void resultsQuery.refetch()
                 void projectQuery.refetch()
+                if (activeTab === 'comparison') {
+                  void strategySummaryQuery.refetch()
+                }
               }}
               disabled={resultsQuery.isFetching}
               data-testid="refresh-results-btn"
@@ -297,7 +428,7 @@ export function ResultsDashboardPage({ session, onExpire }) {
       )}
 
       {/* Loading & Error States */}
-      {resultsQuery.isLoading ? (
+      {(resultsQuery.isLoading || isAuthExpired) ? (
         <ListSkeleton label="Loading results history and metrics…" columns={5}
           className="rounded-xl border border-slate-800 bg-slate-900" testId="results-loading-state" />
       ) : resultsQuery.isError ? (
@@ -322,6 +453,13 @@ export function ResultsDashboardPage({ session, onExpire }) {
           projectId={projectId}
           projectName={projectName}
           onFeedback={setFeedback}
+          strategySummary={strategySummaryQuery.data ?? null}
+          strategySummaryLoading={strategySummaryQuery.isLoading}
+          strategySummaryError={strategySummaryQuery.error}
+          onRetryStrategySummary={() => strategySummaryQuery.refetch()}
+          snapshots={availableSnapshots}
+          selectedSnapshotId={selectedSnapshotId}
+          onSelectSnapshotId={setSelectedSnapshotId}
         />
       ) : (
         <>
@@ -370,6 +508,10 @@ export function ResultsDashboardPage({ session, onExpire }) {
       {selectedRunForInspect && (
         <ExecutionDetailModal
           execution={selectedRunForInspect}
+          projectId={projectId}
+          session={session}
+          onRefresh={onRefresh}
+          onExpire={onExpire}
           onClose={() => setSelectedRunForInspect(null)}
           onCancelClick={() => {
             // Cancellation in results dashboard is disabled or informational

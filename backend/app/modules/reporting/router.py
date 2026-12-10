@@ -169,8 +169,16 @@ def get_project_run_history(
 def get_strategy_summary(
     project_id: uuid.UUID,
     snapshot_id: uuid.UUID | None = Query(default=None),
+    experiment_id: uuid.UUID | None = Query(default=None),
+    snapshot_ids: list[uuid.UUID] | None = Query(default=None),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> StrategySummaryOutput:
     """FR-EVL-006 / FR-RPT-004 (#61): comparable L1-L5 summary with sample counts and exclusions."""
-    return StrategySummaryService(db).summary(user.id, project_id, snapshot_id)
+    return StrategySummaryService(db).summary(
+        user.id,
+        project_id,
+        snapshot_id=snapshot_id,
+        experiment_id=experiment_id,
+        snapshot_ids=snapshot_ids,
+    )

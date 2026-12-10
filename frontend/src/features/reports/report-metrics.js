@@ -172,10 +172,10 @@ export function filterResults(runs = [], filters = {}) {
       if (!runStrategy.toLowerCase().includes(strategy.toLowerCase())) return false
     }
 
-    // 3. Model Filter
+    // 3. Model Filter (exact trimmed case-insensitive match)
     if (model !== 'ALL') {
-      const runModel = run.model || ''
-      if (!runModel.toLowerCase().includes(model.toLowerCase())) return false
+      const runModel = (run.model || '').trim().toLowerCase()
+      if (runModel !== model.trim().toLowerCase()) return false
     }
 
     // 4. Quality Criteria Filter
@@ -306,6 +306,26 @@ export function formatMetricPercent(value) {
   return 'N/A'
 }
 
+const SIGNED_METRIC_DELTA_RE = /^[+-]\d+(?:\.\d+)?(?:\s*(?:pp|ms|%))?$/
+const DANGEROUS_RAW_PREFIX_RE = /^[\t\r]/
+const DANGEROUS_STRIPPED_PREFIX_RE = /^[=+\-@]/
+
+function escapeCSVCell(val) {
+  if (val === null || val === undefined) return '""'
+  if (typeof val === 'number') {
+    const str = Number.isFinite(val) ? String(val) : 'N/A'
+    return `"${str}"`
+  }
+  let str = String(val)
+  if (
+    !SIGNED_METRIC_DELTA_RE.test(str) &&
+    (DANGEROUS_RAW_PREFIX_RE.test(str) || DANGEROUS_STRIPPED_PREFIX_RE.test(str.trimStart()))
+  ) {
+    str = `'${str}`
+  }
+  return `"${str.replace(/"/g, '""')}"`
+}
+
 /**
  * Export results list to sanitized CSV formatted string (FR-RPT-003).
  *
@@ -331,11 +351,7 @@ export function exportResultsToCSV(runs = []) {
     'Created At',
   ]
 
-  const escapeCSV = (val) => {
-    if (val === null || val === undefined) return '""'
-    const str = String(val).replace(/"/g, '""')
-    return `"${str}"`
-  }
+  const escapeCSV = escapeCSVCell
 
   const rows = runs.map((run) => {
     const runTotal = Number(run.total_cases) || 0
@@ -435,6 +451,112 @@ export function normalizeStrategyKey(strategyStr) {
 }
 
 /**
+ * Validate a SHA-256 hex/digest value, rejecting nullish, blank, and all-zero sentinel strings.
+ */
+export function isValidSha256(val) {
+  if (typeof val !== 'string') return false
+  const trimmed = val.trim()
+  return trimmed.length > 0 && !/^0{64}$/.test(trimmed)
+}
+
+/**
+ * Derive a deterministic dataset identity and disambiguated display label from a run's provenance.
+ * Primary key is dataset_sha256; fallback is dataset_id + dataset_revision (never display name alone).
+ */
+export function getDatasetIdentity(run) {
+  const sha = isValidSha256(run?.dataset_sha256) ? run.dataset_sha256.trim() : null
+  const hasRevision =
+    run?.dataset_revision !== null &&
+    run?.dataset_revision !== undefined &&
+    String(run.dataset_revision).trim() !== ''
+  const revisionStr = hasRevision ? String(run.dataset_revision).trim() : null
+  const dsId =
+    typeof run?.dataset_id === 'string'
+      ? run.dataset_id.trim()
+      : run?.dataset_id !== null && run?.dataset_id !== undefined
+      ? String(run.dataset_id).trim()
+      : ''
+  const dsName = typeof run?.dataset_name === 'string' ? run.dataset_name.trim() : ''
+
+  let identityKey = null
+  let hasDatasetSha256 = false
+  let hasFallbackIdentity = false
+
+  if (sha) {
+    identityKey = `sha256:${sha}`
+    hasDatasetSha256 = true
+  } else if (dsId && revisionStr !== null) {
+    identityKey = `id_rev:${dsId}@v${revisionStr}`
+    hasFallbackIdentity = true
+  } else if (dsId) {
+    identityKey = `id:${dsId}`
+    hasFallbackIdentity = true
+  }
+
+  let displayLabel = null
+  if (dsName) {
+    if (revisionStr !== null && sha) {
+      displayLabel = `${dsName} (rev ${revisionStr}, ${sha.slice(0, 8)})`
+    } else if (revisionStr !== null) {
+      displayLabel = `${dsName} (rev ${revisionStr})`
+    } else if (sha) {
+      displayLabel = `${dsName} (${sha.slice(0, 8)})`
+    } else {
+      displayLabel = dsName
+    }
+  } else if (dsId) {
+    if (revisionStr !== null) {
+      displayLabel = `${dsId} (rev ${revisionStr})`
+    } else if (sha) {
+      displayLabel = `${dsId} (${sha.slice(0, 8)})`
+    } else {
+      displayLabel = dsId
+    }
+  } else if (sha) {
+    displayLabel = sha.slice(0, 8)
+  }
+
+  return {
+    identityKey,
+    displayLabel,
+    hasDatasetSha256,
+    hasFallbackIdentity,
+    datasetName: dsName || null,
+    revisionKey: revisionStr !== null ? `${dsId || dsName || ''}@${revisionStr}` : null,
+  }
+}
+
+function canonicalizeValue(value) {
+  if (value === null || value === undefined) return null
+  if (Array.isArray(value)) {
+    return value.map((item) => (item === undefined ? null : canonicalizeValue(item)))
+  }
+  if (typeof value === 'object') {
+    const sorted = {}
+    for (const key of Object.keys(value).sort()) {
+      if (value[key] !== undefined) {
+        sorted[key] = canonicalizeValue(value[key])
+      }
+    }
+    return sorted
+  }
+  return value
+}
+
+/**
+ * Deterministic key-sorted JSON serialization for frozen_parameters comparison.
+ */
+export function stableStringify(value) {
+  if (value === null || value === undefined) return null
+  if (typeof value === 'number' && !Number.isFinite(value)) return null
+  try {
+    return JSON.stringify(canonicalizeValue(value))
+  } catch {
+    return null
+  }
+}
+
+/**
  * Compute Strategy Comparison Aggregations across runs (FR-RPT-004).
  *
  * @param {Array<object>} runs List of execution run objects
@@ -448,11 +570,12 @@ export function computeStrategyComparison(runs = [], options = {}) {
     selectedKeys = ['L1', 'L2', 'L3', 'L4', 'L5'],
   } = options
 
-  // Filter runs by model if specified
+  // Filter runs by model if specified (exact trimmed case-insensitive match)
+  const normalizedModelFilter = model !== 'ALL' ? model.trim().toLowerCase() : null
   const eligibleRuns = (runs || []).filter((r) => {
-    if (model !== 'ALL') {
-      const runModel = r.model || ''
-      if (!runModel.toLowerCase().includes(model.toLowerCase())) return false
+    if (normalizedModelFilter !== null) {
+      const runModel = (r.model || '').trim().toLowerCase()
+      if (runModel !== normalizedModelFilter) return false
     }
     return true
   })
@@ -468,8 +591,19 @@ export function computeStrategyComparison(runs = [], options = {}) {
       runs: [],
       models: new Set(),
       datasets: new Set(),
+      datasetIdentities: new Set(),
+      datasetNames: new Set(),
+      datasetRevisions: new Set(),
+      missingDatasetSha256Count: 0,
+      missingDatasetIdentityCount: 0,
       sources: new Set(),
       sourceHashes: new Set(),
+      missingSourceHashCount: 0,
+      parameterSignatures: new Set(),
+      missingFrozenParamsCount: 0,
+      selectedRowSignatures: new Set(),
+      conditionKeys: new Set(),
+      unmatchedSnapshotConditionCount: 0,
       coverages: [],
       mutationScores: [],
       assertionScores: [],
@@ -496,11 +630,45 @@ export function computeStrategyComparison(runs = [], options = {}) {
     bucket.runs.push(run)
 
     if (run.model) bucket.models.add(run.model)
-    if (run.dataset_name) bucket.datasets.add(run.dataset_name)
-    else if (run.dataset_id) bucket.datasets.add(run.dataset_id)
+
+    const dsInfo = getDatasetIdentity(run)
+    if (dsInfo.displayLabel) bucket.datasets.add(dsInfo.displayLabel)
+    if (dsInfo.identityKey) bucket.datasetIdentities.add(dsInfo.identityKey)
+    else bucket.missingDatasetIdentityCount += 1
+    if (!dsInfo.hasDatasetSha256) bucket.missingDatasetSha256Count += 1
+    if (dsInfo.datasetName) bucket.datasetNames.add(dsInfo.datasetName)
+    if (dsInfo.revisionKey) bucket.datasetRevisions.add(dsInfo.revisionKey)
 
     if (run.source_name) bucket.sources.add(run.source_name)
-    if (run.source_sha256) bucket.sourceHashes.add(run.source_sha256)
+    if (isValidSha256(run.source_sha256)) {
+      bucket.sourceHashes.add(run.source_sha256.trim())
+    } else {
+      bucket.missingSourceHashCount += 1
+    }
+
+    const paramSig = stableStringify(run.frozen_parameters)
+    if (paramSig !== null) {
+      bucket.parameterSignatures.add(paramSig)
+    } else {
+      bucket.missingFrozenParamsCount += 1
+    }
+
+    if (run.frozen_selected_rows !== undefined) {
+      const rowsSig = Array.isArray(run.frozen_selected_rows)
+        ? JSON.stringify([...run.frozen_selected_rows].sort((a, b) => a - b))
+        : run.frozen_selected_rows === null
+        ? 'ALL_ROWS'
+        : null
+      if (rowsSig !== null) {
+        bucket.selectedRowSignatures.add(rowsSig)
+      }
+    }
+
+    if (typeof run.condition_key === 'string' && run.condition_key.trim().length > 0) {
+      bucket.conditionKeys.add(run.condition_key.trim())
+    } else if (run.snapshot_id || run.frozen_parameters != null) {
+      bucket.unmatchedSnapshotConditionCount += 1
+    }
 
     const status = (run.status || 'UNKNOWN').toUpperCase()
     if (status === 'COMPLETED') bucket.completedRunCount++
@@ -522,6 +690,9 @@ export function computeStrategyComparison(runs = [], options = {}) {
     bucket.failedCases += runFailed
     bucket.timeoutCases += runTimeout
 
+    const resolveAssertionScore = (r) =>
+      r.metrics?.assertion_score ?? r.metrics?.assertion_quality ?? r.assertion_details?.score
+
     // Metrics
     const cov = run.metrics?.coverage
     if (typeof cov === 'number' && Number.isFinite(cov)) bucket.coverages.push(cov)
@@ -529,7 +700,7 @@ export function computeStrategyComparison(runs = [], options = {}) {
     const mut = run.metrics?.mutation_score
     if (typeof mut === 'number' && Number.isFinite(mut)) bucket.mutationScores.push(mut)
 
-    const ast = run.metrics?.assertion_score ?? run.assertion_details?.score
+    const ast = resolveAssertionScore(run)
     if (typeof ast === 'number' && Number.isFinite(ast)) bucket.assertionScores.push(ast)
 
     const dur = calculateDurationMs(run)
@@ -552,14 +723,29 @@ export function computeStrategyComparison(runs = [], options = {}) {
     const avgAssertionScore = calculateAverage(bucket.assertionScores)
     const avgDurationMs = calculateAverage(bucket.durations)
 
+    const resolveMetricRawValue = (r, metricKey) => {
+      if (metricKey === 'assertion_score') {
+        return r.metrics?.assertion_score ?? r.metrics?.assertion_quality ?? r.assertion_details?.score
+      }
+      return r.metrics?.[metricKey]
+    }
+
     // Metric States (distinguishing numeric zero from N/A, TIMEOUT, FAILED)
     const getMetricState = (avgVal, rawScores, runsList, metricKey) => {
       if (avgVal !== null) return avgVal // Number (including 0.0)
       if (runsList.length === 0) return 'N/A'
-      // Check if runs had TIMEOUT or FAILED
-      const hasTimeout = runsList.some((r) => r.metrics?.[metricKey] === 'TIMEOUT' || r.status === 'TIMEOUT')
+      // Only fall back to run.status when the metric value itself is omitted (undefined/null)
+      const hasTimeout = runsList.some((r) => {
+        const val = resolveMetricRawValue(r, metricKey)
+        const runStatus = (r.status || '').toUpperCase()
+        return val === 'TIMEOUT' || ((val === undefined || val === null) && runStatus === 'TIMEOUT')
+      })
       if (hasTimeout) return 'TIMEOUT'
-      const hasFailed = runsList.some((r) => r.metrics?.[metricKey] === 'FAILED' || r.status === 'FAILED')
+      const hasFailed = runsList.some((r) => {
+        const val = resolveMetricRawValue(r, metricKey)
+        const runStatus = (r.status || '').toUpperCase()
+        return val === 'FAILED' || ((val === undefined || val === null) && runStatus === 'FAILED')
+      })
       if (hasFailed) return 'FAILED'
       return 'N/A'
     }
@@ -591,14 +777,28 @@ export function computeStrategyComparison(runs = [], options = {}) {
       assertionState: getMetricState(avgAssertionScore, bucket.assertionScores, bucket.runs, 'assertion_score'),
       models: Array.from(bucket.models),
       datasets: Array.from(bucket.datasets),
+      datasetIdentities: Array.from(bucket.datasetIdentities),
+      datasetNames: Array.from(bucket.datasetNames),
+      datasetRevisions: Array.from(bucket.datasetRevisions),
+      missingDatasetSha256Count: bucket.missingDatasetSha256Count,
+      missingDatasetIdentityCount: bucket.missingDatasetIdentityCount,
       sources: Array.from(bucket.sources),
       sourceHashes: Array.from(bucket.sourceHashes),
+      missingSourceHashCount: bucket.missingSourceHashCount,
+      parameterSignatures: Array.from(bucket.parameterSignatures),
+      missingFrozenParamsCount: bucket.missingFrozenParamsCount,
+      selectedRowSignatures: Array.from(bucket.selectedRowSignatures),
+      conditionKeys: Array.from(bucket.conditionKeys),
+      unmatchedSnapshotConditionCount: bucket.unmatchedSnapshotConditionCount,
       runs: bucket.runs,
     }
   })
 
   // Baseline Comparison Deltas (FR-RPT-004)
-  const baseline = strategies.find((s) => s.key === baselineKey) || strategies[0]
+  const baseline =
+    strategies.find((s) => s.key === baselineKey && s.isSelected !== false) ||
+    strategies.find((s) => s.isSelected !== false) ||
+    strategies[0]
   for (const s of strategies) {
     if (s.key === baseline.key) {
       s.isBaseline = true
@@ -631,8 +831,8 @@ export function computeStrategyComparison(runs = [], options = {}) {
     }
   }
 
-  // Find Best Performers among evaluated strategies
-  const evaluatedStrategies = strategies.filter((s) => s.runCount > 0)
+  // Find Best Performers among selected evaluated strategies
+  const evaluatedStrategies = strategies.filter((s) => s.isSelected !== false && s.runCount > 0)
   const bestPerformers = {
     passRate: null,
     coverage: null,
@@ -681,16 +881,66 @@ export function computeStrategyComparison(runs = [], options = {}) {
 
 /**
  * Assess statistical and experimental comparability across compared strategies (FR-RPT-004).
- * Evaluates dataset uniformity, source hash consistency, model confounding, sample size balance, and execution health.
+ * Evaluates provenance (dataset digest/revision, source SHA-256, frozen parameters, condition keys),
+ * optional backend strategy-summary audit, model confounding, sample size balance, and execution health.
  *
- * @param {Array<object>} runs All runs in current context
+ * @param {Array<object>} _runs All runs in current context
  * @param {Array<object>} strategies List of strategy objects from computeStrategyComparison
  * @param {string} [modelFilter='ALL']
- * @returns {object} Comparability assessment object with status, checks list, and recommendations
+ * @param {object|null} [strategySummary=null] Optional backend StrategySummaryOutput
+ * @returns {object} Comparability assessment object with status, checks list, and provenance metadata
  */
-export function assessComparability(_runs = [], strategies = [], modelFilter = 'ALL') {
+export function assessComparability(_runs = [], strategies = [], modelFilter = 'ALL', strategySummary = null) {
+  const toValues = (val) => {
+    if (Array.isArray(val)) return val
+    if (val instanceof Set) return Array.from(val)
+    return []
+  }
+
+  // Extract backend provenance summary metadata when available
+  const hasBackendSummary = Boolean(
+    strategySummary &&
+    Array.isArray(strategySummary.groups) &&
+    (strategySummary.total_runs > 0 || strategySummary.groups.length > 0),
+  )
+
+  const normalizedModelFilter = modelFilter !== 'ALL' ? modelFilter.trim().toLowerCase() : null
+  const matchedGroups = hasBackendSummary
+    ? strategySummary.groups.filter((g) => {
+        if (normalizedModelFilter === null) return true
+        return (g.model || '').trim().toLowerCase() === normalizedModelFilter
+      })
+    : []
+
+  const conditionMap = new Map()
+  const addCondition = (cond) => {
+    if (!cond || !cond.condition_key) return
+    const mapKey = `${cond.condition_key}::${cond.snapshot_id || ''}`
+    if (!conditionMap.has(mapKey)) conditionMap.set(mapKey, cond)
+  }
+  if (hasBackendSummary) {
+    for (const g of matchedGroups) {
+      for (const c of g.provenance_conditions || []) addCondition(c)
+    }
+    if (matchedGroups.length === 0 && modelFilter === 'ALL') {
+      for (const c of strategySummary.provenance_conditions || []) addCondition(c)
+    }
+  }
+  const backendConditions = Array.from(conditionMap.values())
+
+  const backendMissingSet = new Set()
+  if (hasBackendSummary) {
+    for (const g of matchedGroups) {
+      for (const field of g.missing_provenance_fields || []) backendMissingSet.add(field)
+    }
+    if (matchedGroups.length === 0 && modelFilter === 'ALL') {
+      for (const field of strategySummary.missing_provenance_fields || []) backendMissingSet.add(field)
+    }
+  }
+  const backendMissingFields = Array.from(backendMissingSet)
+
   // Focus on active/evaluated strategies with at least 1 run
-  const activeStrategies = strategies.filter((s) => s.isSelected && s.runCount > 0)
+  const activeStrategies = (strategies || []).filter((s) => s.isSelected !== false && s.runCount > 0)
 
   const checks = []
 
@@ -710,38 +960,149 @@ export function assessComparability(_runs = [], strategies = [], modelFilter = '
         },
       ],
       isComparable: false,
+      provenanceConditions: backendConditions,
+      missingProvenanceFields: backendMissingFields,
     }
   }
 
-  // 1. Dataset Consistency Check
-  const allDatasets = new Set()
-  for (const s of activeStrategies) {
-    for (const d of s.datasets) allDatasets.add(d)
+  // Supplement synthetic strategy inputs with raw _runs provenance when needed
+  const needsRunSupplement =
+    Array.isArray(_runs) &&
+    _runs.length > 0 &&
+    activeStrategies.every((s) => s.datasetIdentities === undefined && s.datasetHashes === undefined)
+
+  const supplementedByKey = new Map()
+  if (needsRunSupplement) {
+    const derived = computeStrategyComparison(_runs, {
+      model: modelFilter,
+      selectedKeys: activeStrategies.map((s) => s.key),
+    })
+    for (const ds of derived.strategies) {
+      supplementedByKey.set(ds.key, ds)
+    }
   }
-  const datasetsList = Array.from(allDatasets)
-  if (datasetsList.length > 1) {
+
+  const allDatasetsDisplay = new Set()
+  const allDatasetIdentities = new Set()
+  const allDatasetNames = new Set()
+  const allDatasetRevisions = new Set()
+  const allSourceHashes = new Set()
+  const allParameterSignatures = new Set()
+  const allSelectedRowSignatures = new Set()
+  const allConditionKeys = new Set()
+
+  let missingDatasetSha256Count = 0
+  let missingDatasetIdentityCount = 0
+  let missingSourceHashCount = 0
+  let missingFrozenParamsCount = 0
+  let unmatchedSnapshotConditionCount = 0
+
+  for (const rawStrategy of activeStrategies) {
+    const supp = supplementedByKey.get(rawStrategy.key)
+    const s = supp ? { ...supp, ...rawStrategy } : rawStrategy
+
+    for (const d of toValues(s.datasets)) allDatasetsDisplay.add(d)
+
+    let sDatasetIdentities = toValues(s.datasetIdentities)
+    if (sDatasetIdentities.length === 0 && s.datasetHashes !== undefined) {
+      sDatasetIdentities = toValues(s.datasetHashes)
+        .filter(isValidSha256)
+        .map((h) => `sha256:${h.trim()}`)
+    }
+    for (const id of sDatasetIdentities) allDatasetIdentities.add(id)
+
+    const sDatasetRevisions = toValues(s.datasetRevisions)
+    for (const rev of sDatasetRevisions) allDatasetRevisions.add(rev)
+
+    const sDatasetNames = s.datasetNames !== undefined ? toValues(s.datasetNames) : toValues(s.datasets)
+    for (const name of sDatasetNames) allDatasetNames.add(name)
+
+    const sSourceHashesRaw = toValues(s.sourceHashes)
+    const sSourceHashes = sSourceHashesRaw.filter(isValidSha256).map((h) => h.trim())
+    for (const h of sSourceHashes) allSourceHashes.add(h)
+
+    let sParamSigs = toValues(s.parameterSignatures)
+    if (sParamSigs.length === 0 && s.frozenParameters !== undefined) {
+      sParamSigs = toValues(s.frozenParameters)
+        .map((p) => (typeof p === 'string' ? p : stableStringify(p)))
+        .filter((p) => p !== null)
+    }
+    for (const sig of sParamSigs) allParameterSignatures.add(sig)
+
+    for (const rsig of toValues(s.selectedRowSignatures)) allSelectedRowSignatures.add(rsig)
+
+    const sConditionKeys = toValues(s.conditionKeys).filter(
+      (k) => typeof k === 'string' && k.trim().length > 0,
+    )
+    for (const ck of sConditionKeys) allConditionKeys.add(ck.trim())
+
+    if (s.missingDatasetSha256Count !== undefined) {
+      missingDatasetSha256Count += s.missingDatasetSha256Count
+    } else if (sDatasetIdentities.length === 0) {
+      missingDatasetSha256Count += s.runCount || 1
+    }
+
+    if (s.missingDatasetIdentityCount !== undefined) {
+      missingDatasetIdentityCount += s.missingDatasetIdentityCount
+    } else if (sDatasetIdentities.length === 0) {
+      missingDatasetIdentityCount += s.runCount || 1
+    }
+
+    if (s.missingSourceHashCount !== undefined) {
+      missingSourceHashCount += s.missingSourceHashCount
+    } else if (sSourceHashes.length === 0 || sSourceHashes.length < sSourceHashesRaw.length) {
+      missingSourceHashCount += s.runCount || 1
+    }
+
+    if (s.missingFrozenParamsCount !== undefined) {
+      missingFrozenParamsCount += s.missingFrozenParamsCount
+    } else if (sParamSigs.length === 0 && sConditionKeys.length === 0) {
+      missingFrozenParamsCount += s.runCount || 1
+    }
+
+    unmatchedSnapshotConditionCount += s.unmatchedSnapshotConditionCount || 0
+  }
+
+  // 1. Dataset Consistency Check (by SHA-256 / dataset_id+revision, never display name alone)
+  const datasetsList = Array.from(allDatasetsDisplay)
+  const datasetIdentitiesList = Array.from(allDatasetIdentities)
+  if (
+    allDatasetIdentities.size > 1 ||
+    allDatasetRevisions.size > 1 ||
+    allDatasetNames.size > 1 ||
+    allDatasetsDisplay.size > 1
+  ) {
+    const details = datasetsList.length > 0 ? datasetsList : datasetIdentitiesList
     checks.push({
       id: 'dataset_consistency',
       name: 'Benchmark Dataset Consistency',
       status: 'FAIL',
-      message: `Compared strategies were evaluated across multiple distinct datasets: [${datasetsList.join(', ')}].`,
-      recommendation: 'Ensure all strategies are evaluated against the identical dataset snapshot to avoid benchmark drift.',
+      message: `Compared strategies were evaluated across divergent datasets or revisions: [${details.join(', ')}].`,
+      recommendation: 'Ensure all strategies are evaluated against the identical dataset snapshot and digest to avoid benchmark drift.',
+    })
+  } else if (
+    missingDatasetSha256Count > 0 ||
+    missingDatasetIdentityCount > 0 ||
+    allDatasetIdentities.size === 0
+  ) {
+    checks.push({
+      id: 'dataset_consistency',
+      name: 'Benchmark Dataset Consistency',
+      status: 'INSUFFICIENT_EVIDENCE',
+      message: 'Dataset SHA-256 or snapshot provenance is missing on one or more runs; identical dataset content cannot be verified.',
+      recommendation: 'Run experiments against a frozen dataset snapshot recording dataset_sha256 and dataset_revision.',
     })
   } else {
     checks.push({
       id: 'dataset_consistency',
       name: 'Benchmark Dataset Consistency',
       status: 'PASS',
-      message: `All compared strategies evaluated the identical dataset: "${datasetsList[0] || 'Default'}".`,
+      message: `All compared strategies evaluated the identical verified dataset: "${datasetsList[0] || datasetIdentitiesList[0]}".`,
       recommendation: null,
     })
   }
 
   // 2. Source Code Revision (SHA-256) Check
-  const allSourceHashes = new Set()
-  for (const s of activeStrategies) {
-    for (const h of s.sourceHashes) allSourceHashes.add(h)
-  }
   const hashesList = Array.from(allSourceHashes)
   if (hashesList.length > 1) {
     checks.push({
@@ -751,22 +1112,112 @@ export function assessComparability(_runs = [], strategies = [], modelFilter = '
       message: `Compared strategies evaluated divergent source code revisions (${hashesList.length} distinct SHA-256 hashes detected).`,
       recommendation: 'Run evaluations against the exact same source code commit or snapshot to eliminate target divergence.',
     })
+  } else if (missingSourceHashCount > 0 || hashesList.length === 0) {
+    checks.push({
+      id: 'source_consistency',
+      name: 'Source Code Revision (Provenance)',
+      status: 'INSUFFICIENT_EVIDENCE',
+      message: 'Source SHA-256 provenance is missing or placeholder on one or more runs; identical source code cannot be verified.',
+      recommendation: 'Freeze source code revisions with valid SHA-256 digests before running comparative evaluations.',
+    })
   } else {
     checks.push({
       id: 'source_consistency',
       name: 'Source Code Revision (Provenance)',
       status: 'PASS',
-      message: hashesList.length === 1
-        ? `All strategies evaluated against verified source revision: ${hashesList[0].slice(0, 10)}...`
-        : 'Source code provenance is consistent across evaluated test suites.',
+      message: `All strategies evaluated against verified source revision: ${hashesList[0].slice(0, 10)}...`,
       recommendation: null,
     })
   }
 
-  // 3. Model Confounding Check
+  // 3. Frozen Experimental Conditions & Condition Key Check
+  if (allParameterSignatures.size > 1 || allSelectedRowSignatures.size > 1 || allConditionKeys.size > 1) {
+    checks.push({
+      id: 'experimental_conditions',
+      name: 'Frozen Parameters & Condition Key',
+      status: 'FAIL',
+      message: 'Compared strategies used divergent frozen generation parameters, selected dataset row subsets, or condition keys.',
+      recommendation: 'Keep frozen generation parameters (temperature, token limits, seed), selected dataset rows, and condition keys identical across strategies.',
+    })
+  } else if (unmatchedSnapshotConditionCount > 0) {
+    checks.push({
+      id: 'experimental_conditions',
+      name: 'Frozen Parameters & Condition Key',
+      status: 'INSUFFICIENT_EVIDENCE',
+      message: 'One or more runs reference a snapshot with a missing or unmatched condition_key; provenance integrity cannot be verified.',
+      recommendation: 'Re-run against an active frozen snapshot whose source and dataset hashes match the recorded run.',
+    })
+  } else if (
+    missingFrozenParamsCount > 0 ||
+    (allParameterSignatures.size === 0 && allConditionKeys.size === 0)
+  ) {
+    checks.push({
+      id: 'experimental_conditions',
+      name: 'Frozen Parameters & Condition Key',
+      status: 'INSUFFICIENT_EVIDENCE',
+      message: 'Frozen generation parameters are missing on one or more runs; identical experimental conditions cannot be verified.',
+      recommendation: 'Use frozen experiment snapshots recording generation parameters and condition keys.',
+    })
+  } else {
+    checks.push({
+      id: 'experimental_conditions',
+      name: 'Frozen Parameters & Condition Key',
+      status: 'PASS',
+      message: 'Frozen generation parameters and condition keys are identical across evaluated runs.',
+      recommendation: null,
+    })
+  }
+
+  // 4. Backend Strategy Summary Audit (when provided)
+  if (hasBackendSummary && (matchedGroups.length > 0 || backendMissingFields.length > 0 || backendConditions.length > 0)) {
+    const incomparableGroups = matchedGroups.filter((g) => g.status === 'INCOMPARABLE')
+    const insufficientGroups = matchedGroups.filter((g) => g.status === 'INSUFFICIENT_EVIDENCE')
+    const comparableGroups = matchedGroups.filter((g) => g.status === 'COMPARABLE')
+
+    if (incomparableGroups.length > 0) {
+      const reasons = Array.from(new Set(incomparableGroups.flatMap((g) => g.reasons || [])))
+      checks.push({
+        id: 'backend_provenance_audit',
+        name: 'Backend Strategy Summary Audit',
+        status: 'FAIL',
+        message: reasons.join(' ') || 'Backend provenance audit flagged divergent measurement conditions across snapshot groups.',
+        recommendation: 'Isolate a single snapshot scope or re-run strategies under identical frozen snapshot conditions.',
+      })
+    } else if (backendMissingFields.length > 0 || (matchedGroups.length > 0 && comparableGroups.length === 0)) {
+      const reasons = Array.from(new Set(insufficientGroups.flatMap((g) => g.reasons || [])))
+      const missingText = backendMissingFields.length > 0
+        ? `Missing provenance fields: ${backendMissingFields.join(', ')}.`
+        : ''
+      checks.push({
+        id: 'backend_provenance_audit',
+        name: 'Backend Strategy Summary Audit',
+        status: 'INSUFFICIENT_EVIDENCE',
+        message: [missingText, ...reasons].filter(Boolean).join(' ') || 'Backend provenance summary reports insufficient evidence for comparison.',
+        recommendation: 'Ensure evaluations store complete metric_records.provenance and snapshot hashes.',
+      })
+    } else if (insufficientGroups.length > 0) {
+      checks.push({
+        id: 'backend_provenance_audit',
+        name: 'Backend Strategy Summary Audit',
+        status: 'WARNING',
+        message: `${insufficientGroups.length} function group(s) have fewer than two strategies with valid measured samples.`,
+        recommendation: 'Complete evaluations across at least two strategies per function group.',
+      })
+    } else {
+      checks.push({
+        id: 'backend_provenance_audit',
+        name: 'Backend Strategy Summary Audit',
+        status: 'PASS',
+        message: `Backend provenance summary verified ${comparableGroups.length} comparable group(s).`,
+        recommendation: null,
+      })
+    }
+  }
+
+  // 5. Model Confounding Check
   const allModels = new Set()
   for (const s of activeStrategies) {
-    for (const m of s.models) allModels.add(m)
+    for (const m of toValues(s.models)) allModels.add(m)
   }
   const modelsList = Array.from(allModels)
   if (modelFilter === 'ALL' && modelsList.length > 1) {
@@ -789,8 +1240,8 @@ export function assessComparability(_runs = [], strategies = [], modelFilter = '
     })
   }
 
-  // 4. Sample Size Balance Check
-  const caseCounts = activeStrategies.map((s) => s.totalCases)
+  // 6. Sample Size Balance Check
+  const caseCounts = activeStrategies.map((s) => s.totalCases || 0)
   const minCases = Math.min(...caseCounts)
   const maxCases = Math.max(...caseCounts)
   if (minCases === 0) {
@@ -819,10 +1270,10 @@ export function assessComparability(_runs = [], strategies = [], modelFilter = '
     })
   }
 
-  // 5. Execution Health & Incomplete Runs
-  const totalActive = activeStrategies.reduce((sum, s) => sum + s.activeRunCount, 0)
-  const totalFailed = activeStrategies.reduce((sum, s) => sum + s.failedRunCount, 0)
-  const totalTimeout = activeStrategies.reduce((sum, s) => sum + s.timeoutRunCount, 0)
+  // 7. Execution Health & Incomplete Runs
+  const totalActive = activeStrategies.reduce((sum, s) => sum + (s.activeRunCount || 0), 0)
+  const totalFailed = activeStrategies.reduce((sum, s) => sum + (s.failedRunCount || 0), 0)
+  const totalTimeout = activeStrategies.reduce((sum, s) => sum + (s.timeoutRunCount || 0), 0)
   if (totalActive > 0 || totalFailed > 0 || totalTimeout > 0) {
     const issues = []
     if (totalActive > 0) issues.push(`${totalActive} active/running`)
@@ -845,8 +1296,20 @@ export function assessComparability(_runs = [], strategies = [], modelFilter = '
     })
   }
 
-  // Overall Status Determination
+  // Merge missing provenance fields for UI/CSV visibility
+  const mergedMissingFields = new Set(backendMissingFields)
+  if (missingSourceHashCount > 0 || hashesList.length === 0) mergedMissingFields.add('source_sha256')
+  if (missingDatasetSha256Count > 0 || allDatasetIdentities.size === 0) mergedMissingFields.add('dataset_sha256')
+  if (missingFrozenParamsCount > 0 || (allParameterSignatures.size === 0 && allConditionKeys.size === 0)) {
+    mergedMissingFields.add('frozen_parameters')
+  }
+  if (unmatchedSnapshotConditionCount > 0) mergedMissingFields.add('condition_key')
+
+  const missingProvenanceFields = Array.from(mergedMissingFields)
+
+  // Overall Status Determination (Precedence: INCOMPARABLE > INSUFFICIENT_EVIDENCE > CAUTION > COMPATIBLE)
   const hasFail = checks.some((c) => c.status === 'FAIL')
+  const hasInsufficientEvidence = checks.some((c) => c.status === 'INSUFFICIENT_EVIDENCE')
   const hasWarning = checks.some((c) => c.status === 'WARNING')
 
   if (hasFail) {
@@ -854,9 +1317,24 @@ export function assessComparability(_runs = [], strategies = [], modelFilter = '
       status: 'INCOMPARABLE',
       label: 'Direct Comparison Inadvisable',
       badgeClass: 'border-rose-800/80 bg-rose-950/60 text-rose-300',
-      summary: 'Critical experimental divergences detected (different datasets or source revisions). Comparative metrics may be misleading.',
+      summary: 'Critical experimental divergences detected (different datasets, source revisions, or frozen parameters). Comparative metrics may be misleading.',
       checks,
       isComparable: false,
+      provenanceConditions: backendConditions,
+      missingProvenanceFields,
+    }
+  }
+
+  if (hasInsufficientEvidence) {
+    return {
+      status: 'INSUFFICIENT_EVIDENCE',
+      label: 'Insufficient Provenance Evidence',
+      badgeClass: 'border-amber-700/80 bg-amber-950/60 text-amber-200',
+      summary: 'Provenance evidence is incomplete (missing source hash, dataset hash, frozen parameters, or evaluation provenance). Identical experimental conditions cannot be verified.',
+      checks,
+      isComparable: false,
+      provenanceConditions: backendConditions,
+      missingProvenanceFields,
     }
   }
 
@@ -868,6 +1346,8 @@ export function assessComparability(_runs = [], strategies = [], modelFilter = '
       summary: 'Potential confounding variables detected (mixed models, sample size imbalances, or pending runs). Review audit details.',
       checks,
       isComparable: true,
+      provenanceConditions: backendConditions,
+      missingProvenanceFields,
     }
   }
 
@@ -875,9 +1355,11 @@ export function assessComparability(_runs = [], strategies = [], modelFilter = '
     status: 'COMPATIBLE',
     label: 'Fully Comparable Benchmark',
     badgeClass: 'border-emerald-800/80 bg-emerald-950/60 text-emerald-300',
-    summary: 'All experimental controls verified: identical dataset, consistent source provenance, uniform model, and balanced sample sizes.',
+    summary: 'All experimental controls verified: identical dataset, consistent source provenance, frozen parameters, uniform model, and balanced sample sizes.',
     checks,
     isComparable: true,
+    provenanceConditions: backendConditions,
+    missingProvenanceFields,
   }
 }
 
@@ -888,7 +1370,7 @@ export function assessComparability(_runs = [], strategies = [], modelFilter = '
  * @param {object} comparability Comparability audit assessment
  * @returns {string} Sanitized RFC 4180 CSV
  */
-export function exportStrategyComparisonToCSV(comparison, comparability) {
+export function exportStrategyComparisonToCSV(comparison, comparability, options = {}) {
   const {
     strategies = [],
     baselineKey = 'L1',
@@ -896,11 +1378,10 @@ export function exportStrategyComparisonToCSV(comparison, comparability) {
     modelFilter = 'ALL',
   } = comparison || {}
 
-  const escapeCSV = (val) => {
-    if (val === null || val === undefined) return '""'
-    const str = String(val).replace(/"/g, '""')
-    return `"${str}"`
-  }
+  const snapshotScope = options?.snapshotScope ?? comparison?.snapshotScope ?? null
+  const provenanceScope = options?.provenanceScope ?? comparability?.provenanceScope ?? null
+
+  const escapeCSV = escapeCSVCell
 
   const formatDelta = (val) => {
     if (val === null || val === undefined) return 'N/A'
@@ -914,13 +1395,21 @@ export function exportStrategyComparisonToCSV(comparison, comparability) {
     return `${val > 0 ? '+' : ''}${val} ms`
   }
 
+  const visibleStrategies = strategies.filter((s) => s.isSelected !== false)
+
   const metaRows = [
     ['# LLM Test Quality Lab — Strategy Comparison Benchmark Report (FR-RPT-004/005)'],
     [`# Generated At: ${new Date().toISOString()}`],
     [`# Baseline Strategy: ${baselineLabel} (${baselineKey})`],
     [`# Model Filter: ${modelFilter}`],
+    ...(snapshotScope ? [[`# Snapshot Scope: ${snapshotScope}`]] : []),
+    ...(provenanceScope ? [[`# Provenance Scope: ${provenanceScope}`]] : []),
+    [`# Selected Strategies: ${visibleStrategies.map((s) => s.key).join(', ') || 'None'}`],
     [`# Comparability Status: ${comparability?.label || 'N/A'} [${comparability?.status || 'N/A'}]`],
     [`# Comparability Summary: ${comparability?.summary || 'N/A'}`],
+    ...(comparability?.missingProvenanceFields?.length > 0
+      ? [[`# Missing Provenance Fields: ${comparability.missingProvenanceFields.join(', ')}`]]
+      : []),
     [''],
   ].map((r) => r.map(escapeCSV).join(','))
 
@@ -934,6 +1423,7 @@ export function exportStrategyComparisonToCSV(comparison, comparability) {
     'Completed Runs',
     'Active Runs',
     'Failed Runs',
+    'Timeout Runs',
     'Total Cases',
     'Completed Cases',
     'Passed Cases',
@@ -949,7 +1439,7 @@ export function exportStrategyComparisonToCSV(comparison, comparability) {
     'Duration Delta vs Baseline (ms)',
   ]
 
-  const dataRows = strategies.map((s) => {
+  const dataRows = visibleStrategies.map((s) => {
     const passRateStr = formatMetricPercent(s.passRate)
     const covStr = formatMetricPercent(s.avgCoverage ?? s.coverageState)
     const mutStr = formatMetricPercent(s.avgMutationScore ?? s.mutationState)
@@ -966,6 +1456,7 @@ export function exportStrategyComparisonToCSV(comparison, comparability) {
       escapeCSV(s.completedRunCount),
       escapeCSV(s.activeRunCount),
       escapeCSV(s.failedRunCount),
+      escapeCSV(s.timeoutRunCount ?? 0),
       escapeCSV(s.totalCases),
       escapeCSV(s.completedCases),
       escapeCSV(s.passedCases),

@@ -69,20 +69,20 @@ export default function AppRoutes({ session, expired, logoutNotice, signingOut, 
         <Route path="/" element={session ? <Navigate to="/workspace" replace /> : <HomePage />} />
       </Route>
       <Route element={<RequireSession session={session} expired={expired} logoutNotice={logoutNotice} signingOut={signingOut} />}>
-        <Route element={<WorkspaceLayout session={session} signingOut={signingOut} onSignOut={onSignOut} onRefresh={onRefresh} />}>
+        <Route element={<WorkspaceLayout session={session} signingOut={signingOut} onSignOut={onSignOut} onRefresh={onRefresh} onExpire={onExpire} />}>
           <Route path="/workspace" element={<WorkspaceOverviewPage session={session} onRefresh={onRefresh} onExpire={onExpire} />} />
           <Route path="/projects" element={<ProjectsPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
-          <Route path="/projects/:projectId/sources/new" element={<PythonSourcePage session={session} onExpire={onExpire} />} />
+          <Route path="/projects/:projectId/sources/new" element={<PythonSourcePage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
           <Route path="/projects/:projectId/ai-config" element={<ProviderConfigurationPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
           <Route path="/projects/:projectId/prompts" element={<PromptsManagementPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
-          <Route path="/projects/:projectId/datasets" element={<ProjectSection view={DatasetsManager} title="Datasets" session={session} onExpire={onExpire} />} />
+          <Route path="/projects/:projectId/datasets" element={<ProjectSection view={DatasetsManager} title="Datasets" session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
           <Route path="/projects/:projectId/experiments" element={<ProjectSection view={ProjectExperimentsTab} session={session} onRefresh={onRefresh} onExpire={onExpire} />} />
-          <Route path="/projects/:projectId/executions" element={<ProjectSection view={ExecutionsManager} title="Executions" session={session} onExpire={onExpire} />} />
+          <Route path="/projects/:projectId/executions" element={<ProjectSection view={ExecutionsManager} title="Executions" session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
           <Route path="/projects/:projectId/experiments/new" element={<ExperimentSetupPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
-          <Route path="/projects/:projectId/generation/runs/:runId" element={<GenerationArtifactsPage session={session} onExpire={onExpire} />} />
+          <Route path="/projects/:projectId/generation/runs/:runId" element={<GenerationArtifactsPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
           <Route path="/projects/:projectId/generation" element={<GenerationProgressPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
-          <Route path="/projects/:projectId/results" element={<ResultsDashboardPage session={session} onExpire={onExpire} />} />
-          <Route path="/projects/:projectId/reports" element={<ResultsDashboardPage session={session} onExpire={onExpire} />} />
+          <Route path="/projects/:projectId/results" element={<ResultsDashboardPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
+          <Route path="/projects/:projectId/reports" element={<ResultsDashboardPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
           <Route path="/projects/new" element={<ProjectEditorPage session={session} onExpire={onExpire} onRefresh={onRefresh} mode="create" />} />
           <Route path="/projects/:projectId" element={<ProjectDetailsRoute session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
         </Route>

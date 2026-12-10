@@ -93,10 +93,17 @@ function readDraft(key) {
   return null
 }
 
-function useExperimentQuery(queryKey, session, onRefresh, request, enabled = true) {
+function useExperimentQuery(queryKey, session, onRefresh, request, enabled = true, onAttemptedSession) {
   return useQuery({
     queryKey,
-    queryFn: ({ signal }) => withSessionRefresh(session, onRefresh, (token) => request(token, signal)),
+    queryFn: ({ signal }) => {
+      const refreshSession = onRefresh && (async (staleSession) => {
+        const refreshed = await onRefresh(staleSession)
+        if (refreshed?.accessToken) onAttemptedSession?.(refreshed)
+        return refreshed
+      })
+      return withSessionRefresh(session, refreshSession, (token) => request(token, signal))
+    },
     enabled,
     retry: false,
     gcTime: 0,
@@ -133,6 +140,13 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
   const [fieldError, setFieldError] = useState(null)
   const pending = useRef(null)
   const heading = useRef(null)
+  const latestSession = useRef(session)
+  useEffect(() => {
+    latestSession.current = session
+  }, [session])
+  const trackAttemptedSession = (refreshed) => {
+    latestSession.current = refreshed
+  }
   const { config } = form
 
   const sources = useExperimentQuery(['private', 'experiment-sources', projectId], session, onRefresh,
@@ -140,13 +154,13 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
       const data = await listPythonSources(token, projectId, signal)
       if (!Array.isArray(data)) throw new Error('Invalid source list')
       return data
-    })
+    }, true, trackAttemptedSession)
   const datasets = useExperimentQuery(['private', 'experiment-datasets', projectId], session, onRefresh,
-    (token, signal) => listDatasets(token, projectId, signal))
+    (token, signal) => listDatasets(token, projectId, signal), true, trackAttemptedSession)
   const providers = useExperimentQuery(['private', 'experiment-providers', projectId], session, onRefresh,
-    (token, signal) => listAiProviders(token, projectId, signal))
+    (token, signal) => listAiProviders(token, projectId, signal), true, trackAttemptedSession)
   const aiConfigs = useExperimentQuery(['private', 'experiment-ai-configs', projectId], session, onRefresh,
-    (token, signal) => listAiConfigs(token, projectId, signal))
+    (token, signal) => listAiConfigs(token, projectId, signal), true, trackAttemptedSession)
   const selectedFile = sources.data?.find(({ id }) => id === config.source_id)
   const selectedSource = config.source_id ? {
     id: config.source_id, revision: config.source_revision ?? selectedFile?.current_revision,
@@ -155,13 +169,13 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
     ['private', 'experiment-source', projectId, selectedSource?.id, selectedSource?.revision], session, onRefresh,
     (token, signal) => getPythonSource(token, projectId, {
       id: selectedSource.id, current_revision: selectedSource.revision,
-    }, signal), Boolean(selectedFile && selectedSource?.revision),
+    }, signal), Boolean(selectedFile && selectedSource?.revision), trackAttemptedSession,
   )
 
   const expired = [sources, sourceVersion, datasets, providers, aiConfigs].some(({ error }) => statusIs(error, 401))
   useEffect(() => {
-    if (expired) onExpire?.(session)
-  }, [expired, onExpire, session])
+    if (expired) onExpire?.(latestSession.current)
+  }, [expired, onExpire])
   useEffect(() => () => pending.current?.abort(), [])
 
   const selectedDataset = datasets.data?.find(({ id }) => id === config.dataset_id)
@@ -276,7 +290,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
       if (refreshed?.accessToken) attemptedSession = refreshed
       return refreshed
     })
-    const request = (call) => withSessionRefresh(session, refreshSession, call)
+    const request = (call) => withSessionRefresh(attemptedSession, refreshSession, call)
     const validate = async () => {
       const result = await request((token) => validateExperimentConfig(token, projectId, payload.config, signal))
       if (!signal.aborted) setValidation({ configKey, result })
@@ -722,11 +736,16 @@ export function ExperimentSetupPage({ session, onExpire, onRefresh }) {
   const [justCreatedId, setJustCreatedId] = useState(null)
   const experimentId = params.get('experiment')
   const sourceId = experimentId ? null : params.get('source')
+  const latestSession = useRef(session)
+  useEffect(() => {
+    latestSession.current = session
+  }, [session])
   const experiment = useExperimentQuery(draftQueryKey(projectId, experimentId), session, refresh,
-    (token, signal) => getProjectExperiment(token, projectId, experimentId, signal), Boolean(experimentId))
+    (token, signal) => getProjectExperiment(token, projectId, experimentId, signal), Boolean(experimentId),
+    (refreshed) => { latestSession.current = refreshed })
 
   const expired = statusIs(experiment.error, 401)
-  useEffect(() => { if (expired) onExpire?.(session) }, [expired, onExpire, session])
+  useEffect(() => { if (expired) onExpire?.(latestSession.current) }, [expired, onExpire])
 
   if (experimentId && !experiment.data) {
     return (

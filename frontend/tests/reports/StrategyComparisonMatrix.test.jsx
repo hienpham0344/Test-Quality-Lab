@@ -180,4 +180,57 @@ describe('StrategyComparisonMatrix component (FR-RPT-004 & FR-RPT-005)', () => {
     })
     expect(handleExportCSV).toHaveBeenCalledTimes(1)
   })
+
+  it('hides deselected strategies (isSelected: false) from table rows and baseline dropdown (FE-03)', async () => {
+    const filteredComparison = {
+      ...mockComparison,
+      strategies: mockComparison.strategies.map((s) => ({
+        ...s,
+        isSelected: s.key !== 'L3',
+      })),
+    }
+
+    await act(async () => {
+      root.render(<StrategyComparisonMatrix comparison={filteredComparison} />)
+    })
+
+    expect(container.querySelector('[data-testid="comparison-row-L1"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="comparison-row-L2"]')).toBeTruthy()
+    expect(container.querySelector('[data-testid="comparison-row-L3"]')).toBeNull()
+
+    const baselineOptions = Array.from(
+      container.querySelectorAll('[data-testid="baseline-strategy-select"] option'),
+    ).map((o) => o.value)
+    expect(baselineOptions).toEqual(['L1', 'L2'])
+  })
+
+  it('surfaces failedRunCount and timeoutRunCount per strategy row without disturbing numeric zero (GAP-5)', async () => {
+    const mixedComparison = {
+      ...mockComparison,
+      strategies: [
+        {
+          ...mockComparison.strategies[0],
+          failedRunCount: 0,
+          timeoutRunCount: 0,
+        },
+        {
+          ...mockComparison.strategies[1],
+          runCount: 5,
+          failedRunCount: 1,
+          timeoutRunCount: 2,
+        },
+      ],
+    }
+
+    await act(async () => {
+      root.render(<StrategyComparisonMatrix comparison={mixedComparison} />)
+    })
+
+    expect(container.querySelector('[data-testid="excluded-runs-L1"]')).toBeNull()
+    const excludedL2 = container.querySelector('[data-testid="excluded-runs-L2"]')
+    expect(excludedL2).not.toBeNull()
+    expect(excludedL2.textContent).toContain('1 failed')
+    expect(excludedL2.textContent).toContain('2 timeout')
+    expect(container.querySelector('[data-testid="comparison-row-L2"]').textContent).toContain('0.0%')
+  })
 })

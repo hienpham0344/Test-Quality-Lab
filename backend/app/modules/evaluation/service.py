@@ -93,12 +93,27 @@ class EvaluationService:
         project_id: uuid.UUID,
         *,
         snapshot_id: uuid.UUID | None,
+        execution_source_sha256: str | None = None,
         source_id: uuid.UUID | None,
         source_revision: int | None,
         source_code: str | None,
         source_sha256: str | None,
         generated_code: str | None,
     ) -> str:
+        if execution_source_sha256 is not None and execution_source_sha256.strip():
+            expected_sha = execution_source_sha256.strip().lower()
+            if snapshot_id is not None:
+                snapshot = self.repo.get_snapshot_by_project(project_id, snapshot_id)
+                if snapshot is None:
+                    raise AppError(ErrorCode.NOT_FOUND, "Experiment snapshot not found")
+            if source_sha256 is not None and source_sha256.strip().lower() != expected_sha:
+                raise AppError(
+                    ErrorCode.INPUT_INVALID,
+                    "Provided source_sha256 does not match execution provenance",
+                    {"source_sha256": "Must match execution.source_sha256"},
+                )
+            return expected_sha
+
         if snapshot_id is not None:
             snapshot = self.repo.get_snapshot_by_project(project_id, snapshot_id)
             if snapshot is None:
@@ -169,6 +184,24 @@ class EvaluationService:
             updated_at=review.updated_at,
         )
 
+    @staticmethod
+    def _extract_execution_id(records: list[MetricRecord]) -> uuid.UUID | None:
+        for rec in records:
+            prov = rec.provenance
+            if not isinstance(prov, dict):
+                continue
+            inputs = prov.get("inputs")
+            if not isinstance(inputs, dict):
+                continue
+            raw = inputs.get("execution_id")
+            if raw is None or raw == "":
+                continue
+            try:
+                return uuid.UUID(str(raw))
+            except (ValueError, TypeError):
+                continue
+        return None
+
     def _build_run_output(
         self,
         project_id: uuid.UUID,
@@ -184,6 +217,7 @@ class EvaluationService:
 
         first = ordered_records[0]
         evaluated_at = max(r.evaluated_at for r in ordered_records)
+        stored_execution_id = self._extract_execution_id(ordered_records)
 
         ast_rec = by_name.get(MetricName.ASSERTION_QUALITY.value)
         if ast_rec is not None and ast_rec.details:
@@ -226,6 +260,8 @@ class EvaluationService:
         return RunEvaluationOutput(
             project_id=project_id,
             run_id=run_id,
+            execution_id=stored_execution_id,
+            evaluation_scope="execution" if stored_execution_id is not None else "run",
             snapshot_id=first.snapshot_id,
             source_sha256=first.source_sha256,
             evaluated_at=evaluated_at,
@@ -249,6 +285,7 @@ class EvaluationService:
         coverage_payload: CoverageTracePayload | None,
         mutation_payload: dict[str, Any] | None,
         coverage_measurement: CoverageMeasurement | None = None,
+        execution_id: uuid.UUID | None = None,
     ) -> list[MetricRecord]:
         try:
             syntax_outcome = score_syntax_validity(
@@ -331,6 +368,7 @@ class EvaluationService:
                     evaluated_at=now,
                     runtime_tool_version=tool_versions.get(outcome.metric_name),
                     parameters=parameters.get(outcome.metric_name),
+                    execution_id=execution_id,
                 ),
             )
             persisted.append(rec)
@@ -347,6 +385,18 @@ class EvaluationService:
         self._guard_run_project_ownership(project_id, run_id)
 
         req = payload or EvaluateRunInput()
+        execution_row: dict[str, Any] | None = None
+        if req.execution_id is not None:
+            execution_row = self.repo.lookup_execution(req.execution_id)
+            if execution_row is None or execution_row["project_id"] != project_id:
+                raise AppError(ErrorCode.NOT_FOUND, "Execution not found")
+            if execution_row["generation_run_id"] != run_id:
+                raise AppError(
+                    ErrorCode.INPUT_INVALID,
+                    "Execution does not belong to the specified generation run",
+                    {"execution_id": "Execution must belong to this generation run"},
+                )
+
         gen_run = self.repo.lookup_generation_run(run_id)
 
         effective_status = req.run_status
@@ -379,6 +429,9 @@ class EvaluationService:
             owner_id,
             project_id,
             snapshot_id=effective_snapshot_id,
+            execution_source_sha256=(
+                execution_row.get("source_sha256") if execution_row is not None else None
+            ),
             source_id=req.source_id,
             source_revision=req.source_revision,
             source_code=req.source_code,
@@ -427,18 +480,31 @@ class EvaluationService:
             coverage_payload=coverage_payload,
             mutation_payload=mutation_payload,
             coverage_measurement=coverage_measurement,
+            execution_id=req.execution_id,
         )
         self.db.commit()
         return self._build_run_output(project_id, run_id, records)
 
     def get_run_evaluation(
-        self, owner_id: uuid.UUID, project_id: uuid.UUID, run_id: uuid.UUID
+        self,
+        owner_id: uuid.UUID,
+        project_id: uuid.UUID,
+        run_id: uuid.UUID,
+        *,
+        execution_id: uuid.UUID | None = None,
     ) -> RunEvaluationOutput:
         self._require_project(owner_id, project_id)
         records = self.repo.list_metrics_for_run(project_id, run_id)
         if not records:
             raise AppError(ErrorCode.NOT_FOUND, "Run evaluation not found")
-        return self._build_run_output(project_id, run_id, records)
+        output = self._build_run_output(project_id, run_id, records)
+        if (
+            execution_id is not None
+            and output.execution_id is not None
+            and output.execution_id != execution_id
+        ):
+            raise AppError(ErrorCode.NOT_FOUND, "Run evaluation not found")
+        return output
 
     def evaluate_snapshot_generation_success(
         self,

@@ -1,7 +1,8 @@
 import { Modal } from '../../components/common/Modal'
-import { useState, useMemo } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertOctagon,
+  AlertTriangle,
   Ban,
   CheckCircle2,
   Cpu,
@@ -9,8 +10,10 @@ import {
   Eye,
   FileCode,
   HardDrive,
+  Info,
   Layers,
   Network,
+  RefreshCw,
   Search,
   ShieldCheck,
   Terminal,
@@ -18,6 +21,7 @@ import {
   X,
   Slash,
 } from 'lucide-react'
+import { ApiError, getRunEvaluation, withSessionRefresh } from '../../services/api'
 import { ExecutionStatusBadge } from './ExecutionStatusBadge'
 import { ExecutionMetricBadge } from './ExecutionMetricBadge'
 import { SafeLogViewer } from './SafeLogViewer'
@@ -26,18 +30,174 @@ import { QualityEvaluationView } from './QualityEvaluationView'
 import { formatDuration, isCancellable } from './execution-status'
 import { formatDate } from '../../lib/format-date'
 
-export function ExecutionDetailModal({ execution, onClose, onCancelClick }) {
+function metricRecordToDisplay(record) {
+  if (!record) return 'N/A'
+  if (record.state === 'MEASURED') {
+    return typeof record.numeric_value === 'number' ? record.numeric_value : 'N/A'
+  }
+  if (record.state === 'FAILED') return 'FAILED'
+  if (record.state === 'TIMEOUT') return 'TIMEOUT'
+  return 'N/A'
+}
+
+function syntaxRecordToValidity(record) {
+  if (!record) return 'N/A'
+  if (record.state === 'MEASURED' && typeof record.numeric_value === 'number') {
+    return record.numeric_value > 0 ? 'PASSED' : 'FAILED'
+  }
+  if (record.state === 'TIMEOUT') return 'TIMEOUT'
+  if (record.state === 'FAILED') return 'FAILED'
+  return 'N/A'
+}
+
+function mapEvaluationToMetrics(evaluation) {
+  const byName = Object.fromEntries(
+    (evaluation?.metric_records || []).map((rec) => [rec.metric_name, rec]),
+  )
+  return {
+    coverage: metricRecordToDisplay(byName.line_coverage),
+    mutation_score: metricRecordToDisplay(byName.mutation_score),
+    assertion_score: metricRecordToDisplay(byName.assertion_quality),
+    validity: syntaxRecordToValidity(byName.syntax_validity),
+    branch_coverage: metricRecordToDisplay(byName.branch_coverage),
+  }
+}
+
+export function ExecutionDetailModal({
+  execution,
+  projectId,
+  session,
+  onRefresh,
+  onExpire,
+  detailLoading = false,
+  detailError = null,
+  onRetryDetail,
+  siblingExecutionCount = 1,
+  onClose,
+  onCancelClick,
+}) {
   const [activeTab, setActiveTab] = useState('all') // 'all' | 'quality' | 'cases' | 'logs'
   const [testCaseFilter, setTestCaseFilter] = useState('all') // 'all' | 'PASSED' | 'FAILED' | 'TIMEOUT'
   const [testCaseSearch, setTestCaseSearch] = useState('')
   const [selectedTestCase, setSelectedTestCase] = useState(null)
   const [logCaseFilter, setLogCaseFilter] = useState(null)
+  const [retryCount, setRetryCount] = useState(0)
+  const [evalState, setEvalState] = useState({ status: 'idle', data: null, error: null })
 
-  if (!execution) return null
+  const hasAccessToken = Boolean(session?.accessToken)
+  const effectiveProjectId = projectId || execution?.project_id
+  const isExecutionScopedTarget = Boolean(
+    execution?.id &&
+    execution?.generation_run_id &&
+    execution.id !== execution.generation_run_id,
+  )
+  const shouldFetchEvaluation = Boolean(
+    execution?.generation_run_id && hasAccessToken && effectiveProjectId,
+  )
 
-  const cases = execution.cases || []
-  const logs = execution.logs || []
-  const cancellable = isCancellable(execution.status)
+  const sessionRef = useRef(session)
+  const onRefreshRef = useRef(onRefresh)
+  const onExpireRef = useRef(onExpire)
+  const refreshInFlightRef = useRef(null)
+  const expiredSessionRef = useRef(null)
+  const hasExpiredRef = useRef(false)
+
+  useEffect(() => {
+    sessionRef.current = session
+    onRefreshRef.current = onRefresh
+    onExpireRef.current = onExpire
+  })
+
+  useEffect(() => {
+    const expiredToken = expiredSessionRef.current?.accessToken
+    if (session?.accessToken && session.accessToken !== expiredToken) {
+      expiredSessionRef.current = null
+      hasExpiredRef.current = false
+    }
+  }, [session?.accessToken])
+
+  useEffect(() => {
+    if (!shouldFetchEvaluation) {
+      setEvalState({ status: 'idle', data: null, error: null })
+      return
+    }
+
+    const controller = new AbortController()
+    let active = true
+    setEvalState({ status: 'loading', data: null, error: null })
+
+    async function fetchEvaluation() {
+      const initialSession = sessionRef.current
+      let attemptedSession = initialSession
+      const refreshHandler = onRefreshRef.current
+      const refreshSession = refreshHandler && (async (staleSession) => {
+        if (!staleSession?.accessToken || hasExpiredRef.current || expiredSessionRef.current) return null
+        const activeRefresh = onRefreshRef.current || refreshHandler
+        if (!refreshInFlightRef.current) {
+          const inFlight = Promise.resolve(activeRefresh(staleSession)).finally(() => {
+            Promise.resolve().then(() => {
+              if (refreshInFlightRef.current === inFlight) {
+                refreshInFlightRef.current = null
+              }
+            })
+          })
+          refreshInFlightRef.current = inFlight
+        }
+        const refreshed = await refreshInFlightRef.current
+        if (refreshed?.accessToken) attemptedSession = refreshed
+        return refreshed
+      })
+
+      try {
+        const data = await withSessionRefresh(initialSession, refreshSession, (token) =>
+          getRunEvaluation(
+            token,
+            effectiveProjectId,
+            execution.generation_run_id,
+            isExecutionScopedTarget ? { executionId: execution.id } : {},
+            controller.signal,
+          ),
+        )
+        if (!active || controller.signal.aborted) return
+        if (!data || !Array.isArray(data.metric_records) || data.metric_records.length === 0) {
+          setEvalState({ status: 'not_evaluated', data: data || null, error: null })
+          return
+        }
+        if (isExecutionScopedTarget && data.execution_id && data.execution_id !== execution.id) {
+          setEvalState({ status: 'not_evaluated', data: null, error: null })
+          return
+        }
+        setEvalState({ status: 'loaded', data, error: null })
+      } catch (error) {
+        if (!active || controller.signal.aborted || error?.name === 'AbortError') return
+        if (error instanceof ApiError && error.status === 404) {
+          setEvalState({ status: 'not_evaluated', data: null, error: null })
+          return
+        }
+        if (error instanceof ApiError && error.status === 401) {
+          if (!hasExpiredRef.current && expiredSessionRef.current !== attemptedSession) {
+            hasExpiredRef.current = true
+            expiredSessionRef.current = attemptedSession
+            onExpireRef.current?.(attemptedSession)
+          }
+          setEvalState({ status: 'idle', data: null, error: null })
+          return
+        }
+        setEvalState({ status: 'error', data: null, error })
+      }
+    }
+
+    void fetchEvaluation()
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [execution?.id, execution?.generation_run_id, effectiveProjectId, hasAccessToken, retryCount])
+
+  const cases = useMemo(() => execution?.cases || [], [execution?.cases])
+  const logs = execution?.logs || []
+  const cancellable = isCancellable(execution?.status)
 
   // Test case counts for pass/fail breakdown
   const caseCounts = useMemo(() => {
@@ -77,6 +237,58 @@ export function ExecutionDetailModal({ execution, onClose, onCancelClick }) {
       return true
     })
   }, [cases, testCaseFilter, testCaseSearch])
+
+  const effectiveExecution = useMemo(() => {
+    if (!execution) return null
+    if (!shouldFetchEvaluation) return execution
+    if (evalState.status !== 'loaded' || !evalState.data) {
+      return {
+        ...execution,
+        metrics: {},
+        coverage_details: null,
+        mutation_details: null,
+        assertion_details: null,
+      }
+    }
+    const evaluation = evalState.data
+    return {
+      ...execution,
+      metrics: mapEvaluationToMetrics(evaluation),
+      coverage_details: evaluation.coverage_details ?? null,
+      mutation_details: evaluation.mutation_details ?? null,
+      assertion_details: evaluation.assertion_details ?? null,
+      source_sha256: execution.source_sha256 || evaluation.source_sha256 || null,
+      dataset_snapshot_id: execution.dataset_snapshot_id || evaluation.snapshot_id || null,
+      evaluation,
+    }
+  }, [execution, shouldFetchEvaluation, evalState])
+
+  if (!execution || !effectiveExecution) return null
+
+  const summaryMetricValues = execution?.metrics
+    ? [
+        execution.metrics.coverage ?? execution.metrics.line_coverage,
+        execution.metrics.mutation_score,
+        execution.metrics.assertion_score ?? execution.metrics.assertion_quality,
+        execution.metrics.validity,
+      ]
+    : []
+  const hasSummaryMetrics = summaryMetricValues.some(
+    (v) => v !== undefined && v !== null && v !== 'N/A',
+  )
+
+  const showNotEvaluated =
+    evalState.status === 'not_evaluated' ||
+    (!shouldFetchEvaluation && execution.generation_run_id == null && !hasSummaryMetrics)
+  const showAmbiguityWarning =
+    evalState.status === 'loaded' &&
+    siblingExecutionCount > 1 &&
+    (evalState.data?.evaluation_scope === 'run' || !evalState.data?.execution_id)
+  const showExecutionScopedBadge =
+    isExecutionScopedTarget &&
+    evalState.status === 'loaded' &&
+    evalState.data?.evaluation_scope === 'execution' &&
+    evalState.data?.execution_id === execution.id
 
   return (
     <>
@@ -223,26 +435,130 @@ export function ExecutionDetailModal({ execution, onClose, onCancelClick }) {
               </div>
             </div>
 
+            {/* Execution Detail Fetch Error */}
+            {detailError && (
+              <div
+                data-testid="execution-detail-load-error"
+                role="alert"
+                className="rounded-lg border border-rose-800/80 bg-rose-950/40 p-3.5 text-xs text-rose-200 flex items-center justify-between gap-3"
+              >
+                <span>{detailError.message || 'Failed to load full execution details.'}</span>
+                {onRetryDetail && (
+                  <button
+                    type="button"
+                    onClick={onRetryDetail}
+                    className="inline-flex items-center gap-1.5 rounded border border-rose-700 bg-rose-900/50 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-rose-800 cursor-pointer shrink-0"
+                  >
+                    <RefreshCw size={12} />
+                    <span>Retry</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Evaluation State Banners (FE-06) */}
+            {(evalState.status === 'loading' || detailLoading) && (
+              <div
+                data-testid="evaluation-loading-state"
+                role="status"
+                className="rounded-lg border border-indigo-800/60 bg-indigo-950/30 p-3 text-xs text-indigo-200 flex items-center gap-2"
+              >
+                <RefreshCw size={14} className="animate-spin text-indigo-400 shrink-0" />
+                <span>Loading evaluation results…</span>
+              </div>
+            )}
+
+            {showNotEvaluated && (
+              <div
+                data-testid="evaluation-not-evaluated"
+                className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-3.5 text-xs text-slate-300 flex items-start gap-2.5"
+              >
+                <Info size={15} className="text-slate-400 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-semibold text-white">Not yet evaluated</p>
+                  <p className="text-slate-400 leading-relaxed">
+                    Evaluation metrics have not been recorded for this execution yet. Displayed metric badges reflect N/A rather than numeric zero or failure.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {evalState.status === 'error' && (
+              <div
+                data-testid="evaluation-load-error"
+                role="alert"
+                className="rounded-lg border border-rose-800/80 bg-rose-950/40 p-3.5 text-xs text-rose-200 flex items-center justify-between gap-3"
+              >
+                <div className="space-y-0.5">
+                  <p className="font-semibold text-rose-100">Failed to load evaluation results</p>
+                  <p className="text-rose-300/90">
+                    {evalState.error?.message || 'Unable to fetch evaluation metrics from the server.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="retry-evaluation-btn"
+                  onClick={() => setRetryCount((c) => c + 1)}
+                  className="inline-flex items-center gap-1.5 rounded border border-rose-700 bg-rose-900/50 px-3 py-1 text-[11px] font-medium text-white hover:bg-rose-800 cursor-pointer shrink-0"
+                >
+                  <RefreshCw size={12} />
+                  <span>Retry</span>
+                </button>
+              </div>
+            )}
+
+            {showAmbiguityWarning && (
+              <div
+                data-testid="evaluation-ambiguity-warning"
+                role="status"
+                className="rounded-lg border border-amber-700/80 bg-amber-950/40 p-3.5 text-xs text-amber-200 flex items-start gap-2.5"
+              >
+                <AlertTriangle size={16} className="text-amber-400 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="font-semibold text-amber-100">
+                    Shared run-level evaluation (unconfirmed for this specific execution)
+                  </p>
+                  <p className="text-amber-200/90 leading-relaxed">
+                    {siblingExecutionCount} executions share generation run{' '}
+                    <span className="font-mono">{execution.generation_run_id}</span>. The evaluation returned by the API is scoped to the generation run rather than isolated to execution{' '}
+                    <span className="font-mono">{execution.id}</span>, so these scores may originate from another execution of the same run.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {showExecutionScopedBadge && (
+              <div
+                data-testid="evaluation-execution-scoped"
+                className="rounded-lg border border-emerald-800/60 bg-emerald-950/20 px-3.5 py-2 text-xs text-emerald-300 flex items-center gap-2"
+              >
+                <CheckCircle2 size={14} className="shrink-0" />
+                <span>
+                  Execution-scoped evaluation verified for <span className="font-mono">{execution.id}</span>
+                </span>
+              </div>
+            )}
+
             {/* Key Metrics Breakdown */}
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 p-4 rounded-lg border border-slate-800 bg-slate-950/60">
               <ExecutionMetricBadge
                 label="Line Coverage"
-                value={execution.metrics?.coverage}
+                value={effectiveExecution.metrics?.coverage}
                 isRate={true}
               />
               <ExecutionMetricBadge
                 label="Mutation Score"
-                value={execution.metrics?.mutation_score}
+                value={effectiveExecution.metrics?.mutation_score}
                 isRate={true}
               />
               <ExecutionMetricBadge
                 label="Assertion Quality"
-                value={execution.metrics?.assertion_score}
+                value={effectiveExecution.metrics?.assertion_score}
                 isRate={true}
               />
               <ExecutionMetricBadge
                 label="Validity"
-                value={execution.metrics?.validity}
+                value={effectiveExecution.metrics?.validity}
                 isRate={false}
               />
               <div className="flex flex-col gap-1">
@@ -291,7 +607,12 @@ export function ExecutionDetailModal({ execution, onClose, onCancelClick }) {
             {/* Quality Evaluation View (UC-10) */}
             {(activeTab === 'all' || activeTab === 'quality') && (
               <QualityEvaluationView
-                execution={execution}
+                execution={effectiveExecution}
+                projectId={evalState.status === 'loaded' ? effectiveProjectId : undefined}
+                runId={evalState.status === 'loaded' ? execution.generation_run_id : undefined}
+                session={evalState.status === 'loaded' ? session : undefined}
+                onRefresh={evalState.status === 'loaded' ? onRefresh : undefined}
+                onExpire={evalState.status === 'loaded' ? onExpire : undefined}
                 onInspectCase={(caseName) => {
                   const targetCase = cases.find((c) => c.name === caseName)
                   if (targetCase) setSelectedTestCase(targetCase)

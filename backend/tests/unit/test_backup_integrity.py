@@ -21,8 +21,9 @@ from app.infrastructure.llm import GenerationParameters, ProviderId
 from app.modules.ai_config.schemas import ProviderCredentialInput
 from app.modules.ai_config.service import AIConfigService
 from app.modules.audit.backup import BackupService
+from app.modules.audit.cleanup import ArtifactCleanupWorker
 from app.modules.audit.integrity import IntegrityService
-from app.modules.audit.models import AuditEvent
+from app.modules.audit.models import ArtifactCleanupOutbox, ArtifactCleanupStatus, AuditEvent
 from app.modules.datasets.service import DatasetService
 from app.modules.experiments.schemas import (
     ExperimentConfigInput,
@@ -262,12 +263,13 @@ class TestIntegrityService:
         orphan = artifact_dir / str(project_id) / "runs" / "orphan-stale.py"
         orphan.write_text("# stale orphan\n", encoding="utf-8")
 
-        integrity = IntegrityService(db)
+        integrity = IntegrityService(db, enqueue_cleanup_fn=None)
         preview = integrity.cleanup_orphan_artifacts(
             user.id, project_id, str(artifact_dir), dry_run=True
         )
         assert preview.dry_run is True
         assert preview.deleted_count == 0
+        assert preview.queued_count == 0
         assert len(preview.orphan_files) == 1
         assert orphan.exists()
         assert seeded["artifact_file"].exists()
@@ -276,7 +278,16 @@ class TestIntegrityService:
             user.id, project_id, str(artifact_dir), dry_run=False
         )
         assert executed.dry_run is False
-        assert executed.deleted_count == 1
+        assert executed.deleted_count == 0
+        assert executed.queued_count == 1
+        assert orphan.exists()
+
+        outbox_rows = list(db.scalars(select(ArtifactCleanupOutbox)))
+        assert len(outbox_rows) == 1
+        assert outbox_rows[0].status == ArtifactCleanupStatus.PENDING.value
+
+        worker_counts = ArtifactCleanupWorker(db, artifact_dir=artifact_dir).sweep_and_process()
+        assert worker_counts["completed"] == 1
         assert not orphan.exists()
         assert seeded["artifact_file"].exists()
 

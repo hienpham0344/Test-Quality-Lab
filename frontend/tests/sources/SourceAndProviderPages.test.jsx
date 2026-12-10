@@ -11,12 +11,12 @@ let fetchMock
 const session = { accessToken: 'test-token' }
 const onExpire = vi.fn()
 
-async function renderScreen(type) {
+async function renderScreen(type, onRefresh) {
   await act(async () => {
     root.render(
       <MemoryRouter initialEntries={[`/projects/project-1/${type}`]}>
         <Routes>
-          <Route path="/projects/:projectId/sources/new" element={<PythonSourcePage session={session} onExpire={onExpire} />} />
+          <Route path="/projects/:projectId/sources/new" element={<PythonSourcePage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
         </Routes>
       </MemoryRouter>,
     )
@@ -125,5 +125,146 @@ describe('Python source (#27)', () => {
     await act(async () => container.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
     await vi.waitFor(() => expect(container.querySelector('[role=alert]')?.textContent).toContain('Syntax error'))
     expect(container.querySelector('.bg-rose-950.text-rose-200')?.textContent).toBe('1')
+  })
+
+  it('refreshes 401 on listPythonSources and calls onExpire(refreshed) if retry still returns 401', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    fetchMock.mockImplementation(async (_url, options) => {
+      if (options?.headers?.Authorization === 'Bearer refreshed-token') {
+        return { ok: true, json: async () => [{ id: 's-1', filename: 'ok.py', current_revision: 1 }] }
+      }
+      return { ok: false, status: 401 }
+    })
+
+    await renderScreen('sources/new', onRefresh)
+    await vi.waitFor(() => expect(container.querySelector('[aria-label="Uploaded files"]').textContent).toContain('ok.py'))
+    expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+    expect(onExpire).not.toHaveBeenCalled()
+
+    // Second scenario: retry also returns 401 -> onExpire(refreshed)
+    onRefresh.mockClear()
+    fetchMock.mockResolvedValue({ ok: false, status: 401 })
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    await renderScreen('sources/new', onRefresh)
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+    })
+  })
+
+  it('reuses refreshed token across multi-file batch uploads and expires with refreshed session on second 401', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    const postAuthHeaders = []
+    fetchMock.mockImplementation(async (_url, options) => {
+      if (options?.method !== 'POST') return { ok: true, json: async () => [] }
+      postAuthHeaders.push(options.headers.Authorization)
+      if (options.headers.Authorization === 'Bearer test-token') {
+        return { ok: false, status: 401 }
+      }
+      const { code } = JSON.parse(options.body)
+      return { ok: true, json: async () => ({ source_id: code, revision: 1 }) }
+    })
+
+    await renderScreen('sources/new', onRefresh)
+    const upload = container.querySelector('input[type=file]')
+    Object.defineProperty(upload, 'files', {
+      value: [
+        { name: 'one.py', size: 18, text: async () => 'def one(): return 1' },
+        { name: 'two.py', size: 18, text: async () => 'def two(): return 2' },
+      ],
+    })
+    await act(async () => upload.dispatchEvent(new Event('change', { bubbles: true })))
+    await act(async () => container.querySelector('form').requestSubmit())
+
+    await vi.waitFor(() => {
+      expect(container.querySelector('[aria-label="Uploaded files"]').textContent).toContain('two.py')
+    })
+    // File 1 failed with test-token, refreshed once, retried with refreshed-token; File 2 immediately used refreshed-token
+    expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+    expect(postAuthHeaders).toEqual(['Bearer test-token', 'Bearer refreshed-token', 'Bearer refreshed-token'])
+
+    // Now test second 401 on createPythonSource expiring with refreshed
+    onRefresh.mockClear()
+    fetchMock.mockImplementation(async (_url, options) => (
+      options?.method === 'POST' ? { ok: false, status: 401 } : { ok: true, json: async () => [] }
+    ))
+    await act(async () => typeInto(container.querySelector('#python-code'), 'def fail(): pass'))
+    await act(async () => container.querySelector('form').requestSubmit())
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+    })
+  })
+
+  it('refreshes and expires with refreshed session on getPythonSource and prevents synchronous double-submit', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    fetchMock.mockImplementation(async (url, options) => {
+      if (url.endsWith('/sources') && (!options?.method || options.method === 'GET')) {
+        return { ok: true, json: async () => [{ id: 's-1', filename: 'mod.py', current_revision: 1 }] }
+      }
+      if (url.includes('/sources/s-1')) {
+        return options.headers.Authorization === 'Bearer refreshed-token'
+          ? { ok: true, json: async () => ({ code: 'def mod(): return 42', functions: [] }) }
+          : { ok: false, status: 401 }
+      }
+      return { ok: true, json: async () => ({ source_id: 's-new', revision: 1 }) }
+    })
+
+    await renderScreen('sources/new', onRefresh)
+    const fileBtn = await vi.waitFor(() => {
+      const btn = [...container.querySelectorAll('button')].find((b) => b.textContent.includes('mod.py'))
+      expect(btn).toBeDefined()
+      return btn
+    })
+    await act(async () => fileBtn.click())
+    await vi.waitFor(() => expect(container.querySelector('#python-code').value).toBe('def mod(): return 42'))
+    expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+
+    // Now test getPythonSource second 401 -> onExpire(refreshed)
+    onRefresh.mockClear()
+    onExpire.mockClear()
+    fetchMock.mockImplementation(async (url, options) => {
+      if (url.endsWith('/sources') && (!options?.method || options.method === 'GET')) {
+        return { ok: true, json: async () => [{ id: 's-2', filename: 'mod2.py', current_revision: 1 }] }
+      }
+      if (url.includes('/sources/s-2')) return { ok: false, status: 401 }
+      return { ok: true, json: async () => [] }
+    })
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    await renderScreen('sources/new', onRefresh)
+    const fileBtn2 = await vi.waitFor(() => {
+      const btn = [...container.querySelectorAll('button')].find((b) => b.textContent.includes('mod2.py'))
+      expect(btn).toBeDefined()
+      return btn
+    })
+    await act(async () => fileBtn2.click())
+    await vi.waitFor(() => expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed))
+
+    // Synchronous double-submit guard on createPythonSource
+    let finishPost
+    fetchMock.mockImplementation(async (_url, options) => {
+      if (options?.method === 'POST') {
+        return new Promise((resolve) => {
+          finishPost = () => resolve({ ok: true, json: async () => ({ source_id: 's-once', revision: 1, functions: [] }) })
+        })
+      }
+      return { ok: true, json: async () => [] }
+    })
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    await renderScreen('sources/new', onRefresh)
+    await act(async () => typeInto(container.querySelector('#python-code'), 'def once(): pass'))
+    const form = container.querySelector('form')
+    await act(async () => {
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(fetchMock.mock.calls.filter(([, opts]) => opts?.method === 'POST')).toHaveLength(1)
+    await act(async () => finishPost())
   })
 })

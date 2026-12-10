@@ -315,6 +315,17 @@ describe('Quality Evaluation & Visualization Components (UC-10)', () => {
       expect(container.textContent).toContain('Network Disabled · Read-only Rootfs')
       expect(container.textContent).toContain('without simulated or fabricated runtime scores')
     })
+
+    it('renders Not recorded instead of hardcoded fallback hashes or dataset names when provenance fields are absent', async () => {
+      await act(async () => {
+        root.render(<ProvenanceAuditCard execution={{ id: 'exec-bare', status: 'COMPLETED' }} />)
+      })
+
+      expect(container.textContent).toContain('Not recorded')
+      expect(container.textContent).not.toContain('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
+      expect(container.textContent).not.toContain('HumanEval Benchmarks')
+      expect(container.textContent).not.toContain('snap-202611-001')
+    })
   })
 
   describe('QualityEvaluationView (Full UC-10 Suite)', () => {

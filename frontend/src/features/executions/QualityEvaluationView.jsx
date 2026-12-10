@@ -3,7 +3,15 @@ import { MutationVisualizationCard } from './MutationVisualizationCard'
 import { AssertionQualityCard } from './AssertionQualityCard'
 import { ProvenanceAuditCard } from './ProvenanceAuditCard'
 
-export function QualityEvaluationView({ execution, onInspectCase }) {
+export function QualityEvaluationView({
+  execution,
+  projectId,
+  runId,
+  session,
+  onRefresh,
+  onExpire,
+  onInspectCase,
+}) {
   if (!execution) return null
 
   const metrics = execution.metrics || {}
@@ -59,6 +67,11 @@ export function QualityEvaluationView({ execution, onInspectCase }) {
         assertionScore={metrics.assertion_score}
         assertionDetails={assertionDetails}
         testCases={execution.cases}
+        projectId={projectId}
+        runId={runId}
+        session={session}
+        onRefresh={onRefresh}
+        onExpire={onExpire}
         onInspectCase={onInspectCase}
       />
 

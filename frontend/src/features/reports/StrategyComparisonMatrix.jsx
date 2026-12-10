@@ -17,6 +17,7 @@ export function StrategyComparisonMatrix({
     baselineLabel = 'L1: Zero-shot',
     bestPerformers = {},
   } = comparison
+  const visibleStrategies = strategies.filter((s) => s.isSelected !== false)
 
   const renderDelta = (delta, isBaseline, unit = 'pp') => {
     if (isBaseline) {
@@ -119,7 +120,7 @@ export function StrategyComparisonMatrix({
               onChange={(e) => onBaselineChange(e.target.value)}
               className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-200 focus:border-indigo-500 focus:outline-none"
             >
-              {strategies.map((s) => (
+              {visibleStrategies.map((s) => (
                 <option key={s.key} value={s.key}>
                   {s.label} ({s.runCount} runs)
                 </option>
@@ -156,7 +157,7 @@ export function StrategyComparisonMatrix({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800/80">
-            {strategies.map((strategy) => {
+            {visibleStrategies.map((strategy) => {
               const isBaseline = strategy.key === baselineKey
 
               return (
@@ -206,6 +207,19 @@ export function StrategyComparisonMatrix({
                     <div className="mt-0.5 text-[11px] text-slate-400 font-mono">
                       {strategy.totalCases} cases ({strategy.passedCases} passed)
                     </div>
+                    {((strategy.failedRunCount || 0) > 0 || (strategy.timeoutRunCount || 0) > 0) && (
+                      <div
+                        data-testid={`excluded-runs-${strategy.key}`}
+                        className="mt-0.5 text-[10px] font-mono text-amber-300/90"
+                      >
+                        {[
+                          (strategy.failedRunCount || 0) > 0 ? `${strategy.failedRunCount} failed` : null,
+                          (strategy.timeoutRunCount || 0) > 0 ? `${strategy.timeoutRunCount} timeout` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                    )}
                   </td>
 
                   {/* Pass Rate & Delta */}

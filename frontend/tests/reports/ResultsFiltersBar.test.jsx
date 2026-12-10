@@ -155,14 +155,16 @@ describe('ResultsFiltersBar component (FR-RPT-003)', () => {
     expect(handleResetFilters).toHaveBeenCalled()
   })
 
-  it('triggers onExportCSV and onExportJSON when export buttons are clicked', async () => {
+  it('triggers onExportCSV, onExportComparisonCSV, and onExportJSON when export buttons are clicked', async () => {
     const handleExportCSV = vi.fn()
+    const handleExportComparisonCSV = vi.fn()
     const handleExportJSON = vi.fn()
     await act(async () => {
       root.render(
         <ResultsFiltersBar
           filters={defaultFilters}
           onExportCSV={handleExportCSV}
+          onExportComparisonCSV={handleExportComparisonCSV}
           onExportJSON={handleExportJSON}
           totalFiltered={5}
           totalUnfiltered={5}
@@ -171,7 +173,10 @@ describe('ResultsFiltersBar component (FR-RPT-003)', () => {
     })
 
     const csvBtn = container.querySelector('[data-testid="export-csv-btn"]')
+    const compCsvBtn = container.querySelector('[data-testid="export-comparison-csv-filters-btn"]')
     const jsonBtn = container.querySelector('[data-testid="export-json-btn"]')
+
+    expect(compCsvBtn.textContent).toContain('Filtered Strategy CSV')
 
     await act(async () => {
       csvBtn.click()
@@ -179,8 +184,32 @@ describe('ResultsFiltersBar component (FR-RPT-003)', () => {
     expect(handleExportCSV).toHaveBeenCalled()
 
     await act(async () => {
+      compCsvBtn.click()
+    })
+    expect(handleExportComparisonCSV).toHaveBeenCalled()
+
+    await act(async () => {
       jsonBtn.click()
     })
     expect(handleExportJSON).toHaveBeenCalled()
+  })
+
+  it('disables Filtered Strategy CSV when zero filtered runs match', async () => {
+    const handleExportComparisonCSV = vi.fn()
+    await act(async () => {
+      root.render(
+        <ResultsFiltersBar
+          filters={{ ...defaultFilters, status: 'FAILED' }}
+          onExportComparisonCSV={handleExportComparisonCSV}
+          totalFiltered={0}
+          totalUnfiltered={5}
+        />
+      )
+    })
+
+    const compCsvBtn = container.querySelector('[data-testid="export-comparison-csv-filters-btn"]')
+    expect(compCsvBtn).toBeTruthy()
+    expect(compCsvBtn.disabled).toBe(true)
+    expect(compCsvBtn.getAttribute('title')).toContain('0 filtered runs')
   })
 })

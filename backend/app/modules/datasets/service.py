@@ -9,10 +9,11 @@ import keyword
 import math
 import uuid
 
+import pydantic_core
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
-from app.modules.datasets.constants import CANONICAL_FIELDS, MAX_ROWS
+from app.modules.datasets.constants import CANONICAL_FIELDS, MAX_JSON_NESTING_DEPTH, MAX_ROWS
 from app.modules.datasets.csv_import import ParsedCsv, map_rows, parse_csv
 from app.modules.datasets.models import Dataset, DatasetVersion
 from app.modules.datasets.repository import DatasetRepository
@@ -21,20 +22,72 @@ from app.modules.sources.repository import SourceRepository
 from app.modules.sources.service import MAX_SOURCE_BYTES
 
 
+def _is_valid_utf8(value: str) -> bool:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _assert_valid_utf8_tree(value: object, *, max_depth: int = MAX_JSON_NESTING_DEPTH) -> None:
+    pending: list[tuple[int, object]] = [(0, value)]
+    active_containers: set[int] = set()
+    while pending:
+        depth, item = pending.pop()
+        if depth < 0 and isinstance(item, int):
+            active_containers.remove(item)
+            continue
+        if isinstance(item, str):
+            if not _is_valid_utf8(item):
+                raise ValueError("Invalid Unicode surrogate in dataset")
+        elif isinstance(item, float):
+            if not math.isfinite(item):
+                raise ValueError("Non-finite JSON number")
+        elif isinstance(item, (list, tuple)):
+            next_depth = depth + 1
+            if next_depth > max_depth:
+                raise ValueError("JSON nesting depth exceeds maximum")
+            obj_id = id(item)
+            if obj_id in active_containers:
+                raise ValueError("Circular reference detected")
+            active_containers.add(obj_id)
+            pending.append((-1, obj_id))
+            for elem in item:
+                pending.append((next_depth, elem))
+        elif isinstance(item, dict):
+            next_depth = depth + 1
+            if next_depth > max_depth:
+                raise ValueError("JSON nesting depth exceeds maximum")
+            obj_id = id(item)
+            if obj_id in active_containers:
+                raise ValueError("Circular reference detected")
+            active_containers.add(obj_id)
+            pending.append((-1, obj_id))
+            for key, val in item.items():
+                if isinstance(key, str) and not _is_valid_utf8(key):
+                    raise ValueError("Invalid Unicode surrogate in dataset")
+                pending.append((next_depth, val))
+
+
+def _assert_utf8_json_serializable(payload: object) -> None:
+    _assert_valid_utf8_tree(payload, max_depth=MAX_JSON_NESTING_DEPTH + 2)
+    try:
+        json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("Dataset contains invalid UTF-8 sequences") from exc
+    try:
+        pydantic_core.to_json(payload)
+    except pydantic_core.PydanticSerializationError as exc:
+        raise ValueError("Dataset payload is not JSON serializable") from exc
+
+
 def _strict_json(value: str):
     def reject_constant(_: str):
         raise ValueError("Non-finite JSON number")
 
     parsed = json.loads(value, parse_constant=reject_constant)
-    pending = [parsed]
-    while pending:
-        item = pending.pop()
-        if isinstance(item, float) and not math.isfinite(item):
-            raise ValueError("Non-finite JSON number")
-        if isinstance(item, list):
-            pending.extend(item)
-        elif isinstance(item, dict):
-            pending.extend(item.values())
+    _assert_valid_utf8_tree(parsed)
     return parsed
 
 
@@ -62,6 +115,9 @@ def validate_rows(input_rows: list[dict], *, reference_code: str | None = None, 
         if not isinstance(function_name, str) or not function_name.strip():
             reasons.append("function_name is required")
             function_name = None
+        elif not _is_valid_utf8(function_name):
+            reasons.append("function_name must be valid UTF-8")
+            function_name = None
         else:
             function_name = function_name.strip()
             if not function_name.isidentifier() or keyword.iskeyword(function_name):
@@ -69,6 +125,10 @@ def validate_rows(input_rows: list[dict], *, reference_code: str | None = None, 
         if task_id is not None:
             if not isinstance(task_id, str):
                 reasons.append("task_id must be a string")
+                task_id = None
+            elif not _is_valid_utf8(task_id):
+                reasons.append("task_id must be valid UTF-8")
+                task_id = None
             elif task_id.strip():
                 task_id = task_id.strip()
                 if task_id in seen_ids:
@@ -76,9 +136,19 @@ def validate_rows(input_rows: list[dict], *, reference_code: str | None = None, 
                 seen_ids.add(task_id)
             else:
                 task_id = None
+        clean_meta: dict[str, str | None] = {}
         for field in ("description", "task_title", "difficulty"):
-            if field in raw and raw[field] is not None and not isinstance(raw[field], str):
+            val = raw.get(field)
+            if val is None:
+                clean_meta[field] = None
+            elif not isinstance(val, str):
                 reasons.append(f"{field} must be a string")
+                clean_meta[field] = None
+            elif not _is_valid_utf8(val):
+                reasons.append(f"{field} must be valid UTF-8")
+                clean_meta[field] = None
+            else:
+                clean_meta[field] = val
         for field in ("expected_output", "input_data"):
             if field in raw and raw[field] is not None:
                 if not isinstance(raw[field], str):
@@ -98,11 +168,19 @@ def validate_rows(input_rows: list[dict], *, reference_code: str | None = None, 
             reasons.append("python_source must be a string")
             code = None
         code = code if code and code.strip() else None
+        invalid_code_utf8 = bool(code and not _is_valid_utf8(code))
+        if invalid_code_utf8:
+            reasons.append("python_source must be valid UTF-8")
+            code = None
         oversized_code = bool(code and len(code.encode("utf-8")) > MAX_SOURCE_BYTES)
         if oversized_code:
             reasons.append(f"python_source exceeds {MAX_SOURCE_BYTES} bytes")
-        source = code or reference_code
-        source_sha256 = hashlib.sha256(code.encode("utf-8")).hexdigest() if code and not oversized_code else reference_sha256
+        source = None if invalid_code_utf8 else (code or reference_code)
+        source_sha256 = (
+            hashlib.sha256(code.encode("utf-8")).hexdigest()
+            if code and not oversized_code
+            else (None if invalid_code_utf8 else reference_sha256)
+        )
         if source and not oversized_code:
             source_error = False
             if code:
@@ -114,10 +192,13 @@ def validate_rows(input_rows: list[dict], *, reference_code: str | None = None, 
                     source_error = True
             else:
                 if not reference_checked:
-                    try:
-                        reference_names = {item.name for item in inspect_python(source)}
-                    except SourcePolicyError as exc:
-                        reference_error = str(exc)
+                    if not _is_valid_utf8(source):
+                        reference_error = "reference_code must be valid UTF-8"
+                    else:
+                        try:
+                            reference_names = {item.name for item in inspect_python(source)}
+                        except SourcePolicyError as exc:
+                            reference_error = str(exc)
                     reference_checked = True
                 names = reference_names or set()
                 if reference_error:
@@ -131,9 +212,9 @@ def validate_rows(input_rows: list[dict], *, reference_code: str | None = None, 
             "row_number": number,
             "task_id": task_id,
             "function_name": function_name,
-            "description": raw.get("description"),
-            "task_title": raw.get("task_title"),
-            "difficulty": raw.get("difficulty"),
+            "description": clean_meta["description"],
+            "task_title": clean_meta["task_title"],
+            "difficulty": clean_meta["difficulty"],
             "expected_output": expected,
             "expected_output_provenance": expected_provenance,
             "input_data": input_data,
@@ -179,11 +260,15 @@ class DatasetService:
         allowed = CANONICAL_FIELDS | {"row_number"}
         if any(set(row) - allowed for row in rows):
             raise ValueError("Unknown CSV row field")
+        _assert_valid_utf8_tree(rows, max_depth=MAX_JSON_NESTING_DEPTH + 2)
         normalized = json.loads(json.dumps(rows, ensure_ascii=False, allow_nan=False))
+        _assert_valid_utf8_tree(normalized, max_depth=MAX_JSON_NESTING_DEPTH + 2)
         validated = validate_rows(normalized)
+        _assert_utf8_json_serializable(validated)
+        sha256 = _snapshot_hash(normalized, [], None, None)
         now = utcnow()
         dataset = Dataset(id=uuid.uuid4(), project_id=project_id, current_revision=1, created_at=now, updated_at=now)
-        version = DatasetVersion(id=uuid.uuid4(), dataset_id=dataset.id, revision=1, sha256=_snapshot_hash(normalized, [], None, None), input_rows=normalized, rows=validated, selected_rows=[], created_at=now)
+        version = DatasetVersion(id=uuid.uuid4(), dataset_id=dataset.id, revision=1, sha256=sha256, input_rows=normalized, rows=validated, selected_rows=[], created_at=now)
         self.db.add(dataset)
         self.db.flush()
         self.db.add(version)
@@ -203,9 +288,13 @@ class DatasetService:
         next_selected = selected if selected is not None else previous.selected_rows
         next_source_id = source_id if source_id is not None else previous.reference_source_id
         next_source_revision = source_revision if source_revision is not None else previous.reference_revision
-        dataset.current_revision += 1
+        _assert_utf8_json_serializable(next_rows)
+        _assert_utf8_json_serializable(previous.input_rows)
+        next_revision = dataset.current_revision + 1
+        sha256 = _snapshot_hash(previous.input_rows, next_selected, next_source_id, next_source_revision)
+        dataset.current_revision = next_revision
         dataset.updated_at = now
-        version = DatasetVersion(id=uuid.uuid4(), dataset_id=dataset.id, revision=dataset.current_revision, sha256=_snapshot_hash(previous.input_rows, next_selected, next_source_id, next_source_revision), input_rows=previous.input_rows, rows=next_rows, selected_rows=next_selected, reference_source_id=next_source_id, reference_revision=next_source_revision, created_at=now)
+        version = DatasetVersion(id=uuid.uuid4(), dataset_id=dataset.id, revision=next_revision, sha256=sha256, input_rows=previous.input_rows, rows=next_rows, selected_rows=next_selected, reference_source_id=next_source_id, reference_revision=next_source_revision, created_at=now)
         self.db.add(version)
         self.db.commit()
         return version

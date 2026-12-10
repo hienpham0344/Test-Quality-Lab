@@ -116,12 +116,13 @@ export function ResultsFiltersBar({
             <button
               type="button"
               onClick={onExportComparisonCSV}
+              disabled={totalFiltered === 0}
               data-testid="export-comparison-csv-filters-btn"
-              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white transition cursor-pointer"
-              title="Export strategy comparison to CSV"
+              className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white disabled:opacity-50 disabled:cursor-not-allowed transition cursor-pointer"
+              title={`Export strategy comparison for ${hasActiveFilters ? `${totalFiltered} filtered` : `all ${totalUnfiltered}`} runs to CSV (run-level provenance)`}
             >
               <FileSpreadsheet size={14} className="text-indigo-400" aria-hidden="true" />
-              <span>Strategy CSV</span>
+              <span>Filtered Strategy CSV</span>
             </button>
           )}
           <button

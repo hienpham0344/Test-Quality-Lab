@@ -23,11 +23,13 @@ from app.infrastructure.sandbox.policy import SandboxPolicy
 from app.infrastructure.sandbox.results import JUNIT_BEGIN, JUNIT_END
 from app.jobs import tasks
 from app.modules.audit.models import AuditEvent
+from app.modules.datasets.service import DatasetService
 from app.modules.execution import router as execution_router
 from app.modules.execution.models import Execution
 from app.modules.execution.service import ExecutionWorker
 from app.modules.generation.models import GenerationRun
 from app.modules.generation.service import GenerationExecutionService
+from app.modules.sources.service import SourceService
 from tests.integration.test_generation_retry_cancel import (  # noqa: F401 — fixture reuse
     _create_and_freeze_snapshot,
     gen_qa_api,
@@ -369,3 +371,163 @@ def test_trigger_can_override_the_frozen_source_and_dataset(exec_api):
     assert body["source_sha256"] and body["dataset_sha256"]
     missing = api["client"].post(url, json={"dataset_id": str(uuid.uuid4())})
     assert missing.status_code == 404 and missing.json()["detail"]["code"] == "NOT_FOUND"
+
+
+def test_trigger_explicit_generation_run_id_binds_selected_older_run(exec_api):
+    api = exec_api
+    client, proj_id = api["client"], api["proj_a_id"]
+    older_code = GOOD_TEST
+    newer_code = (
+        "from target import divide\n\n"
+        "def test_divide_new():\n    assert divide(8, 2) == 4.0\n"
+    )
+    older_run = _eligible_run(api, content=older_code, request_id="req-old")
+    newer_run = _eligible_run(api, content=newer_code, request_id="req-new")
+    assert older_run.id != newer_run.id
+    assert older_run.artifact_sha256 != newer_run.artifact_sha256
+
+    created = client.post(
+        f"/api/v1/projects/{proj_id}/executions",
+        json={"suite_name": "Older run suite", "generation_run_id": str(older_run.id)},
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["generation_run_id"] == str(older_run.id)
+    assert body["artifact_sha256"] == older_run.artifact_sha256
+    assert body["metrics"] is None
+
+
+@pytest.mark.parametrize("bad_status", ["FAILED", "CANCELLED", "QUEUED"])
+def test_trigger_rejects_non_completed_explicit_generation_run_id(exec_api, bad_status):
+    api = exec_api
+    run = _eligible_run(api, request_id=f"req-{bad_status.lower()}")
+    with Session(api["engine"]) as db:
+        db_run = db.get(GenerationRun, run.id)
+        assert db_run is not None
+        db_run.status = bad_status
+        db.commit()
+
+    resp = api["client"].post(
+        f"/api/v1/projects/{api['proj_a_id']}/executions",
+        json={"generation_run_id": str(run.id)},
+    )
+    assert resp.status_code == 422, resp.text
+    detail = resp.json()["detail"]
+    assert detail["code"] == "INPUT_INVALID"
+    assert "generation_run_id" in detail["fields"]
+
+
+def test_default_trigger_preserves_frozen_snapshot_after_source_and_dataset_edits(exec_api):
+    api = exec_api
+    client, proj_id = api["client"], api["proj_a_id"]
+    run = _eligible_run(api, request_id="req-frozen")
+
+    updated_src_code = (
+        "def divide(a: float, b: float) -> float:\n"
+        "    if b == 0:\n"
+        "        raise ValueError('zero')\n"
+        "    return (a / b) + 100\n"
+    ).encode("utf-8")
+    with Session(api["engine"]) as db:
+        new_src_ver = SourceService(db).add_version(
+            api["owner_a"], proj_id, api["src_a_id"], updated_src_code
+        )
+        assert new_src_ver is not None and new_src_ver.revision == 2
+        new_ds_ver = DatasetService(db).link_reference(
+            api["owner_a"], proj_id, api["ds_a_id"], api["src_a_id"], new_src_ver.revision
+        )
+        assert new_ds_ver is not None and new_ds_ver.revision > api["ds_a_rev"]
+        from app.modules.experiments.models import ExperimentSnapshot
+        snap = db.get(ExperimentSnapshot, run.snapshot_id)
+        assert snap is not None
+        frozen_source_sha = snap.source_sha256
+        frozen_source_rev = snap.source_revision
+        frozen_ds_sha = snap.dataset_sha256
+        frozen_ds_rev = snap.dataset_revision
+        frozen_code = snap.frozen_code
+
+    created = client.post(
+        f"/api/v1/projects/{proj_id}/executions",
+        json={"suite_name": "Frozen default", "generation_run_id": str(run.id)},
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["source_sha256"] == frozen_source_sha
+    assert body["source_name"] == f"Source r{frozen_source_rev}"
+    assert body["dataset_sha256"] == frozen_ds_sha
+    assert body["dataset_name"] == f"Dataset r{frozen_ds_rev}"
+    [oracle_row] = body["oracle"]["rows"]
+    assert oracle_row["provenance"]["dataset_sha256"] == frozen_ds_sha
+    assert oracle_row["provenance"]["reference_source_sha256"] == frozen_source_sha
+
+    staged_targets: list[str] = []
+
+    def capture_target(req: LaunchRequest, _cancel):
+        staged_targets.append((Path(req.workspace_host_path) / "target.py").read_text(encoding="utf-8"))
+        return LaunchResult(1, f"{JUNIT_BEGIN}{JUNIT_OK}{JUNIT_END}", "", 10)
+
+    finished = _work(api, body["id"], FakeLauncher(capture_target))
+    assert finished.status == "COMPLETED"
+    assert staged_targets == [frozen_code]
+
+
+def test_source_id_override_stages_overridden_code_and_respects_disabled_sandbox(exec_api):
+    api = exec_api
+    client, proj_id = api["client"], api["proj_a_id"]
+    run = _eligible_run(api, request_id="req-override")
+
+    override_code = (
+        "def divide(a: float, b: float) -> float:\n"
+        "    if b == 0:\n"
+        "        raise ValueError('zero')\n"
+        "    return (a / b) * 2.0\n"
+    )
+    later_code = (
+        "def divide(a: float, b: float) -> float:\n"
+        "    return 999.0\n"
+    )
+    with Session(api["engine"]) as db:
+        second_src = SourceService(db).create(api["owner_a"], proj_id, override_code.encode("utf-8"))
+        assert second_src is not None
+        second_src_id = second_src.source_id
+        override_sha = second_src.sha256
+
+    url = f"/api/v1/projects/{proj_id}/executions"
+    created = client.post(
+        url,
+        json={"generation_run_id": str(run.id), "source_id": str(second_src_id)},
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["source_id"] == str(second_src_id)
+    assert body["source_sha256"] == override_sha
+    [oracle_row] = body["oracle"]["rows"]
+    assert oracle_row["provenance"]["reference_source_sha256"] == override_sha
+
+    # Advance the overridden source to revision 2 before the worker runs;
+    # worker must still stage revision 1 matching execution.source_revision / source_sha256.
+    with Session(api["engine"]) as db:
+        SourceService(db).add_version(
+            api["owner_a"], proj_id, second_src_id, later_code.encode("utf-8")
+        )
+
+    staged_targets: list[str] = []
+
+    def capture_target(req: LaunchRequest, _cancel):
+        staged_targets.append((Path(req.workspace_host_path) / "target.py").read_text(encoding="utf-8"))
+        return LaunchResult(1, f"{JUNIT_BEGIN}{JUNIT_OK}{JUNIT_END}", "", 12)
+
+    finished = _work(api, body["id"], FakeLauncher(capture_target))
+    assert finished.status == "COMPLETED"
+    assert staged_targets == [override_code]
+
+    # Disabled launcher still fails closed before any disk writes even on source_id override
+    blocked_req = client.post(
+        url,
+        json={"generation_run_id": str(run.id), "source_id": str(second_src_id)},
+    )
+    assert blocked_req.status_code == 201
+    blocked = _work(api, blocked_req.json()["id"])
+    assert blocked.status == "BLOCKED"
+    assert blocked.error_info["code"] == "SANDBOX_DISABLED"
+    assert not any(Path(api["settings"].sandbox_workdir).iterdir())

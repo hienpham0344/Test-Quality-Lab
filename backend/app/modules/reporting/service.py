@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
-from typing import Literal
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Literal
 
 from sqlalchemy.orm import Session
 
@@ -11,6 +14,8 @@ from app.core.clock import utcnow
 from app.core.config import get_settings
 from app.core.exceptions import AppError, ErrorCode
 from app.core.logging import redact_secrets
+from app.infrastructure.queue import artifact_cleanup as artifact_cleanup_queue
+from app.modules.audit.cleanup import ArtifactCleanupRepository
 from app.modules.audit.service import AuditAction, AuditService
 from app.modules.projects.repository import ProjectRepository
 from app.modules.reporting.csv_export import (
@@ -168,13 +173,24 @@ def _collapse_provenance_int_or_str(values: list[int | None]) -> int | str | Non
     return "MIXED"
 
 
+_logger = logging.getLogger(__name__)
+_UNSET = object()
+
+
 class ReportingService:
-    def __init__(self, db: Session, *, artifact_dir: str | None = None) -> None:
+    def __init__(
+        self,
+        db: Session,
+        *,
+        artifact_dir: str | None = None,
+        enqueue_cleanup_fn: Callable[[list[uuid.UUID]], Any] | None | object = _UNSET,
+    ) -> None:
         self.db = db
         self.repo = ReportingRepository(db)
         self.projects = ProjectRepository(db)
         self.audit = AuditService(db)
         self.artifact_dir = artifact_dir if artifact_dir is not None else get_settings().artifact_dir
+        self._enqueue_cleanup_fn = enqueue_cleanup_fn
 
     def _require_project(self, owner_id: uuid.UUID, project_id: uuid.UUID) -> None:
         if self.projects.get(owner_id, project_id) is None:
@@ -241,6 +257,7 @@ class ReportingService:
         syn = _metric_display(run.syntax_validity_state, run.syntax_validity_value)
         return ReportRunItemOutput(
             id=run.id,
+            generation_run_id=run.generation_run_id,
             project_id=run.project_id,
             snapshot_id=run.snapshot_id,
             snapshot_sha256=run.snapshot_sha256,
@@ -250,6 +267,12 @@ class ReportingService:
             dataset_id=run.dataset_id,
             dataset_name=redact_secrets(run.dataset_name) if run.dataset_name else None,
             dataset_sha256=run.dataset_sha256,
+            dataset_revision=run.dataset_revision,
+            frozen_selected_rows=(
+                list(run.frozen_selected_rows) if run.frozen_selected_rows is not None else None
+            ),
+            frozen_parameters=dict(run.frozen_parameters) if run.frozen_parameters is not None else None,
+            condition_key=run.condition_key,
             suite_name=redact_secrets(run.suite_name),
             function_name=run.function_name,
             provider=run.provider,
@@ -572,7 +595,7 @@ class ReportingService:
             if norm_strategy != "ALL" and _normalize_strategy_code(r.strategy) != norm_strategy:
                 continue
 
-            if norm_model is not None and norm_model not in r.model.lower():
+            if norm_model is not None and r.model.strip().lower() != norm_model:
                 continue
 
             if norm_quality != "ALL":
@@ -777,17 +800,51 @@ class ReportingService:
         if not found:
             raise AppError(ErrorCode.NOT_FOUND, "Run result not found")
 
-        # Validate ALL referenced artifact paths BEFORE mutating DB or unlinking files
-        safe_targets = [
-            resolve_safe_artifact_path(self.artifact_dir, rel) for rel in relpaths
-        ]
-        for resolved in safe_targets:
-            if resolved.exists() and resolved.is_file():
-                resolved.unlink()
+        # Validate ALL referenced artifact paths BEFORE mutating DB or enqueueing cleanup
+        effective_dir = Path(str(self.artifact_dir))
+        if effective_dir.is_symlink():
+            raise AppError(ErrorCode.ACCESS_DENIED, "Symlinked artifact_dir root is forbidden")
+        artifact_root = effective_dir.resolve()
+        project_prefix = f"{project_id}/"
+        for rel in relpaths:
+            resolved = resolve_safe_artifact_path(artifact_root, rel)
+            raw_parts = Path(rel).parts
+            if (
+                not rel.startswith(project_prefix)
+                or not raw_parts
+                or raw_parts[0] != str(project_id)
+                or not resolved.is_relative_to(artifact_root / str(project_id))
+            ):
+                raise AppError(ErrorCode.ACCESS_DENIED, "Artifact path escapes project root")
 
+        enqueue_result = ArtifactCleanupRepository(self.db).enqueue_paths(
+            project_id,
+            relpaths,
+            reason="run_deleted",
+            run_id=run_id,
+        )
         self.repo.delete_run_records(project_id, run_id)
         self.audit.record(AuditAction.REPORT_RESULT_DELETED, owner_id)
-        self.db.commit()
+        try:
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+
+        if enqueue_result.dispatch_ids and self._enqueue_cleanup_fn is not None:
+            dispatch_fn = (
+                artifact_cleanup_queue.enqueue_artifact_cleanup
+                if self._enqueue_cleanup_fn is _UNSET
+                else self._enqueue_cleanup_fn
+            )
+            try:
+                dispatch_fn(enqueue_result.dispatch_ids)  # type: ignore[operator]
+            except Exception as exc:  # noqa: BLE001 — durable outbox already committed; Beat sweep recovers
+                _logger.warning(
+                    "Post-commit artifact cleanup dispatch failed for project %s: %s",
+                    project_id,
+                    redact_secrets(f"{type(exc).__name__}: {exc}"),
+                )
 
         remaining = self.repo.list_unified_runs(project_id)
         return self._compute_summary_from_runs(project_id, remaining)

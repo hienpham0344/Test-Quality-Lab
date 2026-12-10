@@ -9,5 +9,6 @@ celery_app.conf.update(task_serializer="json", accept_content=["json"], result_s
 celery_app.conf.beat_schedule = {
     "auth-cleanup-expired": {"task": "auth.cleanup_expired", "schedule": crontab(hour=3, minute=0)},
     "execution-recover-stale": {"task": "execution.recover_stale", "schedule": crontab(minute="*/5")},
+    "artifact-sweep-cleanup": {"task": "artifact.sweep_cleanup", "schedule": crontab(minute="*/2")},
 }
 celery_app.autodiscover_tasks(["app.jobs"])

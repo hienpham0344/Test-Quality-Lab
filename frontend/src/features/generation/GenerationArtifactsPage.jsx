@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { AlertTriangle, Braces, Copy, Download, FileCode2, Info, ListChecks, RefreshCw } from 'lucide-react'
 import { Link, useParams } from 'react-router-dom'
 import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
 import { downloadBlob } from '../reports/report-metrics'
-import { getGenerationArtifacts } from '../../services/api'
+import { AuthApiError, getGenerationArtifacts, withSessionRefresh } from '../../services/api'
 
 const buttonClass = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-700 px-4 text-sm font-medium text-slate-200 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-300'
 
@@ -146,18 +146,31 @@ function ResponseDetails({ metadata }) {
   )
 }
 
-export function GenerationArtifactsPage({ session, onExpire }) {
+export function GenerationArtifactsPage({ session, onExpire, onRefresh }) {
   const { projectId, runId } = useParams()
   const query = useQuery({
     queryKey: ['private', 'generation-artifacts', projectId, runId],
-    queryFn: ({ signal }) => getGenerationArtifacts(session.accessToken, projectId, runId, signal),
+    queryFn: async ({ signal }) => {
+      let attemptedSession = session
+      const refreshSession = onRefresh && (async (staleSession) => {
+        const refreshed = await onRefresh(staleSession)
+        if (refreshed?.accessToken) attemptedSession = refreshed
+        return refreshed
+      })
+      try {
+        return await withSessionRefresh(session, refreshSession, (token) =>
+          getGenerationArtifacts(token, projectId, runId, signal)
+        )
+      } catch (error) {
+        if (error instanceof AuthApiError && error.status === 401) onExpire?.(attemptedSession)
+        throw error
+      }
+    },
+    enabled: Boolean(session?.accessToken && projectId && runId),
     retry: false,
     gcTime: 0,
   })
   const status = query.error?.status
-  useEffect(() => {
-    if (status === 401) onExpire(session)
-  }, [status, session, onExpire])
 
   const errorMessage = {
     403: 'You do not have permission to view these artifacts.',
@@ -184,9 +197,19 @@ export function GenerationArtifactsPage({ session, onExpire }) {
       )}
       {query.isSuccess && (
         <div className="space-y-4">
-          <p className="text-sm text-slate-300">
-            Status: <span data-testid="run-status" className="font-semibold text-slate-100">{query.data.status}</span>
-          </p>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-sm text-slate-300">
+              Status: <span data-testid="run-status" className="font-semibold text-slate-100">{query.data.status}</span>
+            </p>
+            {query.data.status === 'COMPLETED' && query.data.validation?.eligible === true && (
+              <Link
+                to={`/projects/${encodeURIComponent(projectId)}/executions?runId=${encodeURIComponent(runId)}`}
+                className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 text-sm font-medium text-white hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-indigo-300"
+              >
+                Run in Executions
+              </Link>
+            )}
+          </div>
           {query.data.error && <RunErrorPanel error={query.data.error} />}
           {query.data.validation && <ValidationPanel validation={query.data.validation} />}
           {query.data.response_metadata && <ResponseDetails metadata={query.data.response_metadata} />}

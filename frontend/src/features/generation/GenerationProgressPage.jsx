@@ -1,6 +1,6 @@
 import { ListSkeleton } from '../../components/common/ListSkeleton'
 import { Activity, AlertCircle, Play, RefreshCw } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
@@ -135,8 +135,13 @@ function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
   const [searchParams] = useSearchParams()
   const [starting, setStarting] = useState(false)
   const [feedback, setFeedback] = useState(null)
+  const [expired, setExpired] = useState(false)
   const submitting = useRef(false)
   const [requestIds, setRequestIds] = useState(() => new Map())
+
+  useEffect(() => {
+    if (session?.accessToken) setExpired(false)
+  }, [session?.accessToken])
 
   async function requestAuthed(call) {
     let attemptedSession = session
@@ -148,7 +153,10 @@ function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
     try {
       return await withSessionRefresh(session, refreshSession, call)
     } catch (error) {
-      if (error instanceof AuthApiError && error.status === 401) onExpire?.(attemptedSession)
+      if (error instanceof AuthApiError && error.status === 401) {
+        setExpired(true)
+        onExpire?.(attemptedSession)
+      }
       throw error
     }
   }
@@ -156,13 +164,15 @@ function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
   const query = useQuery({
     queryKey: ['private', 'generation', projectId],
     queryFn: ({ signal }) => requestAuthed((token) => getGenerationProgress(token, projectId, signal)),
-    refetchInterval: ({ state }) => paused || [401, 403, 404, 501].includes(state.error?.status) ? false : 5000,
-    refetchOnWindowFocus: !paused,
-    refetchOnReconnect: !paused,
+    enabled: Boolean(session?.accessToken && projectId) && !expired,
+    refetchInterval: ({ state }) =>
+      expired || paused || [401, 403, 404, 501].includes(state.error?.status) ? false : 5000,
+    refetchOnWindowFocus: !expired && !paused,
+    refetchOnReconnect: !expired && !paused,
     retry: false,
     gcTime: 0,
   })
-  const expired = query.error instanceof AuthApiError && query.error.status === 401
+  const isAuthExpired = expired || (query.error instanceof AuthApiError && query.error.status === 401)
 
   const dashboard = query.data
   const runs = dashboard?.runs ?? []
@@ -251,7 +261,7 @@ function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
         )} />
 
       {query.isPending && <ListSkeleton label="Loading generation progress…" columns={5} className="rounded-xl border border-slate-800 bg-slate-900" />}
-      {query.isError && !expired && (
+      {query.isError && !isAuthExpired && (
         <p role="alert" className="flex items-start gap-2 rounded-lg border border-rose-800/70 bg-rose-950/40 p-3 text-sm text-rose-200">
           <AlertCircle size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
           {dashboard ? 'Could not refresh progress. Showing last confirmed statuses.' :
@@ -261,7 +271,7 @@ function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
         </p>
       )}
 
-      {dashboard && !expired && (
+      {dashboard && !isAuthExpired && (
         <>
           <section className="grid gap-5 rounded-xl border border-slate-800 bg-slate-900 p-4 sm:p-5 lg:grid-cols-[minmax(0,1fr)_19rem]">
             <form onSubmit={launch} className="min-w-0 space-y-3">
@@ -355,10 +365,21 @@ function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
                             ) : <span className="text-slate-400">—</span>}
                           </td>
                           <td className="whitespace-nowrap px-4 py-3">
-                            <Link to={`runs/${encodeURIComponent(run.id)}`} aria-label={`View artifacts for run ${run.id}`}
-                              className="inline-flex min-h-8 items-center rounded text-indigo-300 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-300">
-                              View artifacts
-                            </Link>
+                            <div className="flex flex-wrap items-center gap-3">
+                              <Link to={`runs/${encodeURIComponent(run.id)}`} aria-label={`View artifacts for run ${run.id}`}
+                                className="inline-flex min-h-8 items-center rounded text-indigo-300 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-300">
+                                View artifacts
+                              </Link>
+                              {run.status === 'COMPLETED' && run.artifact_eligible === true && (
+                                <Link
+                                  to={`/projects/${encodeURIComponent(projectId)}/executions?runId=${encodeURIComponent(run.id)}`}
+                                  aria-label={`Run execution for run ${run.id}`}
+                                  className="inline-flex min-h-8 items-center rounded text-emerald-300 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-300"
+                                >
+                                  Run execution
+                                </Link>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       )

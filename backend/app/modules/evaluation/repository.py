@@ -24,6 +24,14 @@ _GENERATION_RUNS_TABLE = sa.table(
     sa.column("error_info", JSON),
 )
 
+_EXECUTIONS_TABLE = sa.table(
+    "executions",
+    sa.column("id", Uuid(as_uuid=True)),
+    sa.column("project_id", Uuid(as_uuid=True)),
+    sa.column("generation_run_id", Uuid(as_uuid=True)),
+    sa.column("source_sha256", String),
+)
+
 
 class EvaluationRepository:
     def __init__(self, db: Session) -> None:
@@ -40,6 +48,21 @@ class EvaluationRepository:
 
     def has_generation_runs_table(self) -> bool:
         return bool(sa.inspect(self.db.connection()).has_table("generation_runs"))
+
+    def has_executions_table(self) -> bool:
+        return bool(sa.inspect(self.db.connection()).has_table("executions"))
+
+    def lookup_execution(self, execution_id: uuid.UUID) -> dict[str, Any] | None:
+        if not self.has_executions_table():
+            return None
+        stmt = select(
+            _EXECUTIONS_TABLE.c.id,
+            _EXECUTIONS_TABLE.c.project_id,
+            _EXECUTIONS_TABLE.c.generation_run_id,
+            _EXECUTIONS_TABLE.c.source_sha256,
+        ).where(_EXECUTIONS_TABLE.c.id == execution_id)
+        row = self.db.execute(stmt).mappings().first()
+        return dict(row) if row is not None else None
 
     def lookup_generation_run(self, run_id: uuid.UUID) -> dict[str, Any] | None:
         if not self.has_generation_runs_table():

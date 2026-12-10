@@ -30,7 +30,7 @@ export function StrategyComparisonCharts({
   const [hoveredItem, setHoveredItem] = useState(null) // { strategy, metricKey, value, x, y }
 
   // Filter evaluated strategies
-  const evaluatedStrategies = strategies.filter((s) => s.isSelected && s.runCount > 0)
+  const evaluatedStrategies = strategies.filter((s) => s.isSelected !== false && s.runCount > 0)
 
   // Radar Axes
   const RADAR_AXES = [
@@ -42,7 +42,7 @@ export function StrategyComparisonCharts({
   ]
 
   // Find max cases for radar normalization
-  const maxCasesAcross = Math.max(...strategies.map((s) => s.totalCases || 1), 1)
+  const maxCasesAcross = Math.max(...evaluatedStrategies.map((s) => s.totalCases || 1), 1)
 
   // Chart dimensions for SVG
   const width = 760

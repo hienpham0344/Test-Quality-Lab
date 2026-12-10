@@ -476,4 +476,36 @@ describe('Experiment setup wizard', () => {
     await act(async () => button('Retry').click())
     await vi.waitFor(() => expect(onExpire).toHaveBeenCalledWith(session))
   })
+
+  it('calls onExpire with refreshed session when query-level retry returns 401', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    fetchMock.mockImplementation(async (url) => {
+      if (url.endsWith('/sources')) return new Response(null, { status: 401 })
+      if (url.endsWith('/datasets')) return Response.json([{ id: 'dataset-1', name: 'Sample', current_revision: 1, valid_rows: 1 }])
+      if (url.endsWith('/ai-providers')) return Response.json([{ id: 'provider-1', name: 'Groq', models: ['m1'] }])
+      if (url.endsWith('/ai-configs')) return Response.json([])
+      return Response.json({})
+    })
+
+    await renderWizard('/projects/project-1/experiments/new', onRefresh)
+
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+    })
+  })
+
+  it('calls onExpire with refreshed session when draft query retry returns 401', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    intercept('/experiments/draft-1', () => new Response(null, { status: 401 }))
+
+    await renderWizard('/projects/project-1/experiments/new?experiment=draft-1', onRefresh)
+
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+    })
+  })
 })

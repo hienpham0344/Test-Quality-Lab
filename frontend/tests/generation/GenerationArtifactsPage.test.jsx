@@ -30,13 +30,13 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function renderViewer() {
+async function renderViewer(onRefresh) {
   await act(async () => root.render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={['/projects/project%20one/generation/runs/run%3F1']}>
         <Routes>
           <Route path="/projects/:projectId/generation/runs/:runId"
-            element={<GenerationArtifactsPage session={session} onExpire={onExpire} />} />
+            element={<GenerationArtifactsPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -133,5 +133,81 @@ describe('Generation artifacts (#43)', () => {
     await renderViewer()
     await vi.waitFor(() => expect(onExpire).toHaveBeenCalledWith(session))
     expect(container.querySelector('code')).toBeNull()
+  })
+
+  it('refreshes 401 once and displays artifacts on retry', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    fetchMock.mockImplementation(async (_url, opts) => (
+      opts?.headers?.Authorization === 'Bearer refreshed-token'
+        ? Response.json({ raw_response: 'raw ok', parsed_test: 'def test_refreshed(): pass' })
+        : new Response(null, { status: 401 })
+    ))
+
+    await renderViewer(onRefresh)
+
+    await vi.waitFor(() => expect(container.querySelector('[aria-labelledby=parsed-test] code')?.textContent).toBe('def test_refreshed(): pass'))
+    expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+    expect(onExpire).not.toHaveBeenCalled()
+  })
+
+  it('calls onExpire with refreshed session when retried artifact fetch still returns 401', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    fetchMock.mockResolvedValue(new Response(null, { status: 401 }))
+
+    await renderViewer(onRefresh)
+
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+    })
+    expect(container.querySelector('code')).toBeNull()
+  })
+
+  it('renders Run in Executions link only when COMPLETED and validation.eligible is true (FE-05)', async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        status: 'COMPLETED',
+        raw_response: 'raw',
+        parsed_test: 'def test_ok(): assert True',
+        error: null,
+        validation: {
+          eligible: true,
+          stages: {
+            generated: 'PASSED',
+            parsed: 'PASSED',
+            syntax_valid: 'PASSED',
+            structure_valid: 'PASSED',
+            target_linked: 'PASSED',
+            collected: 'PASSED',
+            executable: 'NOT_VERIFIED',
+          },
+        },
+      }),
+    )
+
+    await renderViewer()
+
+    await vi.waitFor(() => {
+      expect(container.querySelector('a[href="/projects/project%20one/executions?runId=run%3F1"]')).not.toBeNull()
+    })
+
+    // Ineligible completed run must NOT show the link
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        status: 'COMPLETED',
+        raw_response: 'raw',
+        parsed_test: 'def test_bad(): pass',
+        error: null,
+        validation: { eligible: false, stages: {} },
+      }),
+    )
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    client.clear()
+    await renderViewer()
+    await vi.waitFor(() => expect(container.querySelector('[data-testid=run-status]')?.textContent).toBe('COMPLETED'))
+    expect(container.querySelector('a[href*="/executions?runId="]')).toBeNull()
   })
 })

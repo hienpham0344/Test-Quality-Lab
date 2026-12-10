@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,9 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.exceptions import AppError, ErrorCode
+from app.core.logging import redact_secrets
+from app.infrastructure.queue import artifact_cleanup as artifact_cleanup_queue
+from app.modules.audit.cleanup import ArtifactCleanupRepository
 from app.modules.audit.service import AuditAction, AuditService
 from app.modules.datasets.models import Dataset, DatasetVersion
 from app.modules.datasets.service import _snapshot_hash as compute_dataset_sha256
@@ -65,11 +70,16 @@ class IntegrityReportOutput(BaseModel):
         return getattr(self, key)
 
 
+_logger = logging.getLogger(__name__)
+_UNSET = object()
+
+
 class OrphanCleanupOutput(BaseModel):
     project_id: uuid.UUID
     dry_run: bool
     scanned_files: int
-    deleted_count: int
+    deleted_count: int = 0
+    queued_count: int = 0
     orphan_files: list[str]
 
     def __getitem__(self, key: str) -> Any:
@@ -299,6 +309,7 @@ def cleanup_orphan_artifacts(
     artifact_dir: str | Path | None = None,
     *,
     dry_run: bool = False,
+    enqueue_cleanup_fn: Callable[[list[uuid.UUID]], Any] | None | object = _UNSET,
 ) -> OrphanCleanupOutput:
     if ProjectRepository(db).get(owner_id, project_id) is None:
         raise AppError(ErrorCode.NOT_FOUND, "Project not found")
@@ -322,26 +333,56 @@ def cleanup_orphan_artifacts(
     orphan_paths = [f for f in all_files if f not in referenced_resolved]
     orphan_relpaths = [f.relative_to(artifact_root).as_posix() for f in orphan_paths]
 
-    deleted_count = 0
+    queued_count = 0
     if not dry_run:
-        for orphan_file in orphan_paths:
-            orphan_file.unlink()
-            deleted_count += 1
+        enqueue_result = ArtifactCleanupRepository(db).enqueue_paths(
+            project_id,
+            orphan_relpaths,
+            reason="orphan_cleanup",
+            run_id=None,
+        )
+        queued_count = enqueue_result.newly_queued
         AuditService(db).record(AuditAction.SYSTEM_ARTIFACT_CLEANUP, owner_id)
-        db.commit()
+        try:
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+
+        if enqueue_result.dispatch_ids and enqueue_cleanup_fn is not None:
+            dispatch_fn = (
+                artifact_cleanup_queue.enqueue_artifact_cleanup
+                if enqueue_cleanup_fn is _UNSET
+                else enqueue_cleanup_fn
+            )
+            try:
+                dispatch_fn(enqueue_result.dispatch_ids)  # type: ignore[operator]
+            except Exception as exc:  # noqa: BLE001 — durable outbox already committed; Beat sweep recovers
+                _logger.warning(
+                    "Post-commit orphan cleanup dispatch failed for project %s: %s",
+                    project_id,
+                    redact_secrets(f"{type(exc).__name__}: {exc}"),
+                )
 
     return OrphanCleanupOutput(
         project_id=project_id,
         dry_run=dry_run,
         scanned_files=len(all_files),
-        deleted_count=deleted_count,
+        deleted_count=0,
+        queued_count=queued_count,
         orphan_files=orphan_relpaths,
     )
 
 
 class IntegrityService:
-    def __init__(self, db: Session) -> None:
+    def __init__(
+        self,
+        db: Session,
+        *,
+        enqueue_cleanup_fn: Callable[[list[uuid.UUID]], Any] | None | object = _UNSET,
+    ) -> None:
         self.db = db
+        self._enqueue_cleanup_fn = enqueue_cleanup_fn
 
     def verify_project_integrity(
         self,
@@ -360,5 +401,10 @@ class IntegrityService:
         dry_run: bool = False,
     ) -> OrphanCleanupOutput:
         return cleanup_orphan_artifacts(
-            self.db, owner_id, project_id, artifact_dir, dry_run=dry_run
+            self.db,
+            owner_id,
+            project_id,
+            artifact_dir,
+            dry_run=dry_run,
+            enqueue_cleanup_fn=self._enqueue_cleanup_fn,
         )

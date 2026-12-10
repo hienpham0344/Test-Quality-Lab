@@ -1,18 +1,30 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
-import { listDatasets, listProjectExperiments, listPythonSources, withSessionRefresh } from '../../services/api'
+import { AuthApiError, listDatasets, listProjectExperiments, listPythonSources, withSessionRefresh } from '../../services/api'
 
-export function ProjectSummary({ project, session, onRefresh }) {
+export function ProjectSummary({ project, session, onRefresh, onExpire }) {
   const id = project.id
   const path = `/projects/${encodeURIComponent(id)}`
-  const auth = (request) => withSessionRefresh(session, onRefresh, request)
   const summary = useQuery({
     queryKey: ['private', 'project-summary', id],
-    queryFn: async ({ signal }) => Promise.allSettled([
-      auth((token) => listPythonSources(token, id, signal)),
-      auth((token) => listDatasets(token, id, signal)),
-      auth((token) => listProjectExperiments(token, id, { order: 'desc', limit: 1 }, signal)),
-    ]),
+    queryFn: async ({ signal }) => {
+      let attemptedSession = session
+      const refreshSession = onRefresh && (async (staleSession) => {
+        const refreshed = await onRefresh(staleSession)
+        if (refreshed?.accessToken) attemptedSession = refreshed
+        return refreshed
+      })
+      const auth = (request) => withSessionRefresh(session, refreshSession, request)
+      const results = await Promise.allSettled([
+        auth((token) => listPythonSources(token, id, signal)),
+        auth((token) => listDatasets(token, id, signal)),
+        auth((token) => listProjectExperiments(token, id, { order: 'desc', limit: 1 }, signal)),
+      ])
+      if (results.some((item) => item.status === 'rejected' && item.reason instanceof AuthApiError && item.reason.status === 401)) {
+        onExpire?.(attemptedSession)
+      }
+      return results
+    },
     retry: false,
     gcTime: 0,
   })

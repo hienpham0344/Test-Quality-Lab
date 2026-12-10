@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -94,6 +94,7 @@ class RunMetricsOutput(BaseModel):
 
 class ReportRunItemOutput(BaseModel):
     id: uuid.UUID
+    generation_run_id: uuid.UUID | None = None
     project_id: uuid.UUID
     snapshot_id: uuid.UUID | None
     snapshot_sha256: str | None
@@ -103,6 +104,10 @@ class ReportRunItemOutput(BaseModel):
     dataset_id: uuid.UUID | None
     dataset_name: str | None
     dataset_sha256: str | None
+    dataset_revision: int | None = None
+    frozen_selected_rows: list[int] | None = None
+    frozen_parameters: dict[str, Any] | None = None
+    condition_key: str | None = None
     suite_name: str
     function_name: str | None
     provider: str

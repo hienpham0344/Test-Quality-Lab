@@ -1,6 +1,6 @@
 import { ListSkeleton } from '../../components/common/ListSkeleton'
 import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowUpRight } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
@@ -36,17 +36,61 @@ export function ProjectExperimentsTab({ projectId, session, onRefresh, onExpire 
   const navigationState = { experimentsSearch: params.toString() }
   const offset = (page - 1) * PAGE_SIZE
   const projectPath = `/projects/${encodeURIComponent(projectId)}`
+  const [expired, setExpired] = useState(false)
+  const refreshInFlightRef = useRef(null)
+  const expiredSessionRef = useRef(null)
+  const hasExpiredRef = useRef(false)
+
+  useEffect(() => {
+    if (session?.accessToken) {
+      setExpired(false)
+      expiredSessionRef.current = null
+      hasExpiredRef.current = false
+    }
+  }, [session?.accessToken])
+
   const query = useQuery({
     queryKey: ['private', 'project-experiments', projectId, status, order, page],
-    queryFn: ({ signal }) => withSessionRefresh(session, onRefresh, (accessToken) =>
-      listProjectExperiments(accessToken, projectId, { status, order, limit: PAGE_SIZE, offset }, signal)),
+    queryFn: async ({ signal }) => {
+      let attemptedSession = session
+      const refreshSession = onRefresh && (async (staleSession) => {
+        if (!staleSession?.accessToken || hasExpiredRef.current || expiredSessionRef.current) return null
+        if (!refreshInFlightRef.current) {
+          const inFlight = Promise.resolve(onRefresh(staleSession)).finally(() => {
+            Promise.resolve().then(() => {
+              if (refreshInFlightRef.current === inFlight) {
+                refreshInFlightRef.current = null
+              }
+            })
+          })
+          refreshInFlightRef.current = inFlight
+        }
+        const refreshed = await refreshInFlightRef.current
+        if (refreshed?.accessToken) attemptedSession = refreshed
+        return refreshed
+      })
+      try {
+        return await withSessionRefresh(session, refreshSession, (accessToken) =>
+          listProjectExperiments(accessToken, projectId, { status, order, limit: PAGE_SIZE, offset }, signal))
+      } catch (error) {
+        if (error instanceof AuthApiError && error.status === 401) {
+          setExpired(true)
+          if (!hasExpiredRef.current && expiredSessionRef.current !== attemptedSession) {
+            hasExpiredRef.current = true
+            expiredSessionRef.current = attemptedSession
+            onExpire?.(attemptedSession)
+          }
+        }
+        throw error
+      }
+    },
+    enabled: Boolean(session?.accessToken && projectId) && !expired,
     retry: false,
     gcTime: 0,
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
   })
-  const expired = query.error instanceof AuthApiError && query.error.status === 401
-  useEffect(() => {
-    if (expired) onExpire(session)
-  }, [expired, onExpire, session])
+  const isAuthExpired = expired || (query.error instanceof AuthApiError && query.error.status === 401)
 
   const items = query.data?.items ?? []
   const total = query.data?.total ?? 0
@@ -74,10 +118,10 @@ export function ProjectExperimentsTab({ projectId, session, onRefresh, onExpire 
           </label>
         </div>
 
-        {(query.isPending || expired || (query.isError && query.isFetching)) && (
+        {(query.isPending || isAuthExpired || (query.isError && query.isFetching)) && (
           <ListSkeleton label="Loading experiments…" columns={6} />
         )}
-        {query.isError && !expired && !query.isFetching && (
+        {query.isError && !isAuthExpired && !query.isFetching && (
           <div className="flex flex-wrap items-center gap-3 p-5">
             <p role="alert" className="text-sm text-rose-300">Could not load experiments.</p>
             <button type="button" className={control + ' hover:bg-slate-800'} onClick={() => void query.refetch()}>Try again</button>

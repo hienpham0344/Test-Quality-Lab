@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -381,5 +381,55 @@ describe('AI provider configuration', () => {
     await act(async () => root.render(null))
     expect(input.value).toBe('')
     expect(signal.aborted).toBe(true)
+  })
+
+  it('coalesces concurrent 401 refreshes standalone, reports S2 once when session clears to null, and recovers on S3', async () => {
+    const s1 = { accessToken: 'access-1' }
+    const s2 = { accessToken: 'access-2' }
+    const s3 = { accessToken: 'access-3' }
+    const onRefresh = vi.fn(async () => s2)
+    let setSessionExternal
+
+    handleRequest = (_pathname, request) => {
+      const auth = request.headers.Authorization
+      if (auth === 'Bearer access-1' || auth === 'Bearer access-2') {
+        return response(unauthorized, 401)
+      }
+      return undefined
+    }
+
+    function Harness() {
+      const [currentSession, setCurrentSession] = useState(s1)
+      setSessionExternal = setCurrentSession
+      const handleExpire = (expiredSession) => {
+        onExpire(expiredSession)
+        setCurrentSession(null)
+      }
+      return <ProviderConfigurationPage session={currentSession} onRefresh={onRefresh} onExpire={handleExpire} />
+    }
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/projects/project-1/ai-config']}>
+            <Routes>
+              <Route path="/projects/:projectId/ai-config" element={<Harness />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      )
+    })
+
+    await waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledTimes(1)
+      expect(onExpire).toHaveBeenCalledTimes(1)
+    })
+    expect(onRefresh).toHaveBeenCalledExactlyOnceWith(s1)
+    expect(onExpire).toHaveBeenCalledExactlyOnceWith(s2)
+    expect(container.textContent).toContain('Your session has expired. Sign in again.')
+
+    await act(async () => setSessionExternal(s3))
+    await waitFor(() => expect(get('article h3')?.textContent).toBe('groq'))
+    expect(container.textContent).not.toContain('Your session has expired. Sign in again.')
   })
 })

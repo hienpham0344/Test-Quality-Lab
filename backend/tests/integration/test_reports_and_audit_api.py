@@ -16,7 +16,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import Settings, get_settings
 from app.main import app
-from app.modules.audit.models import AuditEvent
+from app.modules.audit.cleanup import ArtifactCleanupWorker
+from app.modules.audit.models import ArtifactCleanupOutbox, ArtifactCleanupStatus, AuditEvent
 from app.modules.reporting.schemas import ReportRunCreateInput
 from app.modules.reporting.service import ReportingService
 from tests.integration.conftest import Api, bearer
@@ -172,6 +173,9 @@ class TestReportsAndExportsApi:
         assert l1_body["runs"][0]["metrics"]["coverage"] == 0.0
         assert l1_body["runs"][0]["metrics"]["mutation_score"] == "N/A"
         assert l1_body["runs"][0]["metrics"]["assertion_quality"] == 0.0
+        assert l1_body["runs"][0]["dataset_revision"] is None
+        assert l1_body["runs"][0]["frozen_parameters"] is None
+        assert l1_body["runs"][0]["condition_key"] is None
 
         # Add a TIMEOUT run on a different model -> transitions comparability to CAUTION
         with Session(engine) as db:
@@ -410,12 +414,15 @@ class TestReportsAndExportsApi:
             == 404
         )
 
-        # Safe deletion removes file and returns updated summary
+        # Safe deletion removes DB records, queues cleanup outbox, and worker removes file
         del_ok = api.client.delete(
             f"/api/v1/projects/{project_id}/reports/runs/{safe_id}",
             headers=bearer(tokens),
         )
         assert del_ok.status_code == 200
+        assert safe_file.exists()
+        with Session(engine) as db:
+            ArtifactCleanupWorker(db, artifact_dir=artifact_dir).sweep_and_process()
         assert not safe_file.exists()
 
         # Traversal & symlink runs fail closed with 403 ACCESS_DENIED
@@ -535,7 +542,7 @@ class TestAuditIntegrityAndBackupApi:
         assert bad_range.json()["detail"]["code"] == "INPUT_INVALID"
 
     def test_integrity_cleanup_and_backup_restore_http_endpoints(
-        self, api: Api, tmp_path: Path
+        self, api: Api, engine: Engine, tmp_path: Path
     ) -> None:
         artifact_dir = tmp_path / "artifacts"
         artifact_dir.mkdir(parents=True)
@@ -595,7 +602,13 @@ class TestAuditIntegrityAndBackupApi:
             headers=bearer(tokens),
         )
         assert cleanup_res.status_code == 200
-        assert cleanup_res.json()["deleted_count"] == 1
+        assert cleanup_res.json()["deleted_count"] == 0
+        assert cleanup_res.json()["queued_count"] == 1
+        assert orphan_path.exists()
+        with Session(engine) as db:
+            ArtifactCleanupWorker(db, artifact_dir=artifact_dir).sweep_and_process()
+            outbox_row = db.query(ArtifactCleanupOutbox).one()
+            assert outbox_row.status == ArtifactCleanupStatus.COMPLETED.value
         assert not orphan_path.exists()
 
         # Backup export -> tamper rejection -> valid restore
@@ -744,6 +757,8 @@ class TestStackedGenerationAndEvaluationAdapter:
             )
             snap = exp_svc.freeze_snapshot(owner_uuid, project_id, exp.id)
             snap_run_id = snap.runs[0].id
+            snap_ds_rev = snap.dataset_revision
+            snap_frozen_params = dict(snap.frozen_parameters)
 
             from app.core.clock import utcnow
             from app.modules.evaluation.models import AssertionReview, MetricRecord
@@ -832,6 +847,17 @@ class TestStackedGenerationAndEvaluationAdapter:
         assert summary["avg_mutation_score"] == "N/A"
         assert summary["avg_assertion_quality"] == 100.0
 
+        # Results expose dataset_revision, frozen_parameters, and condition_key from ExperimentSnapshot
+        results = api.client.get(
+            f"/api/v1/projects/{project_id}/reports/results",
+            headers=bearer(tokens),
+        ).json()
+        assert len(results["runs"]) == 1
+        run_item = results["runs"][0]
+        assert run_item["dataset_revision"] == snap_ds_rev
+        assert run_item["frozen_parameters"] == snap_frozen_params
+        assert isinstance(run_item["condition_key"], str) and len(run_item["condition_key"]) == 16
+
         # Integrity verifies the generation_runs artifact too
         integ = api.client.get(
             f"/api/v1/projects/{project_id}/audit/integrity",
@@ -840,16 +866,204 @@ class TestStackedGenerationAndEvaluationAdapter:
         assert integ["ok"] is True
         assert integ["checked_artifacts"] == 1
 
-        # DELETE /reports/runs/{gen_run_id} deletes generation_runs + metric_records + assertion_reviews + artifact!
+        # DELETE /reports/runs/{gen_run_id} deletes generation_runs + metric_records + assertion_reviews and queues artifact cleanup!
         del_res = api.client.delete(
             f"/api/v1/projects/{project_id}/reports/runs/{gen_run_id}",
             headers=bearer(tokens),
         )
         assert del_res.status_code == 200
         assert del_res.json()["total_runs"] == 0
-        assert not art_file.exists()
+        assert art_file.exists()
 
         with Session(engine) as db:
             assert db.scalar(text("SELECT COUNT(*) FROM generation_runs")) == 0
             assert db.scalar(text("SELECT COUNT(*) FROM metric_records")) == 0
             assert db.scalar(text("SELECT COUNT(*) FROM assertion_reviews")) == 0
+            ArtifactCleanupWorker(db, artifact_dir=artifact_dir).sweep_and_process()
+        assert not art_file.exists()
+
+
+def test_reports_results_and_csv_model_filter_exact_match_and_run_provenance(
+    api: Api, engine: Engine, tmp_path: Path
+):
+    """GAP-1 & GAP-2/3: model filter uses exact trimmed case-insensitive match; results expose generation_run_id and frozen_selected_rows."""
+    from app.modules.experiments.models import Experiment, ExperimentSnapshot, ExperimentSnapshotRun
+    from app.modules.generation.models import GenerationJob, GenerationRun
+    from app.modules.reporting.models import ReportRunRecord
+
+    artifact_dir = tmp_path / "artifacts"
+    artifact_dir.mkdir(parents=True)
+    _override_artifact_dir(artifact_dir)
+
+    tokens = api.register_and_login("model-filter@example.com")
+    proj_res = api.client.post(
+        "/api/v1/projects",
+        json={"name": "Model Filter Exact Match"},
+        headers=bearer(tokens),
+    )
+    assert proj_res.status_code == 201
+    project_id = uuid.UUID(proj_res.json()["id"])
+
+    now = datetime(2026, 12, 9, 12, 0, 0)
+    with Session(engine) as db:
+        exp = Experiment(
+            id=uuid.uuid4(),
+            project_id=project_id,
+            name="Exact Model Exp",
+            description=None,
+            draft_config={"strategies": ["L1"]},
+            latest_snapshot_number=1,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(exp)
+        db.flush()
+        snap = ExperimentSnapshot(
+            id=uuid.uuid4(),
+            experiment_id=exp.id,
+            project_id=project_id,
+            snapshot_number=1,
+            source_id=uuid.uuid4(),
+            source_revision=1,
+            source_sha256="a" * 64,
+            frozen_code="def solve():\n    return 1\n",
+            frozen_functions=[{"name": "solve", "start_line": 1}],
+            dataset_id=uuid.uuid4(),
+            dataset_revision=1,
+            dataset_sha256="d" * 64,
+            frozen_rows=[],
+            frozen_selected_rows=[2, 4],
+            frozen_models=[
+                {"provider": "openai", "model": "gpt-4"},
+                {"provider": "openai", "model": "gpt-4o"},
+                {"provider": "openai", "model": "gpt-4o-mini"},
+            ],
+            frozen_parameters={"temperature": 0.0},
+            frozen_prompts={},
+            repeats=1,
+            run_count=3,
+            snapshot_sha256="f" * 64,
+            created_at=now,
+        )
+        db.add(snap)
+        db.flush()
+
+        job = GenerationJob(
+            id=uuid.uuid4(),
+            project_id=project_id,
+            snapshot_id=snap.id,
+            request_id=str(uuid.uuid4()),
+            status="COMPLETED",
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(job)
+        db.flush()
+
+        created_run_ids = {}
+        for idx, model_name in enumerate(["gpt-4", "gpt-4o", "gpt-4o-mini"]):
+            srun = ExperimentSnapshotRun(
+                id=uuid.uuid4(),
+                snapshot_id=snap.id,
+                ordinal=idx,
+                function_name="solve",
+                function_line=1,
+                provider="openai",
+                model=model_name,
+                strategy="L1",
+                prompt_version=1,
+                prompt_sha256="1" * 64,
+                rendered_prompt_sha256="2" * 64,
+                repeat_index=1,
+                run_hash=f"{idx}" * 64,
+            )
+            db.add(srun)
+            db.flush()
+            grun = GenerationRun(
+                id=uuid.uuid4(),
+                job_id=job.id,
+                project_id=project_id,
+                snapshot_id=snap.id,
+                snapshot_run_id=srun.id,
+                ordinal=idx,
+                function_name="solve",
+                provider="openai",
+                model=model_name,
+                strategy="L1",
+                repeat_index=1,
+                status="COMPLETED",
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(grun)
+            created_run_ids[model_name] = str(grun.id)
+
+        # ReportRunRecord row must expose generation_run_id=None
+        db.add(
+            ReportRunRecord(
+                id=uuid.uuid4(),
+                project_id=project_id,
+                snapshot_id=snap.id,
+                snapshot_sha256="f" * 64,
+                source_name="target.py",
+                source_sha256="a" * 64,
+                dataset_name="bench.csv",
+                dataset_sha256="d" * 64,
+                suite_name="Legacy Report Suite",
+                function_name="solve",
+                provider="openai",
+                model="gpt-4o-mini",
+                strategy="L2",
+                prompt_version=1,
+                prompt_sha256="1" * 64,
+                repeat_index=1,
+                status="COMPLETED",
+                duration_ms=50,
+                total_cases=1,
+                completed_cases=1,
+                passed_cases=1,
+                failed_cases=0,
+                timeout_cases=0,
+                syntax_validity_state="MEASURED",
+                syntax_validity_value=100.0,
+                line_coverage_state="N/A",
+                line_coverage_value=None,
+                mutation_score_state="N/A",
+                mutation_score_value=None,
+                assertion_quality_state="N/A",
+                assertion_quality_value=None,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.commit()
+
+    res_exact = api.client.get(
+        f"/api/v1/projects/{project_id}/reports/results",
+        params={"model": " GPT-4 "},
+        headers=bearer(tokens),
+    )
+    assert res_exact.status_code == 200
+    body = res_exact.json()
+    assert body["filtered_runs"] == 1
+    assert [r["model"] for r in body["runs"]] == ["gpt-4"]
+    assert body["runs"][0]["generation_run_id"] == created_run_ids["gpt-4"]
+    assert body["runs"][0]["frozen_selected_rows"] == [2, 4]
+
+    # ReportRunRecord row has generation_run_id == None
+    res_all = api.client.get(
+        f"/api/v1/projects/{project_id}/reports/results",
+        headers=bearer(tokens),
+    ).json()
+    legacy_items = [r for r in res_all["runs"] if r["suite_name"] == "Legacy Report Suite"]
+    assert len(legacy_items) == 1
+    assert legacy_items[0]["generation_run_id"] is None
+
+    csv_res = api.client.get(
+        f"/api/v1/projects/{project_id}/reports/exports/runs.csv",
+        params={"model": "gpt-4"},
+        headers=bearer(tokens),
+    )
+    assert csv_res.status_code == 200
+    csv_rows = list(csv.DictReader(io.StringIO(csv_res.text)))
+    assert [row["model"] for row in csv_rows] == ["gpt-4"]

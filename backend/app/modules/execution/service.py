@@ -55,7 +55,7 @@ from app.modules.execution.schemas import (
     ExecutionTriggerInput,
 )
 from app.modules.experiments.models import ExperimentSnapshot
-from app.modules.generation.models import GenerationRun
+from app.modules.generation.models import GenerationRun, GenerationRunStatus
 from app.modules.projects.repository import ProjectRepository
 from app.modules.sources.repository import SourceRepository
 
@@ -159,6 +159,12 @@ class ExecutionService:
         run = self.repo.get_project_run(project_id, run_id)
         if run is None:
             raise AppError(ErrorCode.NOT_FOUND, "Generation run not found")
+        if run.status != GenerationRunStatus.COMPLETED.value:
+            raise AppError(
+                ErrorCode.INPUT_INVALID,
+                "Generation run must be completed before execution",
+                {"generation_run_id": f"Generation run is in state '{run.status}'; only COMPLETED runs can execute"},
+            )
         if run.parsed_code is None or (run.validation or {}).get("eligible") is not True:
             raise AppError(ErrorCode.INPUT_INVALID, "Generated tests are not eligible for execution",
                            {"generation_run_id": "Only artifacts that passed every static check can run"})
@@ -267,6 +273,24 @@ class ExecutionWorker:
             image=self.settings.sandbox_image,
         )
         self.repo = ExecutionRepository(db)
+        self.sources = SourceRepository(db)
+
+    def _resolve_target_code(self, execution: Execution, snapshot: ExperimentSnapshot) -> str:
+        if (
+            execution.source_id is None
+            or (
+                execution.source_id == snapshot.source_id
+                and execution.source_revision == snapshot.source_revision
+                and (execution.source_sha256 is None or execution.source_sha256 == snapshot.source_sha256)
+            )
+        ):
+            return snapshot.frozen_code
+        if execution.source_revision is None:
+            raise AppError(ErrorCode.NOT_FOUND, "Target Python source revision is no longer available")
+        version = self.sources.version(execution.source_id, execution.source_revision)
+        if version is None or (execution.source_sha256 is not None and version.sha256 != execution.source_sha256):
+            raise AppError(ErrorCode.NOT_FOUND, "Target Python source revision is no longer available")
+        return version.code
 
     def _cancel_requested(self, execution_id: uuid.UUID) -> bool:
         execution = self.repo.get(execution_id)
@@ -371,8 +395,9 @@ class ExecutionWorker:
                 raise SandboxDisabledError("Sandbox execution is disabled until the sandbox security review passes")
             if run is None or snapshot is None or not run.parsed_code:
                 raise AppError(ErrorCode.NOT_FOUND, "Generated test artifact is no longer available")
+            target_code = self._resolve_target_code(execution, snapshot)
             try:
-                workspace = self._workspace(execution, run, snapshot.frozen_code)
+                workspace = self._workspace(execution, run, target_code)
             except OSError as exc:
                 raise _WorkspaceError(f"Workspace could not be prepared: {type(exc).__name__}") from exc
             execution = self.repo.lock(execution_id) or execution

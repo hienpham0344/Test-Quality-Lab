@@ -46,11 +46,19 @@ async function request(path, options) {
   return (await requestWithHeaders(path, options)).data
 }
 
-/** `?a=1&b=2` from defined, non-empty values only; '' when nothing is set. */
+/** `?a=1&b=2` from defined, non-empty values only; '' when nothing is set. Arrays serialize as repeated params and omit when empty. */
 function queryString(params = {}) {
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null) continue
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item === undefined || item === null) continue
+        const text = typeof item === 'string' ? item.trim() : String(item)
+        if (text) query.append(key, text)
+      }
+      continue
+    }
     const text = typeof value === 'string' ? value.trim() : String(value)
     if (text) query.set(key, text)
   }
@@ -379,11 +387,17 @@ export function getExecution(accessToken, projectId, executionId, signal) {
   return request(`/projects/${projectId}/executions/${executionId}`, { accessToken, signal })
 }
 
-export function triggerExecution(accessToken, projectId, { datasetId, sourceId, suiteName } = {}, signal) {
-  return request(`/projects/${projectId}/executions`, {
+export function triggerExecution(
+  accessToken,
+  projectId,
+  { generationRunId, datasetId, sourceId, suiteName } = {},
+  signal,
+) {
+  return request(`/projects/${encodeURIComponent(projectId)}/executions`, {
     accessToken,
     method: 'POST',
     body: {
+      generation_run_id: generationRunId || null,
       dataset_id: datasetId || null,
       source_id: sourceId || null,
       suite_name: suiteName || 'Test Suite Execution',
@@ -399,6 +413,36 @@ export function cancelExecution(accessToken, projectId, executionId, { reason } 
     body: {
       reason: reason || 'Cancelled by user',
     },
+    signal,
+  })
+}
+
+// --- UC-10 Evaluation results and assertion reviews (FE-06) ---
+export function getRunEvaluation(accessToken, projectId, runId, { executionId } = {}, signal) {
+  const project = encodeURIComponent(projectId)
+  const run = encodeURIComponent(runId)
+  return request(`/projects/${project}/evaluations/runs/${run}${queryString({ execution_id: executionId })}`, {
+    accessToken,
+    signal,
+  })
+}
+
+export function getAssertionReviews(accessToken, projectId, runId, signal) {
+  const project = encodeURIComponent(projectId)
+  const run = encodeURIComponent(runId)
+  return request(`/projects/${project}/evaluations/runs/${run}/assertion-reviews`, {
+    accessToken,
+    signal,
+  })
+}
+
+export function upsertAssertionReviews(accessToken, projectId, runId, reviews, signal) {
+  const project = encodeURIComponent(projectId)
+  const run = encodeURIComponent(runId)
+  return request(`/projects/${project}/evaluations/runs/${run}/assertion-reviews`, {
+    accessToken,
+    method: 'PUT',
+    body: { reviews },
     signal,
   })
 }
@@ -462,6 +506,28 @@ export async function getProjectRunCount(accessToken, projectId, signal) {
 export async function getProjectResults(accessToken, projectId, signal) {
   const data = await request(`/projects/${encodeURIComponent(projectId)}/reports/results`, { accessToken, signal })
   if (!data || !Array.isArray(data.runs)) throw new Error('Invalid results response')
+  return data
+}
+
+export async function getStrategySummary(
+  accessToken,
+  projectId,
+  { snapshotId, experimentId, snapshotIds } = {},
+  signal,
+) {
+  const normalizedSnapshotId =
+    typeof snapshotId === 'string' && snapshotId.trim().toUpperCase() === 'ALL' ? undefined : snapshotId
+  const normalizedExperimentId =
+    typeof experimentId === 'string' && experimentId.trim().toUpperCase() === 'ALL' ? undefined : experimentId
+  const data = await request(
+    `/projects/${encodeURIComponent(projectId)}/reports/strategy-summary${queryString({
+      snapshot_id: normalizedSnapshotId,
+      experiment_id: normalizedExperimentId,
+      snapshot_ids: snapshotIds,
+    })}`,
+    { accessToken, signal },
+  )
+  if (!data || !Array.isArray(data.groups)) throw new Error('Invalid strategy summary response')
   return data
 }
 

@@ -1,7 +1,7 @@
-import { useState, useMemo } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { CheckCircle, AlertCircle, UploadCloud, Loader2, Info } from 'lucide-react'
 import { transformRows } from './column-mapping'
-import { createDataset, AuthApiError } from '../../services/api'
+import { createDataset, AuthApiError, withSessionRefresh } from '../../services/api'
 import { Badge } from '../../components/common'
 
 export function MappingValidationCard({
@@ -11,9 +11,11 @@ export function MappingValidationCard({
   session,
   projectId,
   onExpire,
+  onRefresh,
   onDatasetCreated,
 }) {
   const [submitting, setSubmitting] = useState(false)
+  const submittingRef = useRef(false)
   const [serverError, setServerError] = useState(null)
   const [previewFilter, setPreviewFilter] = useState('all') // 'all' | 'valid' | 'errors'
   const [showAllRows, setShowAllRows] = useState(false)
@@ -40,23 +42,34 @@ export function MappingValidationCard({
   }, [evaluatedRows, previewFilter, showAllRows])
 
   async function handleValidateAndSubmit() {
-    if (!hasFunctionMapping || canonicalRows.length === 0 || submitting) return
+    if (!hasFunctionMapping || canonicalRows.length === 0 || submitting || submittingRef.current) return
 
+    submittingRef.current = true
     setSubmitting(true)
     setServerError(null)
 
+    let attemptedSession = session
+    const refreshSession = onRefresh && (async (staleSession) => {
+      const refreshed = await onRefresh(staleSession)
+      if (refreshed?.accessToken) attemptedSession = refreshed
+      return refreshed
+    })
+
     try {
-      const response = await createDataset(session?.accessToken, projectId, {
-        rows: canonicalRows,
-      })
+      const response = await withSessionRefresh(session, refreshSession, (token) =>
+        createDataset(token, projectId, {
+          rows: canonicalRows,
+        })
+      )
       onDatasetCreated(response)
     } catch (err) {
       if (err instanceof AuthApiError && err.status === 401) {
-        onExpire?.(session)
+        onExpire?.(attemptedSession)
         return
       }
       setServerError(err.detail || err.message || 'Failed to validate and upload dataset.')
     } finally {
+      submittingRef.current = false
       setSubmitting(false)
     }
   }
