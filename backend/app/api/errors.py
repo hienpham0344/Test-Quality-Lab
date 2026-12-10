@@ -19,6 +19,7 @@ HTTP_STATUS: dict[ErrorCode, int] = {
     ErrorCode.ACCESS_DENIED: 403,
     ErrorCode.NOT_FOUND: 404,
     ErrorCode.AUTH_DUPLICATE_EMAIL: 409,
+    ErrorCode.RUN_INVALID_STATE: 409,
     ErrorCode.INPUT_INVALID: 422,
     ErrorCode.CSV_SCHEMA: 422,
     ErrorCode.CSV_ROW_INVALID: 422,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import uuid
 from datetime import datetime, timedelta
 
@@ -15,6 +17,7 @@ from app.core.clock import utcnow
 from app.infrastructure.database.base import Base
 from app.infrastructure.database.session import get_db
 from app.main import app
+from app.modules.audit.models import AuditEvent
 from app.modules.auth.dependencies import current_user
 from app.modules.auth.models import User
 from app.modules.evaluation.models import MetricRecord
@@ -252,3 +255,97 @@ def test_strategy_summary_scope_and_empty_state(report_api):
     assert client.get(f"/api/v1/projects/{report_api['other_project_id']}/reports/strategy-summary").status_code == 404
     assert client.get(f"/api/v1/projects/{report_api['project_id']}/reports/strategy-summary",
                       params={"snapshot_id": str(uuid.uuid4())}).status_code == 404
+
+
+# ------------------------------------------------------------------ UC-13 delete, export filters, CORS
+
+def _run_ids_by_status(api) -> dict[str, uuid.UUID]:
+    with Session(api["engine"]) as db:
+        return {run.status: run.id for run in db.query(GenerationRun).all()}
+
+
+def test_delete_refuses_active_runs_and_keeps_their_data(report_api):
+    _seed_matrix(report_api)
+    with Session(report_api["engine"]) as db:
+        seed = Seed(db, report_api["project_id"])
+        snap = seed.snapshot()
+        seed.run(seed.job(snap, status="QUEUED"), snap, 0, "L4", "QUEUED", minutes=4)
+        db.commit()
+    ids = _run_ids_by_status(report_api)
+    client, base = report_api["client"], f"/api/v1/projects/{report_api['project_id']}/reports"
+
+    for status in ("RUNNING", "QUEUED"):
+        refused = client.delete(f"{base}/runs/{ids[status]}")
+        assert refused.status_code == 409, status
+        assert refused.json()["detail"]["code"] == "RUN_INVALID_STATE"
+    history = client.get(f"{base}/history").json()
+    assert {r["status"] for r in history} == {"COMPLETED", "TIMEOUT", "RUNNING", "QUEUED"}
+    with Session(report_api["engine"]) as db:
+        assert db.query(AuditEvent).filter(AuditEvent.action == "report.result_deleted").count() == 0
+
+    assert client.delete(f"{base}/runs/{ids['COMPLETED']}").status_code == 200
+    assert {r["status"] for r in client.get(f"{base}/history").json()} == {"TIMEOUT", "RUNNING", "QUEUED"}
+
+
+def _seed_two_experiments(api) -> tuple[uuid.UUID, uuid.UUID]:
+    _seed_matrix(api)
+    with Session(api["engine"]) as db:
+        seed = Seed(db, api["project_id"])
+        snap = seed.snapshot()
+        job = seed.job(snap)
+        seed.run(job, snap, 0, "L5", "COMPLETED", function="sub", minutes=10)
+        seed.run(job, snap, 1, "L1", "FAILED", function="sub", minutes=11)
+        db.commit()
+        return seed.exp.id, snap.id
+
+
+def _csv_run_ids(response) -> set[str]:
+    assert response.status_code == 200, response.text
+    return {row["run_id"] for row in csv.DictReader(io.StringIO(response.text))}
+
+
+@pytest.mark.parametrize("params", [
+    {},
+    {"experiment_id": "EXP"},
+    {"snapshot_id": "SNAP"},
+    {"status": "timeout"},
+    {"strategy": "L5"},
+    {"provider": "GROQ"},
+    {"provider": "gemini"},
+    {"model": "M"},
+    {"function_name": "sub"},
+    {"from": "2026-11-20T08:02:00", "to": "2026-11-20T08:10:00"},
+    {"experiment_id": "EXP", "status": "failed", "function_name": "sub"},
+])
+def test_runs_csv_export_matches_history_filters(report_api, params):
+    exp_id, snap_id = _seed_two_experiments(report_api)
+    resolved = {k: {"EXP": str(exp_id), "SNAP": str(snap_id)}.get(v, v) for k, v in params.items()}
+    client, base = report_api["client"], f"/api/v1/projects/{report_api['project_id']}/reports"
+
+    history = client.get(f"{base}/history", params={**resolved, "limit": 200})
+    exported = client.get(f"{base}/exports/runs.csv", params=resolved)
+
+    assert _csv_run_ids(exported) == {r["run_id"] for r in history.json()}
+    assert exported.text.startswith("run_id,") and "\r\n" in exported.text
+
+
+@pytest.mark.parametrize(("params", "field"), [
+    ({"status": "DONE"}, "status"), ({"strategy": "L9"}, "strategy"), ({"from": "yesterday"}, "from"),
+    ({"from": "2026-11-21", "to": "2026-11-20"}, "from"),
+])
+def test_runs_csv_export_rejects_invalid_filters_like_history(report_api, params, field):
+    res = report_api["client"].get(
+        f"/api/v1/projects/{report_api['project_id']}/reports/exports/runs.csv", params=params)
+    assert res.status_code == 422 and res.json()["detail"]["code"] == "INPUT_INVALID"
+    assert field in res.json()["detail"]["fields"]
+
+
+def test_export_filename_header_is_exposed_to_cors(report_api):
+    res = report_api["client"].get(
+        f"/api/v1/projects/{report_api['project_id']}/reports/exports/runs.csv",
+        headers={"Origin": "http://localhost:5173"},
+    )
+    assert res.status_code == 200
+    assert "attachment; filename=" in res.headers["content-disposition"]
+    exposed = res.headers.get("access-control-expose-headers", "").lower()
+    assert "content-disposition" in exposed and "x-total-count" in exposed

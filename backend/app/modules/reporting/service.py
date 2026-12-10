@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from typing import Literal
 
 from sqlalchemy.orm import Session
@@ -18,6 +19,7 @@ from app.modules.reporting.csv_export import (
     resolve_safe_artifact_path,
     serialize_csv_rows,
 )
+from app.modules.reporting.history import HistoryFilters, normalize_run_filters
 from app.modules.reporting.models import ReportRunRecord
 from app.modules.reporting.repository import ReportingRepository, UnifiedRunView
 from app.modules.reporting.schemas import (
@@ -96,7 +98,8 @@ STRATEGY_COMPARISON_CSV_HEADERS: tuple[str, ...] = (
 _ALLOWED_STATUS_FILTERS = frozenset(
     {"ALL", "COMPLETED", "ACTIVE", "QUEUED", "RUNNING", "FAILED", "TIMEOUT", "CANCELLED"}
 )
-_ALLOWED_QUALITY_FILTERS = frozenset({"ALL", "ONLY_PASSING", "HAS_FAILURES", "HIGH_COVERAGE"})
+ACTIVE_RUN_STATUSES = frozenset({"QUEUED", "RUNNING"})
+_ALLOWED_QUALITY_FILTERS =frozenset({"ALL", "ONLY_PASSING", "HAS_FAILURES", "HIGH_COVERAGE"})
 _ALLOWED_SORT_KEYS = frozenset(
     {"date", "pass_rate", "coverage", "mutation", "duration", "suite_name"}
 )
@@ -564,7 +567,7 @@ class ReportingService:
             r_status = r.status.upper()
             if norm_status != "ALL":
                 if norm_status == "ACTIVE":
-                    if r_status not in {"QUEUED", "RUNNING"}:
+                    if r_status not in ACTIVE_RUN_STATUSES:
                         continue
                 elif r_status != norm_status:
                     continue
@@ -682,21 +685,18 @@ class ReportingService:
         self,
         owner_id: uuid.UUID,
         project_id: uuid.UUID,
+        filters: HistoryFilters | None = None,
         *,
-        status: str | None = None,
-        strategy: str | None = None,
-        model: str | None = None,
         search: str | None = None,
     ) -> str:
+        """FR-RPT-005: the rows match `/reports/history` for the same filters (plus optional search)."""
         self._require_project(owner_id, project_id)
-        all_runs = self.repo.list_unified_runs(project_id)
-        filtered = self._filter_and_sort_runs(
-            all_runs,
-            status=status,
-            strategy=strategy,
-            model=model,
-            search=search,
-        )
+        run_filter = normalize_run_filters(filters or HistoryFilters())
+        matching = [
+            r for r in self.repo.list_unified_runs(project_id)
+            if run_filter.matches(replace(r, strategy=_normalize_strategy_code(r.strategy)))
+        ]
+        filtered = self._filter_and_sort_runs(matching, search=search)
         rows = [
             [
                 str(r.id),
@@ -773,9 +773,18 @@ class ReportingService:
         self, owner_id: uuid.UUID, project_id: uuid.UUID, run_id: uuid.UUID
     ) -> ReportSummaryOutput:
         self._require_project(owner_id, project_id)
-        found, relpaths = self.repo.find_run_artifacts_and_exists(project_id, run_id)
+        found, relpaths, statuses = self.repo.find_run_artifacts_and_exists(project_id, run_id)
         if not found:
             raise AppError(ErrorCode.NOT_FOUND, "Run result not found")
+        active = sorted(ACTIVE_RUN_STATUSES.intersection(statuses))
+        if active:
+            # UC-13 exception flow: a run still in progress is refused, nothing is deleted (SRS 3.13).
+            self.db.rollback()
+            raise AppError(
+                ErrorCode.RUN_INVALID_STATE,
+                f"Run is still {active[0]}; cancel it or wait until it ends before deleting",
+                {"status": active[0]},
+            )
 
         # Validate ALL referenced artifact paths BEFORE mutating DB or unlinking files
         safe_targets = [
