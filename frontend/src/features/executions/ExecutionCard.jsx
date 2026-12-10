@@ -1,13 +1,14 @@
-import { Ban, Terminal } from 'lucide-react'
+import { AlertOctagon, Ban, ShieldOff, Terminal } from 'lucide-react'
 import { ExecutionStatusBadge } from './ExecutionStatusBadge'
 import { ExecutionMetricBadge } from './ExecutionMetricBadge'
-import { isCancellable } from './execution-status'
+import { explainExecutionError, isCancellable } from './execution-status'
 import { formatDate } from '../../lib/format-date'
 
 export function ExecutionCard({ execution, onCancelClick, onInspectClick }) {
   const cancellable = isCancellable(execution.status)
   const isRunning = execution.status === 'RUNNING'
   const isCancelled = execution.status === 'CANCELLED'
+  const isBlocked = execution.status === 'BLOCKED'
 
   const total = execution.total_cases || 0
   const completed = execution.completed_cases || 0
@@ -102,6 +103,10 @@ export function ExecutionCard({ execution, onCancelClick, onInspectClick }) {
         </div>
       )}
 
+      {/* Blocked Notice: sandbox disabled, nothing was executed */}
+      {isBlocked && <BlockedRunNotice execution={execution} />}
+      {!isBlocked && <RunErrorNotice execution={execution} />}
+
       {/* Metrics Row */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-1 border-t border-slate-800/80">
         <ExecutionMetricBadge
@@ -128,6 +133,43 @@ export function ExecutionCard({ execution, onCancelClick, onInspectClick }) {
           </div>
         </div>
       </div>
+    </div>
+  )
+}
+
+/** Plain-English explanation for a BLOCKED run (SANDBOX_DISABLED): nothing ran, metrics are N/A. */
+export function BlockedRunNotice({ execution }) {
+  const code = execution.error?.code
+  return (
+    <div
+      data-testid={`blocked-notice-${execution.id}`}
+      className="flex items-start gap-2 rounded-lg border border-slate-600 bg-slate-800/50 px-3 py-2 text-xs text-slate-200"
+    >
+      <ShieldOff size={14} className="mt-0.5 shrink-0 text-slate-300" aria-hidden="true" />
+      <p>
+        <span className="font-semibold">Blocked:</span> this run was recorded but nothing was executed, because running
+        generated tests is disabled until the sandbox security review passes. Coverage and mutation metrics are N/A.
+        {code && <span className="ml-1 font-mono text-slate-400">({code})</span>}
+      </p>
+    </div>
+  )
+}
+
+/** Readable reason for FAILED / TIMEOUT runs that carry `error.code` (e.g. BROKER_ENQUEUE_FAILED). */
+export function RunErrorNotice({ execution }) {
+  if (!['FAILED', 'TIMEOUT'].includes(execution.status)) return null
+  const explanation = explainExecutionError(execution.error)
+  if (!explanation) return null
+  return (
+    <div
+      data-testid={`run-error-notice-${execution.id}`}
+      className="flex items-start gap-2 rounded-lg border border-rose-800/70 bg-rose-950/30 px-3 py-2 text-xs text-rose-200"
+    >
+      <AlertOctagon size={14} className="mt-0.5 shrink-0 text-rose-400" aria-hidden="true" />
+      <p>
+        <span className="font-semibold">Why it failed:</span> {explanation}
+        <span className="ml-1 font-mono text-rose-300/70">({execution.error.code})</span>
+      </p>
     </div>
   )
 }

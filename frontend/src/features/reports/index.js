@@ -6,5 +6,6 @@ export { StrategyComparisonView } from './StrategyComparisonView'
 export { StrategyComparisonCharts } from './StrategyComparisonCharts'
 export { StrategyComparabilityNotice } from './StrategyComparabilityNotice'
 export { StrategyComparisonMatrix } from './StrategyComparisonMatrix'
+export { DeleteRunDialog } from './DeleteRunDialog'
 export * from './report-metrics'
 

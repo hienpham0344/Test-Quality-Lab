@@ -142,7 +142,7 @@ function PythonUploadPanel({ session, onExpire, projectId }) {
             <span className="break-all">{opened?.filename || item?.name || 'Paste Python code'}</span>
           </label>
         </div>
-        <div className="px-4 pt-4 sm:px-5">
+        <div data-tour="sources-upload" className="px-4 pt-4 sm:px-5">
           <label className="flex min-h-16 cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-slate-600 bg-slate-950/40 px-4 text-sm text-indigo-200 hover:border-indigo-400 focus-within:outline-2 focus-within:outline-indigo-300">
             <FileUp size={16} aria-hidden="true" /> Drop or choose .py files
             <input type="file" multiple accept=".py,text/x-python" onChange={handleFiles} disabled={Boolean(busy)} className="sr-only" aria-label="Choose Python files" />
@@ -162,7 +162,7 @@ function PythonUploadPanel({ session, onExpire, projectId }) {
             ))}
           </ul>
         )}
-        <div className="space-y-4 p-4 sm:p-5">
+        <div data-tour="sources-editor" className="space-y-4 p-4 sm:p-5">
           <PythonEditor errorLine={errorLine} id="python-code" value={code} onChange={(event) => updateCode(event.target.value)}
             readOnly={Boolean(busy || opened)} spellCheck={false} rows={13} placeholder={'def add(a, b):\n    return a + b'} />
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -178,7 +178,7 @@ function PythonUploadPanel({ session, onExpire, projectId }) {
                       selectDraft(remaining[0]?.id ?? null)
                     }
                   }}>{item ? 'Remove file' : 'Clear'}</button>
-                <button type="submit" disabled={Boolean(busy) || (!item && (!bytes || bytes > MAX_BYTES))}
+                <button type="submit" data-tour="sources-save" disabled={Boolean(busy) || (!item && (!bytes || bytes > MAX_BYTES))}
                   className={`${action} bg-indigo-600 font-medium text-white hover:bg-indigo-500`}>
                   <FileCheck size={16} aria-hidden="true" />
                   {item ? `Validate and save ${queue.length} ${queue.length === 1 ? 'file' : 'files'}` : 'Validate and save source'}
@@ -216,7 +216,8 @@ export function PythonSourcePage({ session, onExpire }) {
 
   return (
     <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
-      <ProjectPageHeader projectId={projectId} title={title} />
+      <ProjectPageHeader projectId={projectId} title={title}
+        description="Add the Python code you want tests for. Saving checks the syntax and finds the functions that experiments can target. Code is never run here." />
       <PythonUploadPanel key={projectId} session={session} onExpire={onExpire} projectId={projectId} />
     </section>
   )

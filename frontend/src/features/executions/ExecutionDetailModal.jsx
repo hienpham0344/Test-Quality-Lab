@@ -24,9 +24,21 @@ import { SafeLogViewer } from './SafeLogViewer'
 import { TestCaseDetailModal } from './TestCaseDetailModal'
 import { QualityEvaluationView } from './QualityEvaluationView'
 import { formatDuration, isCancellable } from './execution-status'
+import { BlockedRunNotice, RunErrorNotice } from './ExecutionCard'
+import { ApiError } from '../../services/api'
 import { formatDate } from '../../lib/format-date'
 
-export function ExecutionDetailModal({ execution, onClose, onCancelClick }) {
+function detailErrorMessage(error) {
+  if (error instanceof ApiError && error.status === 404) return 'This run was not found, or you no longer have access to it.'
+  if (error instanceof ApiError && error.status >= 500) return 'The server could not load the run details. Try again later.'
+  return 'Could not load the full run details (test cases and logs).'
+}
+
+/**
+ * `detailStatus` describes the GET /executions/{id} request made by the caller: 'loading' | 'error' | 'success'.
+ * While it loads, or if it fails, the summary from the list is shown and cases/logs may be empty.
+ */
+export function ExecutionDetailModal({ execution, onClose, onCancelClick, detailStatus = 'success', detailError = null, onRetryDetail }) {
   const [activeTab, setActiveTab] = useState('all') // 'all' | 'quality' | 'cases' | 'logs'
   const [testCaseFilter, setTestCaseFilter] = useState('all') // 'all' | 'PASSED' | 'FAILED' | 'TIMEOUT'
   const [testCaseSearch, setTestCaseSearch] = useState('')
@@ -171,6 +183,23 @@ export function ExecutionDetailModal({ execution, onClose, onCancelClick }) {
 
           {/* Scrollable Content */}
           <div className="overflow-y-auto p-6 space-y-6">
+            {detailStatus === 'loading' && (
+              <p role="status" className="text-xs text-slate-400">Loading test cases and logs…</p>
+            )}
+            {detailStatus === 'error' && (
+              <div role="alert" className="flex items-center justify-between gap-3 rounded-lg border border-rose-800/80 bg-rose-950/40 p-3 text-xs text-rose-300">
+                <span>{detailErrorMessage(detailError)} The summary below comes from the run list.</span>
+                {onRetryDetail && (
+                  <button type="button" onClick={onRetryDetail} className="rounded border border-rose-700 px-2 py-1 hover:bg-rose-900/50">
+                    Retry
+                  </button>
+                )}
+              </div>
+            )}
+
+            {execution.status === 'BLOCKED' && <BlockedRunNotice execution={execution} />}
+            <RunErrorNotice execution={execution} />
+
             {/* Cancellation Banner if cancelled */}
             {execution.status === 'CANCELLED' && (
               <div className="rounded-lg border border-zinc-700/80 bg-zinc-900/90 p-4">
@@ -201,7 +230,8 @@ export function ExecutionDetailModal({ execution, onClose, onCancelClick }) {
                 <span>Sandbox Isolation & Security Enforcement</span>
               </div>
               <p className="text-amber-200/90 leading-relaxed">
-                Untrusted Python execution is strictly disabled. Runs execute within a policy-governed sandbox simulation environment conforming to security boundaries.
+                Untrusted Python execution is disabled until the sandbox security review passes, so runs end as BLOCKED and nothing is executed.
+                When it is approved, each run will use these isolation limits:
               </p>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-[11px] text-slate-300">
                 <div className="flex items-center gap-1.5 bg-slate-900/80 px-2 py-1 rounded border border-slate-800">

@@ -1,202 +1,166 @@
-import {
-  Activity,
-  AlertOctagon,
-  Award,
-  BarChart2,
-  CheckCircle2,
-  Layers,
-  Percent,
-  Zap,
-} from 'lucide-react'
-import { computeResultsSummary, formatMetricPercent } from './report-metrics'
+import { AlertCircle, AlertTriangle, BarChart2, RefreshCw } from 'lucide-react'
+import { formatMetricState } from '../executions/execution-status'
+import { formatDate } from '../../lib/format-date'
+import { RUN_STATUSES, progressFigures } from './report-metrics'
 
+const STATUS_LABELS = {
+  QUEUED: 'Queued',
+  RUNNING: 'Running',
+  COMPLETED: 'Completed',
+  FAILED: 'Failed',
+  TIMEOUT: 'Timeout',
+  CANCELLED: 'Cancelled',
+}
+
+const KPI_CARDS = [
+  { key: 'pass_rate', label: 'Pass rate' },
+  { key: 'avg_coverage', label: 'Avg line coverage' },
+  { key: 'avg_mutation_score', label: 'Avg mutation score' },
+  { key: 'avg_assertion_quality', label: 'Avg assertion quality' },
+]
+
+function MetricValue({ value, testId }) {
+  const metric = formatMetricState(value, { isRate: true })
+  return (
+    <span data-testid={testId} data-state={metric.state}
+      className={`inline-flex items-center rounded border px-2 py-0.5 text-lg font-bold ${metric.badgeClass}`}>
+      {metric.text}
+    </span>
+  )
+}
+
+/**
+ * FR-RPT-001: planned vs actual runs, counts per status and UNCONFIRMED jobs from `GET /reports/progress`,
+ * plus the server-computed metric summary (`/reports/results` → `summary`). Nothing is aggregated client-side.
+ */
 export function ResultsProgressOverview({
-  runs = [],
+  progress,
+  summary,
+  isLoading = false,
+  error = null,
+  errorMessage = '',
+  onRetry = () => {},
   activeStatusFilter = 'ALL',
   onSelectStatusFilter = () => {},
 }) {
-  const summary = computeResultsSummary(runs)
+  const shell = 'rounded-xl border border-slate-800 bg-slate-900/80 p-4 sm:p-5'
 
-  const statusCards = [
-    {
-      key: 'ALL',
-      label: 'Total Runs',
-      count: summary.totalRuns,
-      icon: Layers,
-      color: 'text-indigo-400',
-      bgColor: 'bg-indigo-950/40',
-      borderColor: 'border-indigo-800/60',
-    },
-    {
-      key: 'COMPLETED',
-      label: 'Completed',
-      count: summary.completedRuns,
-      icon: CheckCircle2,
-      color: 'text-emerald-400',
-      bgColor: 'bg-emerald-950/40',
-      borderColor: 'border-emerald-800/60',
-    },
-    {
-      key: 'ACTIVE',
-      label: 'Active Runs',
-      count: summary.activeRuns,
-      icon: Activity,
-      color: 'text-amber-400',
-      bgColor: 'bg-amber-950/40',
-      borderColor: 'border-amber-800/60',
-      pulse: summary.activeRuns > 0,
-    },
-    {
-      key: 'FAILED',
-      label: 'Failed / Timeout',
-      count: summary.failedRuns + summary.timeoutRuns,
-      icon: AlertOctagon,
-      color: 'text-rose-400',
-      bgColor: 'bg-rose-950/40',
-      borderColor: 'border-rose-800/60',
-    },
-  ]
+  if (isLoading) {
+    return (
+      <section data-tour="reports-progress" data-testid="progress-loading" className={shell} aria-busy="true">
+        <p className="text-sm text-slate-400">Loading run progress…</p>
+      </section>
+    )
+  }
+
+  if (error) {
+    return (
+      <section data-tour="reports-progress" data-testid="progress-error" role="alert"
+        className="rounded-xl border border-rose-800/80 bg-rose-950/30 p-4 sm:p-5">
+        <div className="flex items-start gap-2 text-sm text-rose-200">
+          <AlertCircle size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+          <span>{errorMessage || 'Could not load run progress.'}</span>
+        </div>
+        <button type="button" onClick={onRetry}
+          className="mt-3 inline-flex items-center gap-2 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700">
+          <RefreshCw size={13} aria-hidden="true" /> Retry
+        </button>
+      </section>
+    )
+  }
+
+  const figures = progressFigures(progress)
+  const unconfirmed = progress?.unconfirmed_jobs ?? []
+
+  if (figures.planned === 0 && figures.total === 0) {
+    return (
+      <section data-tour="reports-progress" data-testid="progress-empty" className={shell}>
+        <h2 className="text-sm font-semibold text-white">Run progress</h2>
+        <p className="mt-1 text-xs text-slate-400">No runs are planned or started for this project yet.</p>
+      </section>
+    )
+  }
 
   return (
-    <div className="space-y-4" data-testid="results-progress-overview">
-      {/* Top Banner: Progress Bar & Execution Completion */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+    <section data-tour="reports-progress" data-testid="results-progress-overview" className="space-y-4">
+      <div className={shell}>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-950/60 border border-indigo-800/70 text-indigo-400">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-indigo-800/70 bg-indigo-950/60 text-indigo-400">
               <BarChart2 size={18} aria-hidden="true" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-white">Execution Campaign Progress</h2>
-              <p className="text-xs text-slate-400">
-                {summary.completedRuns} of {summary.totalRuns} runs completed ({summary.completionProgress}%)
-                {summary.activeRuns > 0 && (
-                  <span className="ml-2 inline-flex items-center gap-1 text-amber-300 font-medium">
-                    <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse" />
-                    {summary.activeRuns} running
-                  </span>
-                )}
+              <h2 className="text-sm font-semibold text-white">Run progress</h2>
+              <p className="text-xs text-slate-400" data-testid="progress-planned-vs-actual">
+                Planned runs: <span className="font-mono text-slate-200">{figures.planned}</span>
+                {' · '}Created runs: <span className="font-mono text-slate-200">{figures.total}</span>
+                {' · '}Finished: <span className="font-mono text-slate-200">{figures.finished}</span>
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 text-xs font-mono text-slate-300">
-            <span className="px-2 py-1 rounded bg-slate-800 border border-slate-700">
-              {summary.passedCases} / {summary.completedCases} cases passed
-            </span>
-          </div>
+          {progress?.updated_at && (
+            <span className="text-[11px] text-slate-500">Updated {formatDate(progress.updated_at)}</span>
+          )}
         </div>
 
-        {/* Multi-segment Progress Bar */}
-        <div
-          className="relative h-2.5 w-full overflow-hidden rounded-full bg-slate-800"
-          role="progressbar"
-          aria-valuenow={summary.completionProgress}
-          aria-valuemin="0"
-          aria-valuemax="100"
-          aria-label="Campaign execution progress"
-        >
-          <div
-            className="h-full bg-indigo-500 transition-all duration-500"
-            style={{ width: `${summary.completionProgress}%` }}
-          />
+        <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-slate-800" role="progressbar"
+          aria-valuenow={figures.percent} aria-valuemin="0" aria-valuemax="100" aria-label="Finished runs out of planned runs">
+          <div className="h-full bg-indigo-500 transition-all duration-500" style={{ width: `${figures.percent}%` }} />
         </div>
+
+        {(progress?.mismatch_reason || unconfirmed.length > 0) && (
+          <div data-testid="progress-unconfirmed" role="status"
+            className="mt-3 rounded-lg border border-amber-800/70 bg-amber-950/40 p-3 text-xs text-amber-100">
+            <div className="flex items-start gap-2">
+              <AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-400" aria-hidden="true" />
+              <div className="space-y-1">
+                {unconfirmed.length > 0 && (
+                  <p>
+                    <span className="mr-1.5 rounded border border-amber-700 px-1.5 py-0.5 font-mono text-[10px] font-semibold">UNCONFIRMED</span>
+                    {unconfirmed.length} job{unconfirmed.length === 1 ? '' : 's'} not confirmed by a worker. Their runs are not counted as completed.
+                  </p>
+                )}
+                {progress?.mismatch_reason && <p data-testid="progress-mismatch-reason">{progress.mismatch_reason}</p>}
+                {unconfirmed.length > 0 && (
+                  <ul className="font-mono text-[11px] text-amber-200/80">
+                    {unconfirmed.map((jobId) => <li key={jobId}>{jobId}</li>)}
+                  </ul>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* KPI Metric Summary Cards */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4">
-        {/* Card 1: Pass Rate */}
-        <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-            <span>Pass Rate</span>
-            <Percent size={14} className="text-emerald-400" aria-hidden="true" />
-          </div>
-          <div className="text-xl sm:text-2xl font-bold font-mono text-white">
-            {formatMetricPercent(summary.overallPassRate)}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            {summary.passedCases} passed of {summary.completedCases} tested
-          </div>
+      {summary && (
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 sm:gap-4" data-testid="results-kpi-cards">
+          {KPI_CARDS.map((card) => (
+            <div key={card.key} className="rounded-xl border border-slate-800 bg-slate-900/80 p-4">
+              <div className="mb-1.5 text-xs text-slate-400">{card.label}</div>
+              <MetricValue value={summary[card.key]} testId={`kpi-${card.key}`} />
+            </div>
+          ))}
         </div>
+      )}
 
-        {/* Card 2: Average Coverage */}
-        <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-            <span>Avg Line Coverage</span>
-            <CheckCircle2 size={14} className="text-indigo-400" aria-hidden="true" />
-          </div>
-          <div className="text-xl sm:text-2xl font-bold font-mono text-white">
-            {formatMetricPercent(summary.avgCoverage)}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            Mean across evaluated runs
-          </div>
-        </div>
-
-        {/* Card 3: Avg Mutation Score */}
-        <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-            <span>Avg Mutation Score</span>
-            <Zap size={14} className="text-purple-400" aria-hidden="true" />
-          </div>
-          <div className="text-xl sm:text-2xl font-bold font-mono text-white">
-            {formatMetricPercent(summary.avgMutationScore)}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            Killed mutant resistance
-          </div>
-        </div>
-
-        {/* Card 4: Total Cases / Assertion Quality */}
-        <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-4">
-          <div className="flex items-center justify-between text-xs text-slate-400 mb-1.5">
-            <span>Total Test Cases</span>
-            <Award size={14} className="text-sky-400" aria-hidden="true" />
-          </div>
-          <div className="text-xl sm:text-2xl font-bold font-mono text-white">
-            {summary.totalCases}
-          </div>
-          <div className="mt-1 text-[11px] text-slate-500">
-            {summary.failedCases > 0 ? `${summary.failedCases} failures observed` : 'Zero failures observed'}
-          </div>
-        </div>
-      </div>
-
-      {/* Quick Interactive Status Filter Buttons */}
-      <div className="flex flex-wrap gap-2 pt-1">
-        {statusCards.map((card) => {
-          const Icon = card.icon
-          const isSelected = activeStatusFilter === card.key
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Filter history by status">
+        {RUN_STATUSES.map((status) => {
+          const isSelected = activeStatusFilter === status
           return (
-            <button
-              key={card.key}
-              type="button"
-              onClick={() => onSelectStatusFilter(card.key)}
-              data-testid={`filter-status-card-${card.key.toLowerCase()}`}
+            <button key={status} type="button" aria-pressed={isSelected}
+              onClick={() => onSelectStatusFilter(status)}
+              data-testid={`filter-status-card-${status.toLowerCase()}`}
               className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition cursor-pointer ${
                 isSelected
-                  ? 'bg-slate-800 text-white border-indigo-500 shadow-sm ring-1 ring-indigo-500/50'
-                  : 'bg-slate-900/70 text-slate-400 border-slate-800 hover:bg-slate-800 hover:text-slate-200'
-              }`}
-            >
-              <Icon size={14} className={card.color} aria-hidden="true" />
-              <span>{card.label}</span>
-              <span
-                className={`ml-1 rounded px-1.5 py-0.5 text-[11px] font-mono ${
-                  isSelected ? 'bg-indigo-900/80 text-indigo-200' : 'bg-slate-800 text-slate-300'
-                }`}
-              >
-                {card.count}
-              </span>
-              {card.pulse && (
-                <span className="relative flex h-2 w-2">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
-                  <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500" />
-                </span>
-              )}
+                  ? 'border-indigo-500 bg-slate-800 text-white ring-1 ring-indigo-500/50'
+                  : 'border-slate-800 bg-slate-900/70 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+              }`}>
+              <span>{STATUS_LABELS[status]}</span>
+              <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[11px] text-slate-200">{figures.count(status)}</span>
             </button>
           )
         })}
       </div>
-    </div>
+    </section>
   )
 }

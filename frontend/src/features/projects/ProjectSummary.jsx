@@ -24,7 +24,7 @@ export function ProjectSummary({ project, session, onRefresh }) {
     ['Latest experiment', first?.name ?? (experiments?.status === 'fulfilled' ? 'None yet' : '—'), '/experiments'],
   ]
   return (
-    <section className="min-w-0 rounded-xl border border-slate-800 bg-slate-900 p-5">
+    <section data-tour="project-summary" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900 p-5">
       <h2 className="font-semibold text-white">Project summary</h2>
       <dl className="mt-3 divide-y divide-slate-800">
         {rows.map(([label, value, route]) => (

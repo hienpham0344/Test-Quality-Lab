@@ -1,380 +1,314 @@
-import { ListSkeleton } from '../../components/common/ListSkeleton'
-import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
 import { useEffect, useMemo, useState } from 'react'
-import { useLocation, useParams, useSearchParams, Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertCircle, BarChart3, CheckCircle2, Folder, History, RefreshCw, X } from 'lucide-react'
+import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
 import {
-  AlertCircle,
-  BarChart3,
-  CheckCircle2,
-  Folder,
-  History,
-  RefreshCw,
-  X,
-} from 'lucide-react'
-import { AuthApiError, getProject, getProjectResults, listExperimentSnapshots } from '../../services/api'
+  ApiError,
+  deleteReportRun,
+  downloadRunsCsv,
+  downloadStrategyComparisonCsv,
+  getProject,
+  getProjectResults,
+  getReportHistory,
+  getReportProgress,
+  getStrategySummary,
+} from '../../services/api'
 import {
-  assessComparability,
-  computeStrategyComparison,
+  EMPTY_HISTORY_FILTERS,
+  HISTORY_PAGE_SIZE,
   downloadBlob,
-  exportResultsToCSV,
-  exportResultsToJSON,
-  exportStrategyComparisonToCSV,
-  filterResults,
-  sortResults,
+  hasActiveHistoryFilters,
+  historyQueryParams,
+  reportErrorMessage,
+  runsExportParams,
 } from './report-metrics'
 import { ResultsProgressOverview } from './ResultsProgressOverview'
 import { ResultsFiltersBar } from './ResultsFiltersBar'
 import { ResultsHistoryTable } from './ResultsHistoryTable'
 import { StrategyComparisonView } from './StrategyComparisonView'
+import { DeleteRunDialog } from './DeleteRunDialog'
 import { ExecutionDetailModal } from '../executions/ExecutionDetailModal'
 
+const POLL_MS = 10000
+const FILTER_DEBOUNCE_MS = 300
+
+function useDebouncedValue(value, delay) {
+  const [debounced, setDebounced] = useState(value)
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), delay)
+    return () => clearTimeout(timer)
+  }, [value, delay])
+  return debounced
+}
+
+const tabClass = (active) => `flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-medium transition cursor-pointer ${
+  active ? 'border-indigo-500 bg-indigo-950/20 font-semibold text-indigo-400' : 'border-transparent text-slate-400 hover:border-slate-700 hover:text-slate-200'
+}`
+
+/**
+ * UC-11 / UC-13 Results & Reports. Data sources (all server-side, owner-scoped):
+ * progress `GET /reports/progress` (FR-RPT-001), history `GET /reports/history` (FR-RPT-003),
+ * strategy summary `GET /reports/strategy-summary` (FR-EVL-006 / FR-RPT-004), server CSV exports (FR-RPT-005),
+ * delete `DELETE /reports/runs/{id}` (FR-RPT-006) and `GET /reports/results` for per-run metrics + KPI summary.
+ */
 export function ResultsDashboardPage({ session, onExpire }) {
   const { projectId } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const experimentId = searchParams.get('experiment')
   const { state } = useLocation()
   const experimentFilters = typeof state?.experimentsSearch === 'string' ? state.experimentsSearch : ''
-
-  // Tab State: 'history' (FR-RPT-001/002/003) or 'comparison' (FR-RPT-004/005)
   const activeTab = searchParams.get('tab') === 'comparison' ? 'comparison' : 'history'
+  const token = session?.accessToken
+  const enabled = Boolean(token && projectId)
+  const queryClient = useQueryClient()
 
-  const handleTabChange = (newTab) => {
+  const [filters, setFilters] = useState(EMPTY_HISTORY_FILTERS)
+  const debouncedFilters = useDebouncedValue(filters, FILTER_DEBOUNCE_MS)
+  const [offset, setOffset] = useState(0)
+  const [inspectRun, setInspectRun] = useState(null)
+  const [runToDelete, setRunToDelete] = useState(null)
+  const [exporting, setExporting] = useState(null)
+  const [feedback, setFeedback] = useState(null)
+
+  useEffect(() => {
+    if (!feedback) return undefined
+    const timer = setTimeout(() => setFeedback(null), 5000)
+    return () => clearTimeout(timer)
+  }, [feedback])
+
+  function handleTabChange(tab) {
     setSearchParams((prev) => {
       const next = new URLSearchParams(prev)
-      if (newTab === 'comparison') next.set('tab', 'comparison')
+      if (tab === 'comparison') next.set('tab', 'comparison')
       else next.delete('tab')
       return next
     })
   }
 
-  // Filters State (FR-RPT-003)
-  const [filters, setFilters] = useState({
-    searchQuery: '',
-    status: 'ALL',
-    strategy: 'ALL',
-    model: 'ALL',
-    qualityFilter: 'ALL',
-    dateRange: 'ALL',
-  })
+  function updateFilters(next) {
+    setFilters(next)
+    setOffset(0)
+  }
 
-  // Sorting State
-  const [sortKey, setSortKey] = useState('date')
-  const [sortDirection, setSortDirection] = useState('desc')
-
-  // Selected run for full inspection modal (FR-RPT-002)
-  const [selectedRunForInspect, setSelectedRunForInspect] = useState(null)
-
-  // Notification / Toast Feedback
-  const [feedback, setFeedback] = useState(null) // { type: 'success' | 'error', message: string }
-
-  // Clear feedback after 4 seconds
-  useEffect(() => {
-    if (!feedback) return
-    const timer = setTimeout(() => setFeedback(null), 4000)
-    return () => clearTimeout(timer)
-  }, [feedback])
-
-  // Query Project Info
   const projectQuery = useQuery({
     queryKey: ['private', 'project', projectId],
-    queryFn: ({ signal }) => getProject(session?.accessToken, projectId, signal),
-    enabled: Boolean(session?.accessToken && projectId),
-    retry: false,
-    gcTime: 0,
+    queryFn: ({ signal }) => getProject(token, projectId, signal),
+    enabled, retry: false, gcTime: 0,
   })
 
-  // Query project results (FR-RPT-001/002/003): every generation run with its evaluated metrics.
+  const progressQuery = useQuery({
+    queryKey: ['private', 'report-progress', projectId],
+    queryFn: ({ signal }) => getReportProgress(token, projectId, {}, signal),
+    enabled: enabled && activeTab === 'history', retry: false, gcTime: 0, refetchInterval: POLL_MS,
+  })
+
+  const historyParams = historyQueryParams(debouncedFilters, { experimentId, limit: HISTORY_PAGE_SIZE, offset })
+  const historyQuery = useQuery({
+    queryKey: ['private', 'report-history', projectId, historyParams],
+    queryFn: ({ signal }) => getReportHistory(token, projectId, historyParams, signal),
+    enabled: enabled && activeTab === 'history', retry: false, gcTime: 0,
+    placeholderData: keepPreviousData, refetchInterval: POLL_MS,
+  })
+
+  // Per-run metric states and the server KPI summary (FR-RPT-001/002); also feeds the Inspect drilldown.
   const resultsQuery = useQuery({
-    queryKey: ['private', 'report-results', projectId, experimentId],
-    queryFn: async ({ signal }) => {
-      const results = getProjectResults(session?.accessToken, projectId, signal)
-      if (!experimentId) return results
-      const [data, snapshots] = await Promise.all([
-        results,
-        listExperimentSnapshots(session?.accessToken, projectId, experimentId, signal),
-      ])
-      const snapshotIds = new Set(snapshots.map(({ id }) => id))
-      return { ...data, runs: data.runs.filter((run) => snapshotIds.has(run.snapshot_id)) }
-    },
-    enabled: Boolean(session?.accessToken && projectId),
-    retry: false,
-    gcTime: 0,
-    refetchInterval: 10000, // Background poll every 10s for active runs
+    queryKey: ['private', 'report-results', projectId],
+    queryFn: ({ signal }) => getProjectResults(token, projectId, signal),
+    enabled: enabled && activeTab === 'history', retry: false, gcTime: 0, refetchInterval: POLL_MS,
   })
 
-  // Session expiry check
-  useEffect(() => {
-    const isExpired =
-      (projectQuery.error instanceof AuthApiError && projectQuery.error.status === 401) ||
-      (resultsQuery.error instanceof AuthApiError && resultsQuery.error.status === 401)
+  const strategyQuery = useQuery({
+    queryKey: ['private', 'report-strategy-summary', projectId],
+    queryFn: ({ signal }) => getStrategySummary(token, projectId, {}, signal),
+    enabled: enabled && activeTab === 'comparison', retry: false, gcTime: 0,
+  })
 
-    if (isExpired && onExpire) {
-      onExpire(session)
-    }
-  }, [projectQuery.error, resultsQuery.error, onExpire, session])
+  const deleteMutation = useMutation({
+    mutationFn: (run) => deleteReportRun(token, projectId, run.run_id),
+    onSuccess: (_summary, run) => {
+      setRunToDelete(null)
+      setFeedback({ type: 'success', message: `Deleted the results of run ${run.run_id.slice(0, 8)}.` })
+      return queryClient.invalidateQueries({ queryKey: ['private'], predicate: ({ queryKey }) =>
+        typeof queryKey[1] === 'string' && queryKey[1].startsWith('report-') && queryKey[2] === projectId })
+    },
+  })
+
+  const errors = [projectQuery.error, progressQuery.error, historyQuery.error, resultsQuery.error, strategyQuery.error, deleteMutation.error]
+  const expired = errors.some((error) => error instanceof ApiError && error.status === 401)
+  useEffect(() => {
+    if (expired && onExpire) onExpire(session)
+  }, [expired, onExpire, session])
 
   const runs = useMemo(() => resultsQuery.data?.runs ?? [], [resultsQuery.data])
-  const projectName = projectQuery.data?.name || 'Project'
+  const resultsById = useMemo(() => new Map(runs.map((run) => [run.id, run])), [runs])
+  const availableModels = useMemo(() => [...new Set(runs.map((run) => run.model).filter(Boolean))].sort(), [runs])
+  const availableProviders = useMemo(() => [...new Set(runs.map((run) => run.provider).filter(Boolean))].sort(), [runs])
 
-  // Filter options come only from models that actually ran (no placeholder model names).
-  const availableModels = useMemo(() => {
-    const set = new Set()
-    for (const r of runs) {
-      if (r.model) set.add(r.model)
+  const historyTotal = historyQuery.data?.total ?? null
+  // A page emptied by a delete moves back to the last page that still has runs.
+  useEffect(() => {
+    if (historyTotal !== null && historyTotal > 0 && offset >= historyTotal) {
+      setOffset(Math.max(0, Math.floor((historyTotal - 1) / HISTORY_PAGE_SIZE) * HISTORY_PAGE_SIZE))
     }
-    return Array.from(set).sort()
-  }, [runs])
+  }, [historyTotal, offset])
 
-  // Filtered and Sorted runs
-  const filteredRuns = useMemo(() => {
-    return filterResults(runs, filters)
-  }, [runs, filters])
+  const fieldErrors = historyQuery.error instanceof ApiError && historyQuery.error.status === 422 ? historyQuery.error.fields ?? {} : {}
 
-  const sortedAndFilteredRuns = useMemo(() => {
-    return sortResults(filteredRuns, sortKey, sortDirection)
-  }, [filteredRuns, sortKey, sortDirection])
-
-  // Handlers
-  function handleResetFilters() {
-    setFilters({
-      searchQuery: '',
-      status: 'ALL',
-      strategy: 'ALL',
-      model: 'ALL',
-      qualityFilter: 'ALL',
-      dateRange: 'ALL',
-    })
-  }
-
-  function handleExportCSV() {
+  async function handleExport(kind) {
+    setExporting(kind)
     try {
-      const csv = exportResultsToCSV(sortedAndFilteredRuns)
-      const filename = `results-${projectId}-${new Date().toISOString().slice(0, 10)}.csv`
-      downloadBlob(csv, filename, 'text/csv;charset=utf-8;')
-      setFeedback({
-        type: 'success',
-        message: `Successfully exported ${sortedAndFilteredRuns.length} runs to ${filename}.`,
-      })
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        message: `Failed to export CSV: ${err.message}`,
-      })
+      const file = kind === 'runs'
+        ? await downloadRunsCsv(token, projectId, runsExportParams(filters, { experimentId }))
+        : await downloadStrategyComparisonCsv(token, projectId)
+      downloadBlob(file.blob, file.filename)
+      setFeedback({ type: 'success', message: `Downloaded ${file.filename}.` })
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401 && onExpire) onExpire(session)
+      setFeedback({ type: 'error', message: reportErrorMessage(error, 'create the CSV export') })
+    } finally {
+      setExporting(null)
     }
   }
 
-  function handleExportJSON() {
-    try {
-      const json = exportResultsToJSON(sortedAndFilteredRuns)
-      const filename = `results-${projectId}-${new Date().toISOString().slice(0, 10)}.json`
-      downloadBlob(json, filename, 'application/json;charset=utf-8;')
-      setFeedback({
-        type: 'success',
-        message: `Successfully exported ${sortedAndFilteredRuns.length} runs to ${filename}.`,
-      })
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        message: `Failed to export JSON: ${err.message}`,
-      })
-    }
+  function retryHistoryTab() {
+    void progressQuery.refetch()
+    void historyQuery.refetch()
+    void resultsQuery.refetch()
   }
 
-  function handleExportComparisonCSV() {
-    try {
-      const comp = computeStrategyComparison(runs)
-      const audit = assessComparability(runs, comp.strategies)
-      const csv = exportStrategyComparisonToCSV(comp, audit)
-      const filename = `strategy-comparison-${projectId}-${new Date().toISOString().slice(0, 10)}.csv`
-      downloadBlob(csv, filename, 'text/csv;charset=utf-8;')
-      setFeedback({
-        type: 'success',
-        message: `Successfully exported strategy benchmark comparison to ${filename}.`,
-      })
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        message: `Failed to export strategy comparison CSV: ${err.message}`,
-      })
-    }
-  }
+  const refreshing = activeTab === 'history'
+    ? progressQuery.isFetching || historyQuery.isFetching || resultsQuery.isFetching
+    : strategyQuery.isFetching
 
   return (
     <div className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9" data-testid="results-dashboard-page">
       <ProjectPageHeader projectId={projectId} projectName={projectQuery.data?.name} title="Results & Reports"
-        description={experimentId ? 'Run history and quality metrics for the selected experiment.' : 'Run history and quality metrics.'}
+        description={experimentId ? 'Run history and quality metrics for the selected experiment.' : 'Run progress, history and quality metrics.'}
         actions={(
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                void resultsQuery.refetch()
-                void projectQuery.refetch()
-              }}
-              disabled={resultsQuery.isFetching}
-              data-testid="refresh-results-btn"
-              className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/90 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white disabled:opacity-50 transition cursor-pointer"
-              title="Refresh results history"
-            >
-              <RefreshCw size={14} className={resultsQuery.isFetching ? 'animate-spin' : ''} />
-              <span>{resultsQuery.isFetching ? 'Refreshing...' : 'Refresh'}</span>
+            <button type="button" data-testid="refresh-results-btn" disabled={refreshing}
+              onClick={() => (activeTab === 'history' ? retryHistoryTab() : void strategyQuery.refetch())}
+              className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/90 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-700 hover:text-white disabled:opacity-50">
+              <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} aria-hidden="true" />
+              <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
             </button>
             {experimentId && (
-              <Link
-                to={{ pathname: `/projects/${encodeURIComponent(projectId)}/experiments`, search: experimentFilters }}
-                className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition"
-              >
-                <Folder size={14} />
+              <Link to={{ pathname: `/projects/${encodeURIComponent(projectId)}/experiments`, search: experimentFilters }}
+                className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white">
+                <Folder size={14} aria-hidden="true" />
                 <span>Back to experiments</span>
               </Link>
             )}
           </div>
         )} />
 
-      {/* Navigation Tabs: History & Runs vs Strategy Comparison */}
-      <div className="flex border-b border-slate-800 gap-1" data-testid="dashboard-view-tabs">
-        <button
-          type="button"
-          data-testid="tab-history-btn"
-          onClick={() => handleTabChange('history')}
-          className={`flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-medium transition cursor-pointer ${
-            activeTab === 'history'
-              ? 'border-indigo-500 text-indigo-400 font-semibold bg-indigo-950/20'
-              : 'border-transparent text-slate-400 hover:border-slate-700 hover:text-slate-200'
-          }`}
-        >
-          <History size={15} />
-          <span>Execution History & Runs</span>
-          <span className="rounded-full bg-slate-800 px-1.5 py-0.2 text-[10px] font-mono text-slate-300">
-            {runs.length}
-          </span>
+      <div className="flex gap-1 border-b border-slate-800" role="tablist" data-testid="dashboard-view-tabs">
+        <button type="button" role="tab" aria-selected={activeTab === 'history'} data-testid="tab-history-btn"
+          onClick={() => handleTabChange('history')} className={tabClass(activeTab === 'history')}>
+          <History size={15} aria-hidden="true" />
+          <span>Progress & history</span>
+          {historyTotal !== null && (
+            <span className="rounded-full bg-slate-800 px-1.5 font-mono text-[10px] text-slate-300">{historyTotal}</span>
+          )}
         </button>
-
-        <button
-          type="button"
-          data-testid="tab-comparison-btn"
-          onClick={() => handleTabChange('comparison')}
-          className={`flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-medium transition cursor-pointer ${
-            activeTab === 'comparison'
-              ? 'border-indigo-500 text-indigo-400 font-semibold bg-indigo-950/20'
-              : 'border-transparent text-slate-400 hover:border-slate-700 hover:text-slate-200'
-          }`}
-        >
-          <BarChart3 size={15} />
+        <button type="button" role="tab" aria-selected={activeTab === 'comparison'} data-testid="tab-comparison-btn"
+          onClick={() => handleTabChange('comparison')} className={tabClass(activeTab === 'comparison')}>
+          <BarChart3 size={15} aria-hidden="true" />
           <span>Strategy comparison</span>
         </button>
       </div>
 
-      {/* Toast Feedback Notification */}
       {feedback && (
-        <div
-          role="status"
-          data-testid="dashboard-feedback"
-          className={`flex items-center justify-between rounded-xl border p-3.5 text-xs font-medium animate-in fade-in duration-200 ${
-            feedback.type === 'success'
-              ? 'border-emerald-800/80 bg-emerald-950/60 text-emerald-200'
-              : 'border-rose-800/80 bg-rose-950/60 text-rose-200'
-          }`}
-        >
+        <div role="status" data-testid="dashboard-feedback"
+          className={`flex items-center justify-between rounded-xl border p-3.5 text-xs font-medium ${
+            feedback.type === 'success' ? 'border-emerald-800/80 bg-emerald-950/60 text-emerald-200' : 'border-rose-800/80 bg-rose-950/60 text-rose-200'
+          }`}>
           <div className="flex items-center gap-2">
-            {feedback.type === 'success' ? (
-              <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
-            ) : (
-              <AlertCircle size={16} className="text-rose-400 shrink-0" />
-            )}
+            {feedback.type === 'success'
+              ? <CheckCircle2 size={16} className="shrink-0 text-emerald-400" aria-hidden="true" />
+              : <AlertCircle size={16} className="shrink-0 text-rose-400" aria-hidden="true" />}
             <span>{feedback.message}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="rounded p-1 text-slate-400 hover:text-white"
-            aria-label="Dismiss message"
-          >
-            <X size={14} />
+          <button type="button" onClick={() => setFeedback(null)} className="rounded p-1 text-slate-400 hover:text-white" aria-label="Dismiss message">
+            <X size={14} aria-hidden="true" />
           </button>
         </div>
       )}
 
-      {/* Loading & Error States */}
-      {resultsQuery.isLoading ? (
-        <ListSkeleton label="Loading results history and metrics…" columns={5}
-          className="rounded-xl border border-slate-800 bg-slate-900" testId="results-loading-state" />
-      ) : resultsQuery.isError ? (
-        <div data-testid="results-error-state" className="rounded-xl border border-rose-800/80 bg-rose-950/30 p-6 text-center">
-          <AlertCircle size={32} className="mx-auto text-rose-400 mb-2" />
-          <h3 className="text-sm font-semibold text-white">Failed to load execution results</h3>
-          <p className="mt-1 text-xs text-rose-300 max-w-md mx-auto">
-            {resultsQuery.error?.message || 'An unexpected error occurred while loading results.'}
-          </p>
-          <button
-            type="button"
-            onClick={() => resultsQuery.refetch()}
-            className="mt-4 inline-flex items-center gap-2 rounded-lg bg-slate-800 px-4 py-2 text-xs font-medium text-white hover:bg-slate-700"
-          >
-            <RefreshCw size={14} /> Retry
-          </button>
-        </div>
-      ) : activeTab === 'comparison' ? (
-        /* FR-RPT-004 & FR-RPT-005: Strategy Comparison Charts, Matrix & Export View */
+      {activeTab === 'comparison' ? (
         <StrategyComparisonView
-          runs={runs}
-          projectId={projectId}
-          projectName={projectName}
-          onFeedback={setFeedback}
+          summary={strategyQuery.data}
+          isLoading={strategyQuery.isLoading}
+          error={strategyQuery.error}
+          errorMessage={reportErrorMessage(strategyQuery.error, 'load the strategy summary')}
+          onRetry={() => void strategyQuery.refetch()}
+          onExportCsv={() => handleExport('strategy')}
+          exporting={exporting === 'strategy'}
         />
       ) : (
         <>
-          {/* FR-RPT-001: Progress and KPI Summary Overview */}
           <ResultsProgressOverview
-            runs={runs}
+            progress={progressQuery.data}
+            summary={resultsQuery.data?.summary}
+            isLoading={progressQuery.isLoading}
+            error={progressQuery.error}
+            errorMessage={reportErrorMessage(progressQuery.error, 'load run progress')}
+            onRetry={() => void progressQuery.refetch()}
             activeStatusFilter={filters.status}
-            onSelectStatusFilter={(newStatus) =>
-              setFilters((prev) => ({
-                ...prev,
-                status: prev.status === newStatus ? 'ALL' : newStatus,
-              }))
-            }
+            onSelectStatusFilter={(status) => updateFilters({ ...filters, status: filters.status === status ? 'ALL' : status })}
           />
 
-          {/* FR-RPT-003: Filters, Search, Sorting, and Export Bar */}
+          {resultsQuery.error && (
+            <p role="status" data-testid="results-metrics-error" className="rounded-lg border border-amber-800/70 bg-amber-950/30 p-2.5 text-xs text-amber-200">
+              Per-run metrics are unavailable ({reportErrorMessage(resultsQuery.error, 'load run metrics')}). Metric columns show N/A until they load.
+            </p>
+          )}
+
           <ResultsFiltersBar
             filters={filters}
-            onFilterChange={setFilters}
-            sortKey={sortKey}
-            sortDirection={sortDirection}
-            onSortChange={(key, dir) => {
-              setSortKey(key)
-              setSortDirection(dir)
-            }}
+            onFilterChange={updateFilters}
+            onResetFilters={() => updateFilters(EMPTY_HISTORY_FILTERS)}
             availableModels={availableModels}
-            onResetFilters={handleResetFilters}
-            onExportCSV={handleExportCSV}
-            onExportJSON={handleExportJSON}
-            onExportComparisonCSV={handleExportComparisonCSV}
-            totalFiltered={sortedAndFilteredRuns.length}
-            totalUnfiltered={runs.length}
+            availableProviders={availableProviders}
+            fieldErrors={fieldErrors}
+            onExportRunsCsv={() => handleExport('runs')}
+            onExportStrategyCsv={() => handleExport('strategy')}
+            exporting={exporting}
+            exportDisabled={historyTotal === 0}
+            total={historyTotal}
           />
 
-          {/* FR-RPT-002: History Data Table with Inspection Action */}
           <ResultsHistoryTable
-            runs={sortedAndFilteredRuns}
-            unfilteredCount={runs.length}
-            onInspectRun={(targetRun) => setSelectedRunForInspect(targetRun)}
-            onResetFilters={handleResetFilters}
+            items={historyQuery.data?.items ?? []}
+            total={historyTotal ?? 0}
+            offset={offset}
+            limit={HISTORY_PAGE_SIZE}
+            isLoading={historyQuery.isLoading}
+            error={historyQuery.error}
+            errorMessage={reportErrorMessage(historyQuery.error, 'load run history')}
+            onRetry={() => void historyQuery.refetch()}
+            hasActiveFilters={hasActiveHistoryFilters(filters)}
+            onResetFilters={() => updateFilters(EMPTY_HISTORY_FILTERS)}
+            onPageChange={setOffset}
+            resultsById={resultsById}
+            onInspectRun={setInspectRun}
+            onDeleteRun={(run) => { deleteMutation.reset(); setRunToDelete(run) }}
           />
         </>
       )}
 
-      {/* Drilldown Inspection Modal (Reusing UC-08/UC-09/UC-10 ExecutionDetailModal) */}
-      {selectedRunForInspect && (
-        <ExecutionDetailModal
-          execution={selectedRunForInspect}
-          onClose={() => setSelectedRunForInspect(null)}
-          onCancelClick={() => {
-            // Cancellation in results dashboard is disabled or informational
-            setSelectedRunForInspect(null)
-          }}
+      {inspectRun && (
+        <ExecutionDetailModal execution={inspectRun} onClose={() => setInspectRun(null)} onCancelClick={() => setInspectRun(null)} />
+      )}
+
+      {runToDelete && (
+        <DeleteRunDialog
+          run={runToDelete}
+          isDeleting={deleteMutation.isPending}
+          errorMessage={deleteMutation.error ? reportErrorMessage(deleteMutation.error, 'delete the run') : ''}
+          onConfirm={() => deleteMutation.mutate(runToDelete)}
+          onCancel={() => { if (!deleteMutation.isPending) setRunToDelete(null) }}
         />
       )}
     </div>

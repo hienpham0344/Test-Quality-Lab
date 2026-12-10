@@ -7,45 +7,11 @@ import { ResultsHistoryTable } from '../../src/features/reports/ResultsHistoryTa
 let container
 let root
 
-const mockRuns = [
-  {
-    id: 'exec-101',
-    suite_name: 'Regression Suite - Prompt L1',
-    dataset_name: 'HumanEval Python Benchmarks',
-    source_name: 'solution_v1.py',
-    status: 'COMPLETED',
-    model: 'GPT-4o',
-    strategy: 'L1: Zero-shot',
-    total_cases: 10,
-    completed_cases: 10,
-    passed_cases: 10,
-    failed_cases: 0,
-    metrics: {
-      coverage: 92.5,
-      mutation_score: 85.0,
-    },
-    duration_ms: 25000,
-    created_at: '2026-11-25T10:00:00Z',
-  },
-  {
-    id: 'exec-102',
-    suite_name: 'MBPP Stress Suite',
-    dataset_name: 'MBPP Sanitized',
-    status: 'FAILED',
-    model: 'Claude 3.5 Sonnet',
-    strategy: 'L2: Few-shot',
-    total_cases: 5,
-    completed_cases: 5,
-    passed_cases: 2,
-    failed_cases: 3,
-    metrics: {
-      coverage: 40.0,
-      mutation_score: 0, // numeric zero
-    },
-    duration_ms: 15000,
-    created_at: '2026-11-25T11:00:00Z',
-  },
-]
+const item = (runId, status, extra = {}) => ({
+  run_id: runId, job_id: 'job-1', experiment_id: 'exp-1', experiment_name: 'Experiment A', snapshot_id: 'snap-1',
+  snapshot_number: 2, function_name: 'add', provider: 'groq', model: 'model-a', strategy: 'L2', repeat_index: 1,
+  status, artifact_eligible: true, error_code: null, created_at: '2026-12-01T10:00:00Z', finished_at: null, ...extra,
+})
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -59,78 +25,78 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-describe('ResultsHistoryTable component (FR-RPT-002)', () => {
-  it('renders table headers and run rows with status and metric badges', async () => {
-    await act(async () => {
-      root.render(<ResultsHistoryTable runs={mockRuns} unfilteredCount={2} />)
-    })
+const render = (props) => act(async () => root.render(<ResultsHistoryTable {...props} />))
+const get = (selector) => container.querySelector(selector)
 
-    expect(container.textContent).toContain('Run & Suite')
-    expect(container.textContent).toContain('Model & Strategy')
-    expect(container.textContent).toContain('Test Cases')
+describe('ResultsHistoryTable (FR-RPT-003, FR-RPT-006)', () => {
+  it('shows loading, error, empty and no-match states', async () => {
+    await render({ isLoading: true })
+    expect(get('[data-testid="history-loading"]')).not.toBeNull()
+    expect(get('[data-tour="reports-history"]')).not.toBeNull()
 
-    // Run 1
-    expect(container.textContent).toContain('Regression Suite - Prompt L1')
-    expect(container.textContent).toContain('exec-101')
-    expect(container.textContent).toContain('GPT-4o')
-    expect(container.textContent).toContain('L1: Zero-shot')
-    expect(container.textContent).toContain('92.5%')
-    expect(container.textContent).toContain('85.0%')
+    const onRetry = vi.fn()
+    await render({ error: { status: 500 }, errorMessage: 'The server could not load run history.', onRetry })
+    expect(get('[data-testid="history-error"]').textContent).toContain('The server could not load run history.')
+    await act(async () => get('[data-testid="history-error"] button').click())
+    expect(onRetry).toHaveBeenCalledOnce()
 
-    // Run 2 with numeric zero mutation score
-    expect(container.textContent).toContain('MBPP Stress Suite')
-    expect(container.textContent).toContain('0.0%')
+    await render({ items: [], total: 0 })
+    expect(get('[data-testid="results-empty-state"]')).not.toBeNull()
+
+    const onResetFilters = vi.fn()
+    await render({ items: [], total: 0, hasActiveFilters: true, onResetFilters })
+    expect(get('[data-testid="results-no-matches-state"]')).not.toBeNull()
+    await act(async () => get('[data-testid="no-matches-reset-btn"]').click())
+    expect(onResetFilters).toHaveBeenCalledOnce()
   })
 
-  it('renders empty state when unfilteredCount is 0', async () => {
-    await act(async () => {
-      root.render(<ResultsHistoryTable runs={[]} unfilteredCount={0} />)
+  it('renders server history rows with metric states joined by run id', async () => {
+    const resultsById = new Map([
+      ['r1', { id: 'r1', metrics: { line_coverage: 0, mutation_score: 'TIMEOUT' } }],
+      ['r2', { id: 'r2', metrics: { line_coverage: 'FAILED', mutation_score: 'N/A' } }],
+    ])
+    const onInspectRun = vi.fn()
+    await render({
+      items: [item('r1', 'COMPLETED', { finished_at: '2026-12-01T10:05:00Z' }), item('r2', 'FAILED', { error_code: 'GEN_PARSE_FAILED' }), item('r3', 'COMPLETED')],
+      total: 3, resultsById, onInspectRun,
     })
-
-    const empty = container.querySelector('[data-testid="results-empty-state"]')
-    expect(empty).toBeTruthy()
-    expect(container.textContent).toContain('No Test Execution Runs Yet')
+    const row1 = get('[data-testid="result-row-r1"]')
+    expect(row1.textContent).toContain('add')
+    expect(row1.textContent).toContain('Experiment A')
+    expect(row1.textContent).toContain('Snapshot #2')
+    expect(row1.textContent).toContain('model-a')
+    expect(row1.textContent).toContain('L2')
+    expect(row1.textContent).toContain('0.0%')
+    expect(row1.textContent).toContain('(zero)')
+    expect(row1.textContent).toContain('TIMEOUT')
+    const row2 = get('[data-testid="result-row-r2"]')
+    expect(row2.textContent).toContain('GEN_PARSE_FAILED')
+    expect(row2.textContent).toContain('FAILED')
+    expect(row2.textContent).toContain('N/A')
+    expect(get('[data-testid="inspect-run-btn-r3"]')).toBeNull()
+    await act(async () => get('[data-testid="inspect-run-btn-r1"]').click())
+    expect(onInspectRun).toHaveBeenCalledWith(resultsById.get('r1'))
   })
 
-  it('renders no-matches state with reset button when filters exclude all runs', async () => {
-    const handleReset = vi.fn()
-    await act(async () => {
-      root.render(
-        <ResultsHistoryTable runs={[]} unfilteredCount={5} onResetFilters={handleReset} />
-      )
-    })
-
-    const noMatches = container.querySelector('[data-testid="results-no-matches-state"]')
-    expect(noMatches).toBeTruthy()
-    expect(container.textContent).toContain('No Results Match Your Filters')
-
-    const resetBtn = container.querySelector('[data-testid="no-matches-reset-btn"]')
-    expect(resetBtn).toBeTruthy()
-    await act(async () => {
-      resetBtn.click()
-    })
-    expect(handleReset).toHaveBeenCalled()
+  it('pages with offset/limit against the server total', async () => {
+    const onPageChange = vi.fn()
+    await render({ items: [item('r26', 'COMPLETED')], total: 51, offset: 25, limit: 25, onPageChange })
+    expect(get('[data-testid="history-page-range"]').textContent).toBe('Showing 26–26 of 51')
+    await act(async () => get('[data-testid="history-next-page"]').click())
+    expect(onPageChange).toHaveBeenLastCalledWith(50)
+    await act(async () => get('[data-testid="history-prev-page"]').click())
+    expect(onPageChange).toHaveBeenLastCalledWith(0)
+    await render({ items: [item('r1', 'COMPLETED')], total: 1, offset: 0, limit: 25, onPageChange })
+    expect(get('[data-testid="history-next-page"]').disabled).toBe(true)
+    expect(get('[data-testid="history-prev-page"]').disabled).toBe(true)
   })
 
-  it('triggers onInspectRun when Inspect button is clicked', async () => {
-    const handleInspect = vi.fn()
-    await act(async () => {
-      root.render(
-        <ResultsHistoryTable
-          runs={mockRuns}
-          unfilteredCount={2}
-          onInspectRun={handleInspect}
-        />
-      )
-    })
-
-    const inspectBtn = container.querySelector('[data-testid="inspect-run-btn-exec-101"]')
-    expect(inspectBtn).toBeTruthy()
-
-    await act(async () => {
-      inspectBtn.click()
-    })
-
-    expect(handleInspect).toHaveBeenCalledWith(mockRuns[0])
+  it('asks for deletion of finished runs only (UC-13: active runs are refused)', async () => {
+    const onDeleteRun = vi.fn()
+    await render({ items: [item('r1', 'COMPLETED'), item('r2', 'RUNNING'), item('r3', 'QUEUED')], total: 3, onDeleteRun })
+    expect(get('[data-testid="delete-run-btn-r2"]').disabled).toBe(true)
+    expect(get('[data-testid="delete-run-btn-r3"]').disabled).toBe(true)
+    await act(async () => get('[data-testid="delete-run-btn-r1"]').click())
+    expect(onDeleteRun).toHaveBeenCalledWith(expect.objectContaining({ run_id: 'r1' }))
   })
 })

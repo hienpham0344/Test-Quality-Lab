@@ -14,6 +14,7 @@ import {
 import {
   AuthApiError,
   cancelExecution,
+  getExecution,
   listDatasets,
   listExecutions,
   listPythonSources,
@@ -23,6 +24,8 @@ import { ExecutionCard } from './ExecutionCard'
 import { CancelExecutionModal } from './CancelExecutionModal'
 import { ExecutionDetailModal } from './ExecutionDetailModal'
 import { TriggerExecutionModal } from './TriggerExecutionModal'
+import { isCancellable } from './execution-status'
+import { describeExecutionError } from './execution-errors'
 
 export function ExecutionsManager({ session, projectId, onExpire }) {
   const queryClient = useQueryClient()
@@ -64,15 +67,24 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
     gcTime: 0,
   })
 
+  // Full execution detail (cases, logs, error) for the inspect dialog. List items carry no cases or logs.
+  const inspectId = selectedForInspect?.id ?? null
+  const detailQuery = useQuery({
+    queryKey: ['private', 'executions', projectId, 'detail', inspectId],
+    queryFn: ({ signal }) => getExecution(session.accessToken, projectId, inspectId, signal),
+    enabled: Boolean(session?.accessToken && projectId && inspectId),
+    retry: false,
+    gcTime: 0,
+    refetchInterval: (query) => (isCancellable(query.state.data?.status) ? 10000 : false),
+  })
+
   // Session expiry check
   useEffect(() => {
-    if (
-      executionsQuery.error instanceof AuthApiError &&
-      executionsQuery.error.status === 401
-    ) {
-      onExpire(session)
-    }
-  }, [executionsQuery.error, onExpire, session])
+    const expired = [executionsQuery.error, detailQuery.error].some(
+      (error) => error instanceof AuthApiError && error.status === 401,
+    )
+    if (expired) onExpire(session)
+  }, [executionsQuery.error, detailQuery.error, onExpire, session])
 
   const executions = executionsQuery.data || []
 
@@ -89,7 +101,9 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
       } else if (filterTab === 'CANCELLED') {
         if (exec.status !== 'CANCELLED') return false
       } else if (filterTab === 'FAILED') {
-        if (!['FAILED', 'TIMEOUT', 'BLOCKED'].includes(exec.status)) return false
+        if (!['FAILED', 'TIMEOUT'].includes(exec.status)) return false
+      } else if (filterTab === 'BLOCKED') {
+        if (exec.status !== 'BLOCKED') return false
       }
 
       // Text search
@@ -130,10 +144,11 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
         message: `Execution run ${selectedForCancel.id} was cancelled successfully.`,
       })
     } catch (err) {
-      setFeedback({
-        type: 'error',
-        message: err.message || 'Failed to cancel execution run.',
-      })
+      if (err instanceof AuthApiError && err.status === 401) {
+        onExpire(session)
+        return
+      }
+      setFeedback({ type: 'error', message: describeExecutionError(err, 'cancel the run') })
     } finally {
       setIsCancelling(false)
     }
@@ -150,13 +165,19 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
       setIsTriggerModalOpen(false)
       setFeedback({
         type: 'success',
-        message: `Execution run ${created.id} started successfully in the queue.`,
+        message: `Execution run ${created.id} was recorded. While the sandbox is disabled it will end as BLOCKED and nothing is executed.`,
       })
     } catch (err) {
-      setFeedback({
-        type: 'error',
-        message: err.message || 'Failed to trigger execution run.',
-      })
+      if (err instanceof AuthApiError && err.status === 401) {
+        onExpire(session)
+        return
+      }
+      // A 503 still records a FAILED run (BROKER_ENQUEUE_FAILED): refresh the list so it appears.
+      if (err instanceof AuthApiError && err.status === 503) {
+        setIsTriggerModalOpen(false)
+        void queryClient.invalidateQueries({ queryKey: ['private', 'executions', projectId] })
+      }
+      setFeedback({ type: 'error', message: describeExecutionError(err, 'start the run') })
     } finally {
       setIsTriggering(false)
     }
@@ -164,22 +185,25 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
 
   return (
     <div className="space-y-6">
-      {/* Sandbox Security Gate Notice */}
+      {/* Sandbox Security Gate Notice (NFR-SEC-002): execution is disabled, runs end BLOCKED */}
       <section
+        data-tour="executions-banner"
         aria-labelledby="sandbox-notice-title"
         className="rounded-xl border border-amber-800/80 bg-amber-950/40 p-4 sm:p-5"
       >
         <div className="flex items-start gap-3">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-900/50 border border-amber-700/60 text-amber-300">
-            <ShieldAlert size={20} />
+            <ShieldAlert size={20} aria-hidden="true" />
           </div>
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <h2 id="sandbox-notice-title" className="text-sm font-semibold text-amber-200">
-              Sandbox execution policy
+              Running generated tests is disabled
             </h2>
-            <p className="text-xs text-amber-300/90 leading-relaxed">
-              Untrusted code execution is currently <span className="font-semibold underline">DISABLED</span> pending sandbox security signoff. Execution runs are evaluated under fail-closed simulation with strict resource quotas (1 CPU, 1 GiB memory, 60s hard timeout, disabled networking, read-only rootfs). Eligible runs can be cancelled at any time before completion.
-            </p>
+            <ul className="list-disc pl-4 text-xs text-amber-300/90 leading-relaxed space-y-0.5">
+              <li>Execution of generated tests is disabled until the sandbox security review passes.</li>
+              <li>Runs you start are recorded with the status <span className="font-semibold">BLOCKED</span>. No code is executed.</li>
+              <li>Coverage and mutation metrics for these runs show <span className="font-mono">N/A</span>, not zero.</li>
+            </ul>
           </div>
         </div>
       </section>
@@ -240,6 +264,7 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
             <button
               type="button"
               data-testid="trigger-new-run-btn"
+              data-tour="executions-trigger"
               onClick={() => setIsTriggerModalOpen(true)}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 text-xs font-medium text-white hover:bg-indigo-500 transition cursor-pointer shadow-sm"
             >
@@ -259,6 +284,7 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
               { id: 'COMPLETED', label: 'Completed' },
               { id: 'CANCELLED', label: 'Cancelled' },
               { id: 'FAILED', label: 'Failed / Timeout' },
+              { id: 'BLOCKED', label: 'Blocked' },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -327,7 +353,7 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
           <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
             {searchQuery || filterTab !== 'ALL'
               ? 'No execution runs match your active filter or search query.'
-              : 'Launch your first test suite execution run to observe sandbox evaluation metrics.'}
+              : 'No runs yet. You can start one, but while the sandbox is disabled it is recorded as BLOCKED and nothing is executed.'}
           </p>
           {searchQuery && (
             <button
@@ -345,7 +371,7 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
       )}
 
       {/* Executions List */}
-      <div className="space-y-4">
+      <div data-tour="executions-list" className="space-y-4">
         {filteredExecutions.map((exec) => (
           <ExecutionCard
             key={exec.id}
@@ -369,7 +395,10 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
       {/* Inspection Modal */}
       {selectedForInspect && (
         <ExecutionDetailModal
-          execution={selectedForInspect}
+          execution={detailQuery.data ?? selectedForInspect}
+          detailStatus={detailQuery.isPending ? 'loading' : detailQuery.isError ? 'error' : 'success'}
+          detailError={detailQuery.error}
+          onRetryDetail={() => { void detailQuery.refetch() }}
           onClose={() => setSelectedForInspect(null)}
           onCancelClick={setSelectedForCancel}
         />

@@ -267,8 +267,9 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
 
   return (
     <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
-      <ProjectPageHeader projectId={projectId} title="AI provider configuration" />
-      <p role="note" className="rounded-lg border border-slate-800 bg-slate-900 p-4 text-sm text-slate-300">
+      <ProjectPageHeader projectId={projectId} title="AI provider configuration"
+        description="Choose which AI model writes your tests and store its API key. Do this once per provider before you run generation." />
+      <p role="note" data-tour="ai-config-note" className="rounded-lg border border-slate-800 bg-slate-900 p-4 text-sm text-slate-300">
         Saving validates the format and encrypts the API key in the server vault. Saving does not call the provider.
       </p>
       {vaultUnavailable && (
@@ -286,7 +287,7 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
           </h2>
           <form noValidate onSubmit={save} className="p-4 sm:p-5">
             <fieldset className="space-y-5" disabled={!enabled || pending || expired}>
-              <fieldset className="space-y-2" disabled={configsQuery.isPending} {...fieldErrorProps('provider', errors)}>
+              <fieldset data-tour="ai-config-provider" className="space-y-2" disabled={configsQuery.isPending} {...fieldErrorProps('provider', errors)}>
                 <legend className="text-sm font-medium text-slate-200">Provider</legend>
                 {providersQuery.isLoading && <p role="status" className="text-sm text-slate-400">Loading provider catalog…</p>}
                 {providersQuery.isError && !isApiError(providersQuery.error, 401) && (
@@ -306,13 +307,13 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
                 </div>
                 <FieldError field="provider" errors={errors} />
               </fieldset>
-              <div className="space-y-2">
+              <div data-tour="ai-config-model" className="space-y-2">
                 <label htmlFor="ai-model" className="text-sm font-medium text-slate-200">Model identifier</label>
                 <input id="ai-model" type="text" required value={model} autoComplete="off"
                   onChange={(event) => setModel(event.target.value)} className={inputClass} {...fieldErrorProps('default_model', errors)} />
                 <FieldError field="default_model" errors={errors} />
               </div>
-              <div className="space-y-2">
+              <div data-tour="ai-config-key" className="space-y-2">
                 <label htmlFor="ai-secret" className="text-sm font-medium text-slate-200">API key</label>
                 <div className="relative">
                   <input id="ai-secret" ref={secretInput} type={showSecret ? 'text' : 'password'} required autoComplete="off"
@@ -324,7 +325,7 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
                 </div>
                 <FieldError field="api_key" errors={errors} />
               </div>
-              <fieldset className="grid gap-3 sm:grid-cols-3">
+              <fieldset data-tour="ai-config-params" className="grid gap-3 sm:grid-cols-3">
                 <legend className="mb-2 text-sm font-medium text-slate-200">Generation parameters</legend>
                 {parameters.map(({ id, label, min, max, step }) => {
                   const field = `default_params.${id}`
@@ -342,7 +343,7 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
               </fieldset>
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-5">
                 <button type="button" className={buttonClass} onClick={clearSecret}>Clear key</button>
-                <button type="submit" disabled={vaultUnavailable}
+                <button type="submit" data-tour="ai-config-save" disabled={vaultUnavailable}
                   className="min-h-11 rounded-lg bg-indigo-600 px-5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50">
                   Save configuration
                 </button>
@@ -351,7 +352,7 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
           </form>
         </section>
 
-        <section aria-labelledby="saved-credentials-title" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900">
+        <section aria-labelledby="saved-credentials-title" data-tour="ai-config-saved" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900">
           <h2 id="saved-credentials-title" className="border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">Saved credentials</h2>
           <div className="space-y-4 p-4 sm:p-5">
             {configsQuery.isLoading && <p role="status" className="text-sm text-slate-400">Loading saved credentials…</p>}
