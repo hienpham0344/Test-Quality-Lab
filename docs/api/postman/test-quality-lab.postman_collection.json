@@ -2883,8 +2883,55 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": "{{baseUrl}}/projects/{{project_id}}/reports/exports/runs.csv",
-            "description": "FR-RPT-005 (#62). Sanitized RFC 4180 runs CSV export with full SHA-256 provenance and formula neutralization.\n\nContract: docs/api/contracts/reports.md"
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{project_id}}/reports/exports/runs.csv?status=COMPLETED&strategy=L1",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{project_id}}",
+                "reports",
+                "exports",
+                "runs.csv"
+              ],
+              "query": [
+                {
+                  "key": "status",
+                  "value": "COMPLETED"
+                },
+                {
+                  "key": "strategy",
+                  "value": "L1"
+                },
+                {
+                  "key": "provider",
+                  "value": "groq",
+                  "disabled": true
+                },
+                {
+                  "key": "function_name",
+                  "value": "divide",
+                  "disabled": true
+                },
+                {
+                  "key": "from",
+                  "value": "2026-01-01",
+                  "disabled": true
+                },
+                {
+                  "key": "to",
+                  "value": "2026-12-31",
+                  "disabled": true
+                },
+                {
+                  "key": "experiment_id",
+                  "value": "{{experiment_id}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "FR-RPT-005 (#62). Sanitized RFC 4180 runs CSV export with full SHA-256 provenance and formula neutralization.\n\nContract: docs/api/contracts/reports.md\n\nOptional filters: the same set as GET /reports/history (experiment_id, snapshot_id, status, strategy, provider, model, function_name, from, to) plus search. Omit status for all runs. Content-Disposition is exposed through CORS."
           },
           "event": [
             {
@@ -2892,10 +2939,8 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('status 200 CSV', () => {",
-                  "  pm.response.to.have.status(200);",
-                  "  pm.expect(pm.response.headers.get('Content-Type')).to.include('text/csv');",
-                  "});"
+                  "pm.test('status 200 CSV', () => { pm.response.to.have.status(200); pm.expect(pm.response.headers.get('Content-Type')).to.include('text/csv'); });",
+                  "pm.test('csv attachment', () => pm.expect(pm.response.headers.get('Content-Disposition')).to.include('attachment'));"
                 ]
               }
             }
@@ -2930,7 +2975,7 @@
             "method": "DELETE",
             "header": [],
             "url": "{{baseUrl}}/projects/{{project_id}}/reports/runs/{{run_id}}",
-            "description": "FR-RPT-006 (#62). Deletes an owned run result, associated metrics/reviews, and verified on-disk artifact, returning recomputed summary.\n\nContract: docs/api/contracts/reports.md"
+            "description": "FR-RPT-006 (#62). Deletes an owned run result, associated metrics/reviews, and verified on-disk artifact, returning recomputed summary.\n\nContract: docs/api/contracts/reports.md\n\n409 RUN_INVALID_STATE for QUEUED or RUNNING runs (UC-13): nothing is deleted."
           },
           "event": [
             {
@@ -2938,9 +2983,31 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test('status 200', () => pm.response.to.have.status(200));"
+                  "pm.test('status 200 or 409 for an active run', () => pm.expect(pm.response.code).to.be.oneOf([200, 409]));",
+                  "if (pm.response.code === 409) pm.test('active run refused', () => pm.expect(pm.response.json().detail.code).to.eql('RUN_INVALID_STATE'));"
                 ]
               }
+            }
+          ],
+          "response": [
+            {
+              "name": "409 Run still active",
+              "originalRequest": {
+                "method": "DELETE",
+                "header": [],
+                "url": "{{baseUrl}}/projects/{{project_id}}/reports/runs/{{run_id}}",
+                "description": "FR-RPT-006 (#62). Deletes an owned run result, associated metrics/reviews, and verified on-disk artifact, returning recomputed summary.\n\nContract: docs/api/contracts/reports.md\n\n409 RUN_INVALID_STATE for QUEUED or RUNNING runs (UC-13): nothing is deleted."
+              },
+              "status": "Conflict",
+              "code": 409,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"detail\": {\n    \"code\": \"RUN_INVALID_STATE\",\n    \"message\": \"Run is still RUNNING; cancel it or wait until it ends before deleting\",\n    \"fields\": {\n      \"status\": \"RUNNING\"\n    }\n  }\n}"
             }
           ]
         }
@@ -3085,7 +3152,7 @@
               }
             ],
             "url": "{{baseUrl}}/projects/{{project_id}}/executions",
-            "description": "FR-EXE-001 (#45): queues the newest eligible generated artifact (or `generation_run_id`). The sandbox is disabled pending the security review, so the worker records BLOCKED / SANDBOX_DISABLED.\n\nContract: docs/api/contracts/executions.md",
+            "description": "FR-EXE-001 (#45): queues the newest eligible generated artifact (or `generation_run_id`). The sandbox is disabled pending the security review, so the worker records BLOCKED / SANDBOX_DISABLED.\n\nContract: docs/api/contracts/executions.md\n\n503 SERVICE_UNAVAILABLE when the job queue refuses the job: the run is ended FAILED with error.code BROKER_ENQUEUE_FAILED, never left QUEUED.",
             "body": {
               "mode": "raw",
               "raw": "{\n  \"suite_name\": \"Divide suite\"\n}",
@@ -3174,6 +3241,39 @@
                 }
               ],
               "body": "{\n  \"detail\": {\n    \"code\": \"INPUT_INVALID\",\n    \"message\": \"No eligible generated test artifact\",\n    \"fields\": {\n      \"generation_run_id\": \"Generate tests that pass every static check first\"\n    }\n  }\n}"
+            },
+            {
+              "name": "503 Job queue unavailable",
+              "originalRequest": {
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": "{{baseUrl}}/projects/{{project_id}}/executions",
+                "description": "FR-EXE-001 (#45): queues the newest eligible generated artifact (or `generation_run_id`). The sandbox is disabled pending the security review, so the worker records BLOCKED / SANDBOX_DISABLED.\n\nContract: docs/api/contracts/executions.md\n\n503 SERVICE_UNAVAILABLE when the job queue refuses the job: the run is ended FAILED with error.code BROKER_ENQUEUE_FAILED, never left QUEUED.",
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"suite_name\": \"Divide suite\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              },
+              "status": "Service Unavailable",
+              "code": 503,
+              "_postman_previewlanguage": "json",
+              "header": [
+                {
+                  "key": "Content-Type",
+                  "value": "application/json"
+                }
+              ],
+              "body": "{\n  \"detail\": {\n    \"code\": \"SERVICE_UNAVAILABLE\",\n    \"message\": \"Could not queue the execution. Start a new execution when the service is available.\",\n    \"fields\": {}\n  }\n}"
             }
           ]
         },
