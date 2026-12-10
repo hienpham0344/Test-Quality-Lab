@@ -15,7 +15,8 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Content-Type", "Authorization"],
-    expose_headers=["X-Total-Count"],
+    # Content-Disposition lets the browser read the CSV export filename (FR-RPT-005).
+    expose_headers=["X-Total-Count", "Content-Disposition"],
 )
 register_error_handlers(app)
 app.include_router(api_router, prefix="/api/v1")

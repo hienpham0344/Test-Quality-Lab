@@ -103,20 +103,31 @@ Base path: `/api/v1/projects/{project_id}/reports`
 ### 3. Export Sanitized Runs CSV (`FR-RPT-005`)
 `GET /api/v1/projects/{project_id}/reports/exports/runs.csv`
 
-- Optional filters: `status`, `strategy`, `model`, `search`.
-- Response: `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="project-<id>-runs.csv"`, `\r\n` line endings).
+- Optional filters: exactly the run filter set of **7. Run history** (`experiment_id`, `snapshot_id`, `status`, `strategy`, `provider`, `model`, `function_name`, `from`, `to`; same validation, case rules and AND semantics, one shared implementation), plus `search` (substring across `suite_name`, `id`, `dataset_name`, `source_name`, `function_name`, `model`, `provider`). Pagination (`limit`/`offset`) does not apply: the file holds every matching run, newest first.
+- For the same filters the CSV holds the same runs as `/history` (FR-RPT-003/005). Runs recorded only through the report API have no experiment, so they are included only when no `experiment_id` filter is set.
+- **Changed (S7 follow-up):** `status` accepts only `QUEUED|RUNNING|COMPLETED|FAILED|TIMEOUT|CANCELLED` (case-insensitive); the old `ALL`/`ACTIVE` values now return `422` — omit `status` for all runs. `model` is a case-insensitive **exact** match (was substring), like `/history`.
+- Errors: `401`; `404 NOT_FOUND` (missing/foreign project); `422 INPUT_INVALID` with `fields.status|strategy|from|to` (same messages as `/history`). Frontend should send the same filter values it sends to `/history` and show `fields` errors beside the filter controls.
+- Response: `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="project-<id>-runs.csv"`, `\r\n` line endings). CORS exposes `Content-Disposition` (and `X-Total-Count`), so a cross-origin frontend can read the filename from the response headers.
 - Includes full provenance columns (`project_id`, `snapshot_id`, `snapshot_sha256`, `source_sha256`, `dataset_sha256`, `strategy`, `prompt_version`, `prompt_sha256`, `provider`, `model`), metric state fidelity (`"0.0"` vs `"N/A"` vs `"FAILED"` vs `"TIMEOUT"`), `redact_secrets()` scrubbing, and spreadsheet formula neutralization (prefixing `'` when `cell.lstrip()` starts with `=`, `+`, `-`, `@` or raw `cell` starts with `\t` or `\r`, while leaving genuine numeric `int`/`float` cells unprefixed).
 
 ### 4. Export Sanitized Strategy Comparison CSV (`FR-RPT-005`)
 `GET /api/v1/projects/{project_id}/reports/exports/strategy-comparison.csv`
 
-- Response: `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="project-<id>-strategy-comparison.csv"`).
+- Response: `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="project-<id>-strategy-comparison.csv"`; exposed through CORS like `runs.csv`).
 - Includes full provenance columns (`project_id`, `snapshot_id`, `snapshot_sha256`, `source_sha256`, `dataset_sha256`, `strategy`, `prompt_version`, `prompt_sha256`, `provider`, `model`), baseline deltas, and `comparability_status` (`COMPATIBLE` | `CAUTION` | `INCOMPARABLE`).
 
 ### 5. Delete Run Result (`FR-RPT-006`)
 `DELETE /api/v1/projects/{project_id}/reports/runs/{run_id}`
 
 - Verifies project ownership (`404`), validates any referenced `artifact_relpath` inside `settings.artifact_dir` (`resolved.is_relative_to(artifact_root)` and `not candidate.is_symlink()`, returning `403 ACCESS_DENIED` on traversal or symlink), unlinks the artifact file, deletes the run record and associated metric/review rows, records `AuditEvent("report.result_deleted")`, and returns the freshly recomputed `ReportSummaryOutput` (`200 OK`).
+- Active runs are refused (UC-13 exception flow, SRS 3.13): a run whose status is `QUEUED` or `RUNNING` returns `409 RUN_INVALID_STATE` with `fields.status` = the current status. Nothing is deleted, no file is touched and no audit event is written.
+
+| Status | code | When | Frontend should |
+|---|---|---|---|
+| 401 | — | missing/expired token | refresh, retry once, else go to login |
+| 403 | ACCESS_DENIED | artifact path escapes the artifact dir or is a symlink | show "Result cannot be deleted safely" |
+| 404 | NOT_FOUND | project or run missing or not owned | show "Result not found" and refresh the list |
+| 409 | RUN_INVALID_STATE | run is `QUEUED` or `RUNNING` | show "This run is still in progress; cancel it or wait until it ends", keep the row; hide/disable delete for active runs |
 
 ---
 

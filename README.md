@@ -1,6 +1,6 @@
 # Test Quality Lab
 
-Web application scaffold for generating and evaluating Python tests with LLMs.
+Web application for generating and evaluating Python tests with LLMs.
 This repository contains the **application only**; research notebooks, studies,
 and a separate research repository are explicitly out of scope.
 
@@ -9,7 +9,7 @@ and a separate research repository are explicitly out of scope.
 - API: FastAPI, SQLAlchemy 2, Alembic, PostgreSQL
 - Background jobs: Celery with Redis
 - Runtime: Docker Compose for local development
-- Sandbox: a separate **image and policy draft**, NOT an enabled execution endpoint
+- Sandbox: a separate runner image and hardened launch policy; execution is **disabled by default**
 
 ## Quick start (requires Docker Engine + Compose)
 
@@ -28,13 +28,32 @@ docker compose exec backend alembic current
 - API readiness: http://localhost:8000/ready
 - Mailpit: http://localhost:8025
 
-The app includes email verification and password-reset screens, auth/session
-APIs, owner-scoped project metadata/history APIs, and owner-scoped Python source
-ingestion/versioning with static AST inspection. CSV APIs support UTF-8/BOM file
-preview/import, column mapping and immutable row selections; see
-`docs/api/contracts/datasets.md` for frontend integration. Prompting, test generation,
-execution and evaluation remain pending. **Do not upload real secrets**; untrusted
-Python execution remains disabled.
+## What is implemented
+
+All data is owner-scoped; API contracts are in `docs/api/contracts/`.
+
+- **Auth:** registration, email verification, login, refresh sessions, password reset.
+- **Projects:** metadata with revision history.
+- **Python sources:** upload and versioning with static AST inspection (nothing is run).
+- **CSV datasets:** UTF-8/BOM preview and import, column mapping, immutable row selections.
+- **Experiments:** configuration and frozen SHA-256 snapshots.
+- **AI providers:** Groq, Gemini and OpenRouter credentials, encrypted at rest (AES-256-GCM)
+  with key rotation; keys are never returned or logged.
+- **Prompt registry:** versioned L1–L5 slots with approval, readiness and bundle finalize.
+  Official L1–L5 templates are still undecided (SRS TBD-04), so none are bundled: slots start
+  `UNAPPROVED` until a user adds and approves their own text.
+- **Test generation:** idempotent, cancellable Celery jobs that store redacted responses and
+  statically validated pytest artifacts.
+- **Evaluation:** static metrics (syntax validity, assertion quality, generation success).
+  Runtime metrics such as coverage and mutation score are `N/A` without a verified runtime
+  trace; numeric zero, `N/A`, `FAILED` and `TIMEOUT` stay distinct.
+- **Reports:** summaries, history, strategy comparison and formula-safe CSV exports.
+- **Audit:** audit event log, integrity check, orphan cleanup, backup export and restore.
+
+**Untrusted test execution is disabled** pending the sandbox security review. The
+executions API records and queues runs, but the default sandbox launcher is disabled, so
+every run ends `BLOCKED` (`SANDBOX_DISABLED`) without executing generated code.
+**Do not upload real secrets.**
 
 ## Run tests
 
