@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
+import { GlossaryHint } from '../onboarding/HelpHint'
 import { formatDate } from '../../lib/format-date'
 import { AuthApiError, cancelGenerationJob, getGenerationProgress, startGeneration, withSessionRefresh } from '../../services/api'
 
@@ -61,7 +62,7 @@ function GenerationJobs({ jobs, snapshots, projectId, requestAuthed, refetch }) 
   }
 
   return (
-    <section aria-labelledby="generation-jobs" className="rounded-xl border border-slate-800 bg-slate-900">
+    <section aria-labelledby="generation-jobs" data-tour="generation-jobs" className="rounded-xl border border-slate-800 bg-slate-900">
       <h2 id="generation-jobs" className="border-b border-slate-800 p-4 text-base font-semibold text-white sm:px-5">Generation jobs</h2>
       {feedback && <p role={feedback.error ? 'alert' : 'status'} className={`px-4 pt-4 text-sm sm:px-5 ${feedback.error ? 'text-rose-300' : 'text-emerald-300'}`}>{feedback.message}</p>}
       {!jobs.length ? <p className="p-5 text-sm text-slate-400">No generation jobs yet.</p> : (
@@ -243,9 +244,9 @@ function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
   return (
     <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
       <ProjectPageHeader projectId={projectId} title="Generation progress"
-        description="Start an approved snapshot and follow each generation run."
+        description="Start an approved snapshot and follow each generation run. The AI writes one pytest file per run; open a run to review what it produced."
         actions={(
-          <div className="flex flex-wrap items-center gap-2">
+          <div data-tour="generation-refresh" className="flex flex-wrap items-center gap-2">
             {query.dataUpdatedAt > 0 && <time className="text-xs text-slate-400" dateTime={new Date(query.dataUpdatedAt).toISOString()}>
               Updated {new Date(query.dataUpdatedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
             </time>}
@@ -274,7 +275,7 @@ function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
       {dashboard && !isAuthExpired && (
         <>
           <section className="grid gap-5 rounded-xl border border-slate-800 bg-slate-900 p-4 sm:p-5 lg:grid-cols-[minmax(0,1fr)_19rem]">
-            <form onSubmit={launch} className="min-w-0 space-y-3">
+            <form onSubmit={launch} data-tour="generation-start" className="min-w-0 space-y-3">
               <h2 className="text-base font-semibold text-white">Start generation</h2>
               <div className="flex flex-wrap items-end gap-3">
                 <div className="min-w-0 flex-[1_1_14rem] space-y-1.5">
@@ -292,9 +293,9 @@ function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
               {!dashboard.launch_enabled && <p className="text-sm text-slate-400">This service is not accepting starts.</p>}
               {feedback && <p role={feedback.error ? 'alert' : 'status'} className={`text-sm ${feedback.error ? 'text-rose-300' : 'text-emerald-300'}`}>{feedback.message}</p>}
             </form>
-            <div className="space-y-3 border-t border-slate-800 pt-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-5">
+            <div data-tour="generation-progress" className="space-y-3 border-t border-slate-800 pt-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-5">
               <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-                <h2 className="font-semibold text-white">Run progress</h2>
+                <h2 className="flex items-center gap-1 font-semibold text-white">Run progress <GlossaryHint term="metricStates" /></h2>
                 <p className="tabular-nums text-slate-300">{finished} of {runs.length} finished</p>
               </div>
               {runs.length > 0 && (
@@ -317,7 +318,7 @@ function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
           <GenerationJobs jobs={jobs} snapshots={approvedSnapshots} projectId={projectId}
             requestAuthed={requestAuthed} refetch={query.refetch} />
 
-          <section aria-labelledby="generation-runs" className="rounded-xl border border-slate-800 bg-slate-900">
+          <section aria-labelledby="generation-runs" data-tour="generation-runs" className="rounded-xl border border-slate-800 bg-slate-900">
             <h2 id="generation-runs" className="flex items-center gap-2 border-b border-slate-800 p-4 text-base font-semibold text-white sm:px-5">
               <Activity size={17} aria-hidden="true" className="text-indigo-300" /> Generation runs
             </h2>

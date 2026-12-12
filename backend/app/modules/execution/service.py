@@ -68,6 +68,8 @@ TEST_FILE = "test_generated.py"
 TARGET_FILE = "target.py"
 PYTEST_EXIT_NO_TESTS = 5
 STALE_GRACE_SECONDS = 300  # on top of the suite timeout: staging, container start and cleanup
+BROKER_ENQUEUE_FAILED = "BROKER_ENQUEUE_FAILED"  # same classified code as generation launches
+ENQUEUE_FAILED_MESSAGE = "Could not queue the execution. Start a new execution when the service is available."
 
 
 def _iso(dt: datetime) -> str:
@@ -220,9 +222,35 @@ class ExecutionService:
         self.audit.record(AuditAction.EXECUTION_STARTED, owner_id, execution.id)
         self.db.commit()
         if self.enqueue_fn is not None:
-            execution.celery_task_id = self.enqueue_fn(execution.id)
-            self.db.commit()
+            self._enqueue(self.enqueue_fn, execution.id)
         return to_output(execution, detail=True)
+
+    def _enqueue(self, enqueue_fn: Callable[[uuid.UUID], str | None], execution_id: uuid.UUID) -> None:
+        """Publish the committed run; if the broker refuses it, end the run instead of leaving it Queued."""
+        try:
+            task_id = enqueue_fn(execution_id)
+        except Exception:
+            self._fail_unqueued(execution_id)
+            raise AppError(ErrorCode.SERVICE_UNAVAILABLE, ENQUEUE_FAILED_MESSAGE) from None
+        execution = self.repo.get(execution_id)
+        if execution is not None:
+            execution.celery_task_id = task_id
+            self.db.commit()
+
+    def _fail_unqueued(self, execution_id: uuid.UUID) -> None:
+        # The broker never accepted the job, so no worker started it: no metric or result is written,
+        # and a late redelivery sees a terminal run and is not replayed (SRS 3.13, NFR-REL-002).
+        self.db.rollback()
+        execution = self.repo.lock(execution_id)
+        if execution is None or execution.status != ExecutionStatus.QUEUED.value:
+            self.db.commit()
+            return
+        now = utcnow()
+        execution.status = ExecutionStatus.FAILED.value
+        execution.error_info = _error("queue", BROKER_ENQUEUE_FAILED, ENQUEUE_FAILED_MESSAGE, now)
+        execution.logs = [*execution.logs, _system_log("ERROR", "The job queue was unavailable; nothing ran")]
+        execution.completed_at = execution.updated_at = now
+        self.db.commit()
 
     def list(self, owner_id: uuid.UUID, project_id: uuid.UUID) -> list[ExecutionOutput]:
         self._require_project(owner_id, project_id)

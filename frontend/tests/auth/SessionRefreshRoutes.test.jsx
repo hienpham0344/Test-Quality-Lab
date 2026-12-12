@@ -14,6 +14,43 @@ let client
 
 const credentials = { email: 'test@example.com', password: 'example-password' }
 
+function makeProgress(projectId = 'p-1') {
+  return {
+    project_id: projectId,
+    snapshot_id: null,
+    updated_at: '2026-12-01T10:00:00Z',
+    planned_runs: 1,
+    total_runs: 1,
+    by_status: { QUEUED: 0, RUNNING: 0, COMPLETED: 1, FAILED: 0, TIMEOUT: 0, CANCELLED: 0 },
+    unconfirmed_jobs: [],
+    mismatch_reason: null,
+    runs: [],
+  }
+}
+
+function makeHistoryResponse(experimentName = 'Suite A', runId = 'run-1') {
+  return Response.json(
+    [
+      {
+        run_id: runId,
+        experiment_id: 'e-1',
+        experiment_name: experimentName,
+        snapshot_id: 'snap-1',
+        snapshot_number: 1,
+        function_name: 'add',
+        repeat_index: 1,
+        status: 'COMPLETED',
+        provider: 'groq',
+        model: 'llama-3',
+        strategy: 'L1',
+        created_at: '2026-12-01T10:00:00Z',
+        finished_at: '2026-12-01T10:00:05Z',
+      },
+    ],
+    { headers: { 'X-Total-Count': '1' } },
+  )
+}
+
 beforeEach(() => {
   window.history.replaceState(null, '', '/')
   sessionStorage.clear()
@@ -58,7 +95,7 @@ async function submitLogin(fields = credentials) {
 
 describe('FE-01 route-wide session refresh and returnTo preservation', () => {
   it('coalesces concurrent 401s on /projects/:id/results?experiment=e-1 into 1 /auth/refresh and retries each request once', async () => {
-    const calls = { project: 0, results: 0, snapshots: 0, refresh: 0 }
+    const calls = { project: 0, progress: 0, history: 0, results: 0, snapshots: 0, refresh: 0 }
     fetchMock.mockImplementation(async (url, request = {}) => {
       if (url.endsWith('/auth/login')) {
         return Response.json({ access_token: 'access-1', refresh_token: 'refresh-1' })
@@ -70,6 +107,18 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
         calls.refresh += 1
         expect(JSON.parse(request.body)).toEqual({ token: 'refresh-1' })
         return Response.json({ access_token: 'access-2', refresh_token: 'refresh-2' })
+      }
+      if (url.includes('/projects/p-1/reports/progress')) {
+        calls.progress += 1
+        return request.headers?.Authorization === 'Bearer access-2'
+          ? Response.json(makeProgress('p-1'))
+          : new Response(null, { status: 401 })
+      }
+      if (url.includes('/projects/p-1/reports/history')) {
+        calls.history += 1
+        return request.headers?.Authorization === 'Bearer access-2'
+          ? makeHistoryResponse('Suite A')
+          : new Response(null, { status: 401 })
       }
       if (url.endsWith('/projects/p-1/reports/results')) {
         calls.results += 1
@@ -102,6 +151,8 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
     await vi.waitFor(() => expect(container.textContent).toContain('Suite A'))
     expect(calls.refresh).toBe(1)
     expect(calls.project).toBe(2)
+    expect(calls.progress).toBe(2)
+    expect(calls.history).toBe(2)
     expect(calls.results).toBe(2)
     expect(calls.snapshots).toBe(2)
     expect(container.textContent).not.toContain('Your session expired')
@@ -156,6 +207,8 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
     ['/projects/p-1/datasets', '/projects/p-1/datasets', [], 'Step 1: Upload CSV Dataset'],
     ['/projects/p-1/generation/runs/run-1', '/projects/p-1/generation/runs/run-1/artifacts', { raw_response: 'raw', parsed_test: 'def test_ok(): pass' }, 'def test_ok(): pass'],
     ['/projects/p-1/reports', '/projects/p-1/reports/results', { project_id: 'p-1', total_runs: 1, runs: [{ id: 'r1', suite_name: 'Report Suite', status: 'COMPLETED', metrics: {} }] }, 'Report Suite'],
+    ['/projects/p-1/evaluations', '/projects/p-1/generation', { launch_enabled: true, approved_snapshots: [], jobs: [], runs: [] }, 'No generation runs yet.'],
+    ['/audit', '/audit-events', [{ id: 'ev-1', user_id: 'u1', action: 'project.created', resource_id: 'p-1', created_at: '2026-12-01T10:00:00Z' }], 'Project created'],
   ])('passes onRefresh to %s and recovers on 401', async (routePath, apiSuffix, okPayload, expectedText) => {
     let refreshCount = 0
     fetchMock.mockImplementation(async (url, request = {}) => {
@@ -171,6 +224,26 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
       }
       if (url.endsWith('/projects/p-1')) {
         return Response.json({ id: 'p-1', name: 'Project One' })
+      }
+      if (routePath === '/projects/p-1/reports' && url.includes('/projects/p-1/reports/progress')) {
+        return request.headers?.Authorization === 'Bearer access-2'
+          ? Response.json(makeProgress('p-1'))
+          : new Response(null, { status: 401 })
+      }
+      if (routePath === '/projects/p-1/reports' && url.includes('/projects/p-1/reports/history')) {
+        return request.headers?.Authorization === 'Bearer access-2'
+          ? makeHistoryResponse('Report Suite', 'r1')
+          : new Response(null, { status: 401 })
+      }
+      if (routePath === '/audit' && url.includes('/audit-events')) {
+        return request.headers?.Authorization === 'Bearer access-2'
+          ? Response.json(okPayload)
+          : new Response(null, { status: 401 })
+      }
+      if (routePath === '/audit' && url.includes('/projects')) {
+        return request.headers?.Authorization === 'Bearer access-2'
+          ? Response.json([{ id: 'p-1', name: 'Project One' }])
+          : new Response(null, { status: 401 })
       }
       if (url.endsWith(apiSuffix)) {
         return request.headers?.Authorization === 'Bearer access-2'
@@ -191,6 +264,7 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
     let loginCount = 0
     let refreshAttempts = 0
     let resultsAttemptsAfterSecondLogin = 0
+    let historyAttemptsAfterSecondLogin = 0
     let snapshotsRequested = false
 
     fetchMock.mockImplementation(async (url, request = {}) => {
@@ -207,6 +281,19 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
       if (url.endsWith('/auth/refresh')) {
         refreshAttempts += 1
         return Response.json({ access_token: 'access-2', refresh_token: 'refresh-2' })
+      }
+      if (url.includes('/projects/p-1/reports/progress')) {
+        if (request.headers?.Authorization === 'Bearer access-3') {
+          return Response.json(makeProgress('p-1'))
+        }
+        return new Response(null, { status: 401 })
+      }
+      if (url.includes('/projects/p-1/reports/history')) {
+        if (request.headers?.Authorization === 'Bearer access-3') {
+          historyAttemptsAfterSecondLogin += 1
+          return makeHistoryResponse('Filtered Experiment Run')
+        }
+        return new Response(null, { status: 401 })
       }
       if (url.endsWith('/projects/p-1/reports/results')) {
         if (request.headers?.Authorization === 'Bearer access-3') {
@@ -248,6 +335,7 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
 
     await vi.waitFor(() => expect(container.textContent).toContain('Filtered Experiment Run'))
     expect(resultsAttemptsAfterSecondLogin).toBe(1)
+    expect(historyAttemptsAfterSecondLogin).toBe(1)
     expect(snapshotsRequested).toBe(true)
   })
 
@@ -277,6 +365,12 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
       if (url.endsWith('/projects/p-1')) {
         return Response.json({ id: 'p-1', name: 'Project One' })
       }
+      if (url.includes('/projects/p-1/reports/progress')) {
+        return Response.json(makeProgress('p-1'))
+      }
+      if (url.includes('/projects/p-1/reports/history')) {
+        return makeHistoryResponse('Suite A')
+      }
       if (url.endsWith('/projects/p-1/reports/results')) {
         return Response.json({
           project_id: 'p-1',
@@ -291,6 +385,8 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
         return Response.json({
           project_id: 'p-1',
           snapshot_id: null,
+          methodology: 'Matched condition benchmark',
+          total_runs: 0,
           groups: [],
           provenance_conditions: [],
           missing_provenance_fields: [],
@@ -313,7 +409,10 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
     await act(async () => {
       container.querySelector('[data-testid="tab-comparison-btn"]').click()
     })
-    await vi.waitFor(() => expect(container.querySelector('[data-testid="strategy-comparison-view"]')).not.toBeNull())
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="strategy-comparison-view"]')).not.toBeNull()
+      expect(container.querySelector('[data-testid="refresh-results-btn"]').disabled).toBe(false)
+    })
     expect(window.location.search).toBe('?tab=comparison')
 
     // Trigger immediate terminal 401 right after tab switch
@@ -336,7 +435,7 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
   })
 
   it('coalesces concurrent WorkspaceHeader /auth/me 401 with route 401s into 1 refresh and renders user account', async () => {
-    const calls = { me: 0, project: 0, results: 0, snapshots: 0, refresh: 0 }
+    const calls = { me: 0, project: 0, progress: 0, history: 0, results: 0, snapshots: 0, refresh: 0 }
     fetchMock.mockImplementation(async (url, request = {}) => {
       if (url.endsWith('/auth/login')) {
         return Response.json({ access_token: 'access-1', refresh_token: 'refresh-1' })
@@ -349,6 +448,18 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
         calls.me += 1
         return request.headers?.Authorization === 'Bearer access-2'
           ? Response.json({ display_name: 'Tester', email: 'test@example.com' })
+          : new Response(null, { status: 401 })
+      }
+      if (url.includes('/projects/p-1/reports/progress')) {
+        calls.progress += 1
+        return request.headers?.Authorization === 'Bearer access-2'
+          ? Response.json(makeProgress('p-1'))
+          : new Response(null, { status: 401 })
+      }
+      if (url.includes('/projects/p-1/reports/history')) {
+        calls.history += 1
+        return request.headers?.Authorization === 'Bearer access-2'
+          ? makeHistoryResponse('Suite A')
           : new Response(null, { status: 401 })
       }
       if (url.endsWith('/projects/p-1/reports/results')) {
@@ -414,6 +525,12 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
       }
       if (url.endsWith('/projects/p-1')) {
         return Response.json({ id: 'p-1', name: 'Project One' })
+      }
+      if (url.includes('/projects/p-1/reports/progress')) {
+        return Response.json(makeProgress('p-1'))
+      }
+      if (url.includes('/projects/p-1/reports/history')) {
+        return makeHistoryResponse('Header Expiry Restored')
       }
       if (url.endsWith('/projects/p-1/reports/results')) {
         return Response.json({

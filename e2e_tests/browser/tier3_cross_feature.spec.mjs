@@ -44,6 +44,8 @@ function getFe01UserCached() {
 
 async function authenticateViaSessionStorage(page, accessToken) {
   await page.addInitScript((token) => {
+    window.localStorage.setItem('tql.onboarding.welcome', 'seen');
+    window.localStorage.setItem('tql.onboarding.autostart', 'off');
     window.sessionStorage.setItem('test-quality-lab:access-token', token);
   }, accessToken);
   await page.goto('/workspace');
@@ -110,30 +112,6 @@ async function deleteReportRun(token, projectId, runId) {
   return data;
 }
 
-function parseComparisonCsvTable(csvText) {
-  const cleaned = csvText.replace(/^\uFEFF/, '');
-  const lines = cleaned.split(/\r?\n/);
-  const tableLines = [];
-  let inTable = false;
-  for (const line of lines) {
-    if (line.replace(/^"/, '').startsWith('# Comparability Audit Checks')) {
-      break;
-    }
-    if (!inTable) {
-      if (/^"?Strategy Key"?,/.test(line)) {
-        inTable = true;
-        tableLines.push(line);
-      }
-      continue;
-    }
-    if (line.trim() === '') {
-      break;
-    }
-    tableLines.push(line);
-  }
-  return parseCsv(tableLines.join('\r\n'));
-}
-
 async function seedFullPipeline(
   token,
   projectId,
@@ -198,18 +176,22 @@ test.describe('Tier 3 Pairwise Cross-Feature Browser E2E @tier3', () => {
     await page.locator('#csv-paste-textarea').fill(
       'task_id,task_title,function_name,input_data,expected_output\n"T1_Phép_tính_🚀","Kiểm thử Tiếng Việt ✅",add,"{""a"": 2, ""b"": 3}",5',
     );
-    await page.getByRole('button', { name: 'Parse CSV Text' }).click();
-    await page.getByRole('button', { name: /Validate & Upload Dataset \(1 rows\)/i }).click();
+    await page.getByRole('button', { name: 'Preview pasted CSV' }).click();
+    const importBtn = page.getByRole('button', { name: /Import dataset \(1 rows\)/i });
+    await expect(importBtn).toBeVisible();
+    await importBtn.click();
 
     await expect(page.getByRole('heading', { name: 'Dataset Snapshot' })).toBeVisible();
     await expect(page.getByText('Revision 1')).toBeVisible();
 
     // Link reference source and save selection snapshot in UI
     await page.getByRole('button', { name: 'Link Reference Source' }).click();
-    await page.locator('#source-id-input').fill(source.source_id);
-    await page.locator('#source-revision-input').fill(String(source.revision));
-    await page.getByRole('button', { name: 'Link Reference & Revalidate' }).click();
-    await expect(page.getByRole('status')).toContainText(/revalidated/i);
+    const refSourceSelect = page.locator('#reference-source-select');
+    await expect(refSourceSelect).toBeVisible();
+    await refSourceSelect.selectOption(source.source_id);
+    await page.locator('#reference-revision-select').selectOption(String(source.revision));
+    await page.getByRole('button', { name: 'Link reference & check rows' }).click();
+    await expect(page.getByRole('status')).toContainText(/Rows were checked again/i);
 
     await page.getByRole('button', { name: 'Select all valid' }).click();
     await page.getByRole('button', { name: /Save Selection Snapshot \(1\)/i }).click();
@@ -332,23 +314,22 @@ test.describe('Tier 3 Pairwise Cross-Feature Browser E2E @tier3', () => {
     expect(historyCsvText).toContain('Bộ kiểm thử Unicode 🧪');
     const historyParsed = parseCsv(historyCsvText);
     expect(historyParsed.rows).toHaveLength(2);
-    expect(historyParsed.rows[0]['Suite Name']).toContain('Bộ kiểm thử Unicode 🧪');
+    expect(historyParsed.rows[0].suite_name).toContain('Bộ kiểm thử Unicode 🧪');
 
     await page.getByTestId('tab-comparison-btn').click();
     await expect(page.getByTestId('strategy-comparison-view')).toBeVisible();
-    const badge = page.getByTestId('comparability-status-badge');
+    const badge = page.getByTestId('comparability-status');
     await expect(badge).toBeVisible();
-    await expect(badge).toContainText(/Comparable/i);
-    await expect(badge).not.toContainText(/Incomparable|Inadvisable|Insufficient/i);
-    await expect(badge).toHaveText('Fully Comparable Benchmark');
+    await expect(badge).not.toContainText(/INCOMPARABLE|INSUFFICIENT/i);
+    await expect(badge).toHaveText('COMPARABLE');
 
     const compDownloadPromise = page.waitForEvent('download');
-    await page.getByTestId('export-comparison-csv-top-btn').click();
+    await page.getByTestId('export-comparison-csv-btn').click();
     const compDownload = await compDownloadPromise;
     const compCsvText = await readDownloadText(compDownload);
     expect(compCsvText).not.toContain(SECRET_API_KEY);
-    const compParsed = parseComparisonCsvTable(compCsvText);
-    expect(compParsed.rows.map((r) => r['Strategy Key'])).toEqual(
+    const compParsed = parseCsv(compCsvText);
+    expect(compParsed.rows.map((r) => r.strategy)).toEqual(
       expect.arrayContaining(['L1', 'L2']),
     );
 
@@ -377,31 +358,28 @@ test.describe('Tier 3 Pairwise Cross-Feature Browser E2E @tier3', () => {
     await openProjectFromWorkspace(page, project.name);
     await navigateProjectSection(page, 'Results & Reports');
     await expect(page.getByTestId('results-dashboard-page')).toBeVisible();
-    await expect(page.getByText('Showing 2 of 2 runs')).toBeVisible();
+    await expect(page.getByTestId('history-page-range')).toHaveText('Showing 1–2 of 2');
 
     await deleteReportRun(user.accessToken, project.id, runL1.id);
     await page.getByTestId('refresh-results-btn').click();
-    await expect(page.getByText('Showing 1 of 1 runs')).toBeVisible();
+    await expect(page.getByTestId('history-page-range')).toHaveText('Showing 1–1 of 1');
 
     const historyDownloadPromise = page.waitForEvent('download');
     await page.getByTestId('export-csv-btn').click();
     const historyCsv = parseCsv(await readDownloadText(await historyDownloadPromise));
     expect(historyCsv.rows).toHaveLength(1);
-    expect(historyCsv.rows[0].Strategy).toBe('L2');
+    expect(historyCsv.rows[0].strategy).toBe('L2');
 
     await page.getByTestId('tab-comparison-btn').click();
-    await expect(page.getByTestId('comparison-row-L2')).toContainText('1 runs');
-    const l1Row = page.getByTestId('comparison-row-L1');
-    if ((await l1Row.count()) > 0) {
-      await expect(l1Row).toContainText('0 runs');
-    }
+    await expect(page.getByTestId('strategy-row-L2')).toContainText('1/1 completed');
+    await expect(page.getByTestId('strategy-row-L1')).toHaveCount(0);
 
     const compDownloadPromise = page.waitForEvent('download');
-    await page.getByTestId('export-comparison-csv-top-btn').click();
-    const compCsv = parseComparisonCsvTable(await readDownloadText(await compDownloadPromise));
-    const compByKey = Object.fromEntries(compCsv.rows.map((r) => [r['Strategy Key'], r]));
-    expect(compByKey.L2['Run Count']).toBe('1');
-    expect(compByKey.L1?.['Run Count'] ?? '0').toBe('0');
+    await page.getByTestId('export-comparison-csv-btn').click();
+    const compCsv = parseCsv(await readDownloadText(await compDownloadPromise));
+    const compByKey = Object.fromEntries(compCsv.rows.map((r) => [r.strategy, r]));
+    expect(compByKey.L2.total_runs).toBe('1');
+    expect(compByKey.L1).toBeUndefined();
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -647,7 +625,7 @@ test.describe('Tier 3 Pairwise Cross-Feature Browser E2E @tier3', () => {
       }
       await route.continue();
     });
-    await page.route(`**/api/v1/projects/${project.id}/reports/results**`, async (route) => {
+    await page.route(`**/api/v1/projects/${project.id}/reports/**`, async (route) => {
       if (route.request().headers().authorization === `Bearer ${staleToken}`) {
         await route.fulfill({
           status: 401,
@@ -663,7 +641,8 @@ test.describe('Tier 3 Pairwise Cross-Feature Browser E2E @tier3', () => {
 
     await navigateProjectSection(page, 'Results & Reports');
     await expect(page.getByTestId('results-dashboard-page')).toBeVisible();
-    await expect(page.getByText('Showing 3 of 3 runs')).toBeVisible();
+    await expect(page.getByTestId('history-page-range')).toHaveText('Showing 1–3 of 3');
+    await expect(page.getByTestId(`inspect-run-btn-${seeded.runs[0].id}`)).toBeVisible();
     expect(refreshCount).toBe(1);
 
     await page.getByTestId('tab-comparison-btn').click();
@@ -672,16 +651,16 @@ test.describe('Tier 3 Pairwise Cross-Feature Browser E2E @tier3', () => {
     await page.getByTestId('strategy-toggle-L4').click();
     await page.getByTestId('strategy-toggle-L5').click();
 
-    await expect(page.getByTestId('comparison-row-L1')).toBeVisible();
-    await expect(page.getByTestId('comparison-row-L2')).toBeVisible();
-    await expect(page.getByTestId('comparison-row-L3')).toHaveCount(0);
-    await expect(page.getByTestId('comparison-row-L4')).toHaveCount(0);
-    await expect(page.getByTestId('comparison-row-L5')).toHaveCount(0);
+    await expect(page.getByTestId('strategy-row-L1')).toBeVisible();
+    await expect(page.getByTestId('strategy-row-L2')).toBeVisible();
+    await expect(page.getByTestId('strategy-row-L3')).toHaveCount(0);
+    await expect(page.getByTestId('strategy-row-L4')).toHaveCount(0);
+    await expect(page.getByTestId('strategy-row-L5')).toHaveCount(0);
 
     const dlPromise = page.waitForEvent('download');
-    await page.getByTestId('export-comparison-csv-top-btn').click();
-    const csvParsed = parseComparisonCsvTable(await readDownloadText(await dlPromise));
-    expect(csvParsed.rows.map((r) => r['Strategy Key'])).toEqual(['L1', 'L2']);
+    await page.getByTestId('export-comparison-csv-btn').click();
+    const csvParsed = parseCsv(await readDownloadText(await dlPromise));
+    expect(csvParsed.rows.map((r) => r.strategy)).toEqual(['L1', 'L2']);
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -862,10 +841,13 @@ test.describe('Tier 3 Pairwise Cross-Feature Browser E2E @tier3', () => {
     await navigateProjectSection(page, 'Results & Reports');
     await page.getByTestId('tab-comparison-btn').click();
 
-    const badge = page.getByTestId('comparability-status-badge');
+    const badge = page.getByTestId('comparability-status');
     await expect(badge).toBeVisible();
-    await expect(badge).not.toHaveText('Fully Comparable Benchmark');
-    await expect(badge).toContainText(/Inadvisable|Incomparable/i);
+    await expect(badge).not.toHaveText('COMPARABLE');
+    await expect(badge).toHaveText('INCOMPARABLE');
+    await expect(page.getByTestId('comparability-reasons')).toContainText(
+      /2 different measurement conditions/i,
+    );
 
     // Also verify missing provenance (no dataset_sha256) never reports Comparable -> INSUFFICIENT_EVIDENCE
     const missingProvProject = await createProject(user.accessToken, {
@@ -898,10 +880,10 @@ test.describe('Tier 3 Pairwise Cross-Feature Browser E2E @tier3', () => {
     await openProjectFromWorkspace(page, missingProvProject.name);
     await navigateProjectSection(page, 'Results & Reports');
     await page.getByTestId('tab-comparison-btn').click();
-    const missingBadge = page.getByTestId('comparability-status-badge');
-    await expect(missingBadge).toHaveText('Insufficient Provenance Evidence');
-    await expect(missingBadge).toContainText(/Insufficient/i);
-    await expect(missingBadge).not.toContainText(/Fully Comparable|Incomparable|Inadvisable/i);
+    const missingBadge = page.getByTestId('comparability-status');
+    await expect(missingBadge).toHaveText('INSUFFICIENT_EVIDENCE');
+    await expect(missingBadge).not.toContainText(/^COMPARABLE$|^INCOMPARABLE$/);
+    await expect(page.getByTestId('comparability-reasons')).toContainText('dataset_sha256');
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -969,42 +951,50 @@ test.describe('Tier 3 Pairwise Cross-Feature Browser E2E @tier3', () => {
     await openProjectFromWorkspace(page, project.name);
     await navigateProjectSection(page, 'Results & Reports');
 
+    await expect(page.getByTestId(`result-row-${byStrat.L1.id}`)).toContainText('0.0%');
+    await expect(page.getByTestId(`result-row-${byStrat.L1.id}`)).toContainText('N/A');
+    await expect(page.getByTestId(`result-row-${byStrat.L2.id}`)).toContainText('FAILED');
+    await expect(page.getByTestId(`result-row-${byStrat.L3.id}`)).toContainText('TIMEOUT');
+    await expect(page.getByTestId(`result-row-${byStrat.L4.id}`)).toContainText('80.0%');
+    await expect(page.getByTestId(`result-row-${byStrat.L4.id}`)).toContainText('100.0%');
+
     const dlHistPromise = page.waitForEvent('download');
     await page.getByTestId('export-csv-btn').click();
     const histCsv = parseCsv(await readDownloadText(await dlHistPromise));
-    const histByStrat = Object.fromEntries(histCsv.rows.map((r) => [r.Strategy, r]));
-    expect(histByStrat.L1['Line Coverage (%)']).toBe('0.0%');
-    expect(histByStrat.L1['Mutation Score (%)']).toBe('N/A');
-    expect(histByStrat.L2['Line Coverage (%)']).toBe('FAILED');
-    expect(histByStrat.L3['Line Coverage (%)']).toBe('TIMEOUT');
-    expect(histByStrat.L4['Line Coverage (%)']).toBe('80.0%');
+    const histByStrat = Object.fromEntries(histCsv.rows.map((r) => [r.strategy, r]));
+    expect(histByStrat.L1.line_coverage).toBe('0.0');
+    expect(histByStrat.L1.mutation_score).toBe('N/A');
+    expect(histByStrat.L2.line_coverage).toBe('FAILED');
+    expect(histByStrat.L3.line_coverage).toBe('TIMEOUT');
+    expect(histByStrat.L4.line_coverage).toBe('80.0');
+    expect(histByStrat.L4.mutation_score).toBe('100.0');
 
     await page.getByTestId('tab-comparison-btn').click();
-    await expect(page.getByTestId('comparison-row-L1')).toContainText('0.0%');
-    await expect(page.getByTestId('delta-coverage-L1')).toContainText('0.0%');
-    await expect(page.getByTestId('delta-mutation-L1')).toContainText('N/A');
-    await expect(page.getByTestId('comparison-row-L2')).toContainText('FAILED');
-    await expect(page.getByTestId('delta-coverage-L2')).toContainText('FAILED');
-    await expect(page.getByTestId('delta-mutation-L2')).toContainText('N/A');
-    await expect(page.getByTestId('comparison-row-L3')).toContainText('TIMEOUT');
-    await expect(page.getByTestId('delta-coverage-L3')).toContainText('TIMEOUT');
-    await expect(page.getByTestId('delta-mutation-L3')).toContainText('N/A');
-    await expect(page.getByTestId('comparison-row-L4')).toContainText('80.0%');
-    await expect(page.getByTestId('delta-coverage-L4')).toContainText('80.0%');
-    await expect(page.getByTestId('delta-mutation-L4')).toContainText('100.0%');
+    const l1Cells = page.getByTestId('strategy-row-L1').getByTestId('summary-cell-value');
+    await expect(l1Cells.nth(1)).toHaveText('0.0%');
+    await expect(l1Cells.nth(3)).toHaveText('N/A');
+    await expect(page.getByTestId('strategy-row-L2').getByTestId('excluded-FAILED')).toHaveText(
+      'FAILED ×1',
+    );
+    await expect(page.getByTestId('strategy-row-L3').getByTestId('excluded-TIMEOUT')).toHaveText(
+      'TIMEOUT ×1',
+    );
+    const l4Cells = page.getByTestId('strategy-row-L4').getByTestId('summary-cell-value');
+    await expect(l4Cells.nth(1)).toHaveText('80.0%');
+    await expect(l4Cells.nth(3)).toHaveText('100.0%');
 
     const dlCompPromise = page.waitForEvent('download');
-    await page.getByTestId('export-comparison-csv-top-btn').click();
-    const compCsv = parseComparisonCsvTable(await readDownloadText(await dlCompPromise));
-    const compByStrat = Object.fromEntries(compCsv.rows.map((r) => [r['Strategy Key'], r]));
-    expect(compByStrat.L1['Line Coverage (%)']).toBe('0.0%');
-    expect(compByStrat.L1['Mutation Score (%)']).toBe('N/A');
-    expect(compByStrat.L2['Line Coverage (%)']).toBe('FAILED');
-    expect(compByStrat.L2['Mutation Score (%)']).toBe('N/A');
-    expect(compByStrat.L3['Line Coverage (%)']).toBe('TIMEOUT');
-    expect(compByStrat.L3['Mutation Score (%)']).toBe('N/A');
-    expect(compByStrat.L4['Line Coverage (%)']).toBe('80.0%');
-    expect(compByStrat.L4['Mutation Score (%)']).toBe('100.0%');
+    await page.getByTestId('export-comparison-csv-btn').click();
+    const compCsv = parseCsv(await readDownloadText(await dlCompPromise));
+    const compByStrat = Object.fromEntries(compCsv.rows.map((r) => [r.strategy, r]));
+    expect(compByStrat.L1.avg_coverage).toBe('0.0');
+    expect(compByStrat.L1.avg_mutation_score).toBe('N/A');
+    expect(compByStrat.L2.avg_coverage).toBe('FAILED');
+    expect(compByStrat.L2.avg_mutation_score).toBe('N/A');
+    expect(compByStrat.L3.avg_coverage).toBe('TIMEOUT');
+    expect(compByStrat.L3.avg_mutation_score).toBe('N/A');
+    expect(compByStrat.L4.avg_coverage).toBe('80.0');
+    expect(compByStrat.L4.avg_mutation_score).toBe('100.0');
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

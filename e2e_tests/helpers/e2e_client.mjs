@@ -505,7 +505,15 @@ export async function evaluateRun(token, projectId, runId, payload = {}) {
   return data;
 }
 
+export async function suppressOnboarding(page) {
+  await page.addInitScript(() => {
+    window.localStorage.setItem('tql.onboarding.welcome', 'seen');
+    window.localStorage.setItem('tql.onboarding.autostart', 'off');
+  });
+}
+
 export async function loginViaUi(page, { email, password = DEFAULT_PASSWORD }) {
+  await suppressOnboarding(page);
   await page.goto('/login');
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
   await page.getByLabel('Email address', { exact: true }).fill(email);

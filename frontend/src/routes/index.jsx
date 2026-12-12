@@ -21,12 +21,14 @@ import { ExperimentSetupPage } from '../features/experiments/ExperimentSetupPage
 import { GenerationArtifactsPage } from '../features/generation/GenerationArtifactsPage'
 import { GenerationProgressPage } from '../features/generation/GenerationProgressPage'
 import { ResultsDashboardPage } from '../features/reports/ResultsDashboardPage'
+import { EvaluationsPage } from '../features/evaluations/EvaluationsPage'
+import { AuditLogPage } from '../features/audit/AuditLogPage'
 
 const workspacePaths = [
   '/workspace', '/projects', '/projects/:id', '/projects/:id/sources/new', '/projects/:id/ai-config',
   '/projects/:id/prompts', '/projects/:id/datasets', '/projects/:id/experiments', '/projects/:id/experiments/new',
   '/projects/:id/executions', '/projects/:id/generation', '/projects/:id/generation/runs/:runId',
-  '/projects/:id/results', '/projects/:id/reports',
+  '/projects/:id/results', '/projects/:id/reports', '/projects/:id/evaluations', '/audit',
 ]
 
 const legacyProjectTabs = new Set(['datasets', 'experiments', 'executions', 'results'])
@@ -83,6 +85,8 @@ export default function AppRoutes({ session, expired, logoutNotice, signingOut, 
           <Route path="/projects/:projectId/generation" element={<GenerationProgressPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
           <Route path="/projects/:projectId/results" element={<ResultsDashboardPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
           <Route path="/projects/:projectId/reports" element={<ResultsDashboardPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
+          <Route path="/projects/:projectId/evaluations" element={<EvaluationsPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
+          <Route path="/audit" element={<AuditLogPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
           <Route path="/projects/new" element={<ProjectEditorPage session={session} onExpire={onExpire} onRefresh={onRefresh} mode="create" />} />
           <Route path="/projects/:projectId" element={<ProjectDetailsRoute session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
         </Route>

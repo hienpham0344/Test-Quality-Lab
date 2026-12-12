@@ -127,6 +127,32 @@ def test_trigger_records_oracle_policy_and_blocks_while_sandbox_disabled(exec_ap
     assert actions == ["execution.started"]
 
 
+def test_trigger_with_broker_down_fails_the_run_and_returns_503(exec_api, monkeypatch, caplog):
+    api = exec_api
+    client, proj_id = api["client"], api["proj_a_id"]
+    _eligible_run(api)
+    broker_detail = f"private broker exception {uuid.uuid4()}"
+
+    def broker_down(_execution_id):
+        raise ConnectionError(broker_detail)
+
+    monkeypatch.setattr(execution_router, "enqueue_execution", broker_down)
+    failed = client.post(f"/api/v1/projects/{proj_id}/executions", json={})
+
+    assert failed.status_code == 503
+    assert failed.json()["detail"]["code"] == "SERVICE_UNAVAILABLE"
+    [listed] = client.get(f"/api/v1/projects/{proj_id}/executions").json()
+    assert listed["status"] == "FAILED" and listed["completed_at"] is not None
+    assert listed["error"]["code"] == "BROKER_ENQUEUE_FAILED" and listed["error"]["stage"] == "queue"
+    assert listed["passed_cases"] == listed["failed_cases"] == 0
+    assert broker_detail not in failed.text + str(listed) + caplog.text
+
+    # NFR-REL-002 / SRS 3.13: a late redelivery never starts the ended run.
+    launcher = FakeLauncher(lambda *_: pytest.fail("a failed run must not be launched"))
+    assert _work(api, listed["id"], launcher).status == "FAILED" and launcher.requests == []
+    assert client.post(f"/api/v1/projects/{proj_id}/executions/{listed['id']}/cancel").status_code == 409
+
+
 def test_worker_records_runner_results_and_safe_logs(exec_api):
     api = exec_api
     _eligible_run(api)

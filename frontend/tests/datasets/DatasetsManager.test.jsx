@@ -43,305 +43,250 @@ async function renderDatasetsManager(projectId = 'proj-123', onRefresh) {
   })
 }
 
-describe('DatasetsManager and CSV Upload / Column Mapping UI', () => {
+const PREVIEW = {
+  headers: ['task_id', 'func_name', 'expected_output', 'python_solution'],
+  delimiter: ';',
+  row_count: 3,
+  preview_rows: [
+    { row_number: 2, values: ['P01', 'square', '25', 'def square(x): return x*x'] },
+    { row_number: 3, values: ['P02', 'is_even', 'true', ''] },
+    { row_number: 5, values: ['P03', 'bad name', 'null', ''] },
+  ],
+}
+
+const IMPORTED = {
+  dataset_id: 'ds-imported',
+  revision: 1,
+  sha256: 'abc123',
+  rows: [
+    { row_number: 2, task_id: 'P01', function_name: 'square', status: 'valid', reasons: [], runtime_status: 'N/A', expected_output: 25 },
+    { row_number: 3, task_id: 'P02', function_name: 'is_even', status: 'preview_only', reasons: ['Reference source is required'], runtime_status: 'N/A' },
+    { row_number: 5, task_id: 'P03', function_name: 'bad name', status: 'invalid', reasons: ['function_name must be a Python identifier'], runtime_status: 'N/A' },
+  ],
+  selected_rows: [],
+  reference_source_id: null,
+  reference_revision: null,
+  created_at: '2026-11-08T10:00:00Z',
+}
+
+function jsonResponse(body, status = 200) {
+  return { ok: status < 400, status, json: async () => body }
+}
+
+function errorResponse(status, code, message, fields = {}) {
+  return jsonResponse({ detail: { code, message, fields } }, status)
+}
+
+function buttonWithText(text) {
+  return Array.from(container.querySelectorAll('button')).find((b) => b.textContent.includes(text))
+}
+
+async function uploadFile(name = 'tasks.csv', text = 'task_id;func_name\nP01;square\n') {
+  const input = container.querySelector('#csv-file-input')
+  const file = new File([text], name, { type: 'text/csv' })
+  Object.defineProperty(input, 'files', { value: [file], configurable: true })
+  await act(async () => {
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  return file
+}
+
+function calls(fragment) {
+  return fetchMock.mock.calls.filter(([url]) => url.includes(fragment))
+}
+
+describe('DatasetsManager: server CSV preview -> mapping -> server import (FR-CSV-001..004, 006)', () => {
   beforeEach(() => {
-    // Default mock for datasets listing
     fetchMock.mockImplementation(async (url) => {
-      if (url.includes('/api/v1/projects/proj-123/datasets')) {
-        return {
-          ok: true,
-          json: async () => [],
-        }
-      }
-      return { ok: true, json: async () => ({}) }
+      if (url.includes('/datasets/preview')) return jsonResponse(PREVIEW)
+      if (url.includes('/api/v1/projects/proj-123/datasets')) return jsonResponse([])
+      return jsonResponse({})
     })
   })
 
-  it('renders upload step initially and loads sample benchmark CSV', async () => {
+  it('sends the raw file to the server preview and shows headers, sample rows and the delimiter', async () => {
     await renderDatasetsManager()
-
+    expect(container.querySelector('[data-tour="datasets-upload"]')).not.toBeNull()
     expect(container.textContent).toContain('Step 1: Upload CSV Dataset')
-    expect(container.textContent).toContain('Drag and drop your CSV file here')
 
-    // Click "Load sample benchmark CSV"
-    const sampleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent.includes('Load sample benchmark CSV')
-    )
-    expect(sampleBtn).toBeDefined()
+    const file = await uploadFile()
 
-    await act(async () => {
-      sampleBtn.click()
-    })
-
-    // Should reveal Step 2 (Preview Headers), Step 3 (Configure Mapping), and Step 4 (Validate)
-    expect(container.textContent).toContain('Step 2: Preview Headers & Sample Data')
-    expect(container.textContent).toContain('Discovered Columns (7)')
-    expect(container.textContent).toContain('Raw Sample Rows')
-    expect(container.textContent).toContain('Step 3: Configure Column Mapping')
-    expect(container.textContent).toContain('Step 4: Validate Mapping & Submit')
-  })
-
-  it('previews discovered headers and sample rows correctly', async () => {
-    await renderDatasetsManager()
-
-    const sampleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent.includes('Load sample benchmark CSV')
-    )
-    await act(async () => {
-      sampleBtn.click()
-    })
-
-    // Check header badges
-    expect(container.textContent).toContain('task_id')
-    expect(container.textContent).toContain('function_name')
-    expect(container.textContent).toContain('expected_output')
-
-    // Check sample rows in table
-    const tableText = container.querySelector('table').textContent
-    expect(tableText).toContain('square')
-    expect(tableText).toContain('is_even')
-  })
-
-  it('auto-configures column mapping and allows changing field bindings', async () => {
-    await renderDatasetsManager()
-
-    const sampleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent.includes('Load sample benchmark CSV')
-    )
-    await act(async () => {
-      sampleBtn.click()
-    })
-
-    // function_name dropdown should have auto-selected 'function_name'
-    const fnSelect = container.querySelector('select[aria-label="Map column for Function Name"]')
-    expect(fnSelect).toBeDefined()
-    expect(fnSelect.value).toBe('function_name')
-
-    // Change function_name mapping to empty (unmapped)
-    await act(async () => {
-      fnSelect.value = ''
-      fnSelect.dispatchEvent(new Event('change', { bubbles: true }))
-    })
-
-    // Should show validation error that function_name is required
-    expect(container.textContent).toContain('Function Name is required')
-
-    // The submit button in Step 4 should be disabled when function_name is unmapped
-    const submitBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent.includes('Validate & Upload Dataset')
-    )
-    expect(submitBtn.disabled).toBe(true)
-
-    // Click "Auto-detect mapping" to restore
-    const autoMapBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent.includes('Auto-detect mapping')
-    )
-    await act(async () => {
-      autoMapBtn.click()
-    })
-
-    expect(container.querySelector('select[aria-label="Map column for Function Name"]').value).toBe('function_name')
-    expect(container.textContent).not.toContain('Function Name is required')
-  })
-
-  it('validates mapping and submits dataset to backend, then displays results snapshot and selection', async () => {
-    const mockCreated = {
-      dataset_id: 'ds-test-uuid',
-      project_id: 'proj-123',
-      revision: 1,
-      sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-      rows: [
-        {
-          row_number: 2,
-          task_id: 'P01',
-          function_name: 'square',
-          expected_output: 25,
-          expected_output_provenance: 'csv',
-          status: 'valid',
-          reasons: [],
-          source_sha256: 'abcd1234ef',
-          runtime_status: 'N/A',
-          execution_enabled: false,
-        },
-        {
-          row_number: 3,
-          task_id: 'P02',
-          function_name: 'is_even',
-          expected_output: true,
-          expected_output_provenance: 'csv',
-          status: 'preview_only',
-          reasons: ['Reference source is required'],
-          source_sha256: null,
-          runtime_status: 'N/A',
-          execution_enabled: false,
-        },
-        {
-          row_number: 4,
-          task_id: 'P03',
-          function_name: 'bad_fn',
-          expected_output: null,
-          status: 'invalid',
-          reasons: ['Function bad_fn not found in embedded source'],
-          source_sha256: null,
-          runtime_status: 'N/A',
-          execution_enabled: false,
-        },
-      ],
-      selected_rows: [],
-      reference_source_id: null,
-      reference_revision: null,
-      created_at: '2026-11-08T10:00:00Z',
-    }
-
-    fetchMock.mockImplementation(async (url, opts) => {
-      if (url.endsWith('/datasets') && opts?.method === 'POST') {
-        const body = JSON.parse(opts.body)
-        expect(body.rows.length).toBeGreaterThan(0)
-        expect(body.rows[0].function_name).toBe('square')
-        return {
-          ok: true,
-          json: async () => mockCreated,
-        }
-      }
-      if (url.includes('/selection') && opts?.method === 'POST') {
-        return {
-          ok: true,
-          json: async () => ({ ...mockCreated, revision: 2, selected_rows: [2] }),
-        }
-      }
-      return { ok: true, json: async () => [] }
-    })
-
-    await renderDatasetsManager()
-
-    // 1. Load sample CSV
-    const sampleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent.includes('Load sample benchmark CSV')
-    )
-    await act(async () => {
-      sampleBtn.click()
-    })
-
-    // 2. Submit dataset
-    const submitBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent.includes('Validate & Upload Dataset')
-    )
-    await act(async () => {
-      submitBtn.click()
-    })
-
-    // 3. View should switch to DatasetResultsView
     await vi.waitFor(() => {
-      expect(container.textContent).toContain('Dataset Snapshot')
-      expect(container.textContent).toContain('Revision 1')
-      expect(container.textContent).toContain('Valid Rows')
-      expect(container.textContent).toContain('Preview Only')
-      expect(container.textContent).toContain('Invalid Rows')
-      expect(container.textContent).toContain('Untrusted code execution is currently disabled')
+      expect(container.textContent).toContain('Step 2: Preview Headers & Sample Data')
+    })
+    const [url, options] = calls('/datasets/preview')[0]
+    expect(url).toMatch(/\/api\/v1\/projects\/proj-123\/datasets\/preview$/)
+    expect(options.method).toBe('POST')
+    expect(options.headers['Content-Type']).toBe('text/csv')
+    expect(options.headers.Authorization).toBe('Bearer test-token')
+    expect(options.body).toBe(file)
+
+    const previewCard = container.querySelector('[data-tour="datasets-preview"]')
+    expect(previewCard.textContent).toContain('Discovered Columns (4)')
+    expect(previewCard.textContent).toContain('Delimiter: semicolon')
+    expect(previewCard.textContent).toContain('3 Rows')
+    // Physical line numbers come from the server, not from array indexes.
+    const lines = Array.from(previewCard.querySelectorAll('tbody tr td:first-child')).map((td) => td.textContent)
+    expect(lines).toEqual(['2', '3', '5'])
+    expect(container.querySelector('[data-tour="datasets-mapping"]')).not.toBeNull()
+    expect(container.querySelector('select[aria-label="Map column for Function Name"]').value).toBe('func_name')
+    expect(container.textContent).toContain('3 data rows')
+  })
+
+  it('does not parse CSV in the browser: the sample CSV is also previewed by the server', async () => {
+    await renderDatasetsManager()
+    await act(async () => {
+      buttonWithText('Use sample CSV').click()
+    })
+    await vi.waitFor(() => expect(calls('/datasets/preview')).toHaveLength(1))
+    expect(calls('/datasets/preview')[0][1].body).toBeInstanceOf(Blob)
+  })
+
+  it('shows server row-level preview errors (422 CSV_SCHEMA fields) under the upload input', async () => {
+    fetchMock.mockImplementation(async (url) => {
+      if (url.includes('/datasets/preview')) {
+        return errorResponse(422, 'CSV_SCHEMA', 'CSV row must contain 4 columns', { 'rows.4': 'CSV row must contain 4 columns' })
+      }
+      return jsonResponse([])
+    })
+    await renderDatasetsManager()
+    await uploadFile()
+
+    await vi.waitFor(() => {
+      const list = container.querySelector('[aria-label="File errors from the server"]')
+      expect(list).not.toBeNull()
+      expect(list.textContent).toContain('Line 4: CSV row must contain 4 columns')
+    })
+    expect(container.textContent).not.toContain('Step 2: Preview Headers')
+  })
+
+  it('shows a delimiter error beside the delimiter select and re-previews with the chosen delimiter', async () => {
+    let attempt = 0
+    fetchMock.mockImplementation(async (url) => {
+      if (url.includes('/datasets/preview')) {
+        attempt += 1
+        if (attempt === 1) {
+          return errorResponse(422, 'CSV_SCHEMA', 'Ambiguous CSV delimiter; choose comma or semicolon', {
+            delimiter: 'Ambiguous CSV delimiter; choose comma or semicolon',
+          })
+        }
+        return jsonResponse(PREVIEW)
+      }
+      return jsonResponse([])
+    })
+    await renderDatasetsManager()
+    await uploadFile()
+
+    const select = container.querySelector('#csv-delimiter-select')
+    await vi.waitFor(() => {
+      expect(select.getAttribute('aria-invalid')).toBe('true')
+      expect(container.querySelector('#csv-delimiter-error').textContent).toContain('Ambiguous CSV delimiter')
     })
 
-    // Row status verification
-    expect(container.textContent).toContain('square')
+    await act(async () => {
+      select.value = ';'
+      select.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await vi.waitFor(() => expect(container.textContent).toContain('Step 2: Preview Headers'))
+    expect(calls('/datasets/preview')[1][0]).toContain('delimiter=%3B')
+  })
+
+  it.each([
+    [413, 'CSV_SCHEMA', 'The file is larger than the 25 MiB upload limit.'],
+    [415, 'CSV_SCHEMA', 'The server only accepts raw CSV file uploads.'],
+    [404, 'NOT_FOUND', 'This project or dataset was not found'],
+  ])('maps preview status %i / %s to a plain message', async (status, code, text) => {
+    fetchMock.mockImplementation(async (url) => (url.includes('/datasets/preview')
+      ? errorResponse(status, code, 'server text')
+      : jsonResponse([])))
+    await renderDatasetsManager()
+    await uploadFile()
+    await vi.waitFor(() => expect(container.textContent).toContain(text))
+  })
+
+  it('calls onExpire when the preview returns 401', async () => {
+    fetchMock.mockImplementation(async (url) => (url.includes('/datasets/preview')
+      ? errorResponse(401, 'UNAUTHORIZED', 'Token expired')
+      : jsonResponse([])))
+    await renderDatasetsManager()
+    await uploadFile()
+    await vi.waitFor(() => expect(onExpire).toHaveBeenCalledWith(session))
+  })
+
+  it('imports the same file with mapping and delimiter, then shows server row statuses', async () => {
+    fetchMock.mockImplementation(async (url, options) => {
+      if (url.includes('/datasets/preview')) return jsonResponse(PREVIEW)
+      if (url.includes('/datasets/import') && options?.method === 'POST') return jsonResponse(IMPORTED, 201)
+      return jsonResponse([])
+    })
+    await renderDatasetsManager()
+    const file = await uploadFile()
+    await vi.waitFor(() => expect(buttonWithText('Import dataset (3 rows)')).toBeDefined())
+    expect(container.textContent).toContain('FR-CSV-005')
+
+    await act(async () => {
+      buttonWithText('Import dataset').click()
+    })
+
+    await vi.waitFor(() => expect(container.textContent).toContain('Dataset Snapshot'))
+    const [url, options] = calls('/datasets/import')[0]
+    const query = new URL(url, 'http://localhost').searchParams
+    expect(query.get('delimiter')).toBe(';')
+    expect(JSON.parse(query.get('mapping'))).toEqual({
+      function_name: 'func_name',
+      task_id: 'task_id',
+      expected_output: 'expected_output',
+      python_source: 'python_solution',
+    })
+    expect(options.body).toBe(file)
+    expect(options.headers['Content-Type']).toBe('text/csv')
     expect(container.textContent).toContain('Reference source is required')
-    expect(container.textContent).toContain('Function bad_fn not found in embedded source')
-
-    // 4. Select valid row
-    const checkbox = container.querySelector('input[aria-label="Select row 2"]')
-    expect(checkbox).toBeDefined()
-    expect(checkbox.disabled).toBe(false)
-
-    // Invalid row checkbox should be disabled
-    const invalidCheckbox = container.querySelector('input[aria-label="Select row 4"]')
-    expect(invalidCheckbox.disabled).toBe(true)
-
-    await act(async () => {
-      checkbox.click()
-    })
-
-    // Save Selection Snapshot
-    const saveSelectBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent.includes('Save Selection Snapshot')
-    )
-    expect(saveSelectBtn).toBeDefined()
-
-    await act(async () => {
-      saveSelectBtn.click()
-    })
-
-    await vi.waitFor(() => {
-      expect(container.textContent).toContain('Selection snapshot saved as revision 2')
-    })
+    expect(container.textContent).toContain('function_name must be a Python identifier')
+    // The JSON rows endpoint (browser-parsed rows) is no longer used for uploads.
+    expect(fetchMock.mock.calls.some(([u, o]) => /\/datasets$/.test(u) && o?.method === 'POST')).toBe(false)
   })
 
-  it('handles backend 401 expiration and triggers onExpire', async () => {
-    fetchMock.mockImplementation(async (url, opts) => {
-      if (url.endsWith('/datasets') && opts?.method === 'POST') {
-        return {
-          ok: false,
-          status: 401,
-          json: async () => ({ detail: { code: 'UNAUTHORIZED', message: 'Token expired' } }),
-        }
+  it('shows server mapping errors next to the mapping select and keeps the wizard open', async () => {
+    fetchMock.mockImplementation(async (url) => {
+      if (url.includes('/datasets/preview')) return jsonResponse(PREVIEW)
+      if (url.includes('/datasets/import')) {
+        return errorResponse(422, 'CSV_SCHEMA', 'Invalid column mapping', {
+          'mapping.expected_output': 'Choose an existing CSV header',
+          mapping: 'Unknown canonical field',
+        })
       }
-      return { ok: true, json: async () => [] }
+      return jsonResponse([])
     })
-
     await renderDatasetsManager()
+    await uploadFile()
+    await vi.waitFor(() => expect(buttonWithText('Import dataset')).toBeDefined())
 
-    const sampleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent.includes('Load sample benchmark CSV')
-    )
     await act(async () => {
-      sampleBtn.click()
-    })
-
-    const submitBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent.includes('Validate & Upload Dataset')
-    )
-    await act(async () => {
-      submitBtn.click()
+      buttonWithText('Import dataset').click()
     })
 
     await vi.waitFor(() => {
-      expect(onExpire).toHaveBeenCalledWith(session)
+      const select = container.querySelector('#mapping-expected_output')
+      expect(select.getAttribute('aria-invalid')).toBe('true')
+      const describedBy = select.getAttribute('aria-describedby')
+      expect(container.querySelector('[id="' + describedBy + '"]').textContent).toBe('Choose an existing CSV header')
     })
+    expect(container.querySelector('[data-tour="datasets-mapping"]').textContent).toContain('Unknown canonical field')
+    expect(container.textContent).toContain('Invalid column mapping')
+    expect(container.textContent).not.toContain('Dataset Snapshot')
   })
 
-  it('displays structured 422 CSV_SCHEMA error from backend', async () => {
-    fetchMock.mockImplementation(async (url, opts) => {
-      if (url.endsWith('/datasets') && opts?.method === 'POST') {
-        return {
-          ok: false,
-          status: 422,
-          json: async () => ({
-            detail: {
-              code: 'CSV_SCHEMA',
-              message: 'Dataset must contain 1 to 10000 rows',
-            },
-          }),
-        }
-      }
-      return { ok: true, json: async () => [] }
-    })
-
+  it('disables import while function_name is not mapped', async () => {
     await renderDatasetsManager()
-
-    const sampleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent.includes('Load sample benchmark CSV')
-    )
+    await uploadFile()
+    await vi.waitFor(() => expect(buttonWithText('Import dataset')).toBeDefined())
+    const select = container.querySelector('select[aria-label="Map column for Function Name"]')
     await act(async () => {
-      sampleBtn.click()
+      select.value = ''
+      select.dispatchEvent(new Event('change', { bubbles: true }))
     })
-
-    const submitBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent.includes('Validate & Upload Dataset')
-    )
-    await act(async () => {
-      submitBtn.click()
-    })
-
-    await vi.waitFor(() => {
-      expect(container.textContent).toContain('Dataset must contain 1 to 10000 rows')
-    })
+    expect(container.textContent).toContain('Function Name is required')
+    expect(buttonWithText('Import dataset').disabled).toBe(true)
   })
 
   it('allows navigating to saved datasets and viewing an existing dataset', async () => {
@@ -387,10 +332,7 @@ describe('DatasetsManager and CSV Upload / Column Mapping UI', () => {
 
     await renderDatasetsManager()
 
-    // Click "Project Datasets (1)"
-    const listTabBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent.includes('Project Datasets')
-    )
+    const listTabBtn = buttonWithText('Project Datasets')
     await act(async () => {
       listTabBtn.click()
     })
@@ -399,13 +341,10 @@ describe('DatasetsManager and CSV Upload / Column Mapping UI', () => {
       expect(container.textContent).toContain('ds-existing-1')
       expect(container.textContent).toContain('Revision 2')
     })
+    expect(container.querySelector('[data-tour="datasets-list"]')).not.toBeNull()
 
-    // Click "View & Select Rows"
-    const viewBtn = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent.includes('View & Select Rows')
-    )
     await act(async () => {
-      viewBtn.click()
+      buttonWithText('View & Select Rows').click()
     })
 
     await vi.waitFor(() => {
@@ -445,20 +384,38 @@ describe('DatasetsManager and CSV Upload / Column Mapping UI', () => {
     })
   })
 
-  it('refreshes and expires with refreshed session on createDataset and getDataset, and guards double-click', async () => {
+  it('refreshes and expires with refreshed session on importDatasetCsv and getDataset, and guards double-click', async () => {
     const refreshed = { accessToken: 'refreshed-token' }
     const onRefresh = vi.fn(async () => refreshed)
 
-    // 1. createDataset refresh + second 401 -> onExpire(refreshed)
+    // 1. previewDatasetCsv + importDatasetCsv refresh + second 401 -> onExpire(refreshed), with double-click guard
+    let finishImport
     fetchMock.mockImplementation(async (url, opts) => {
-      if (url.endsWith('/datasets') && opts?.method === 'POST') return { ok: false, status: 401 }
+      if (url.includes('/datasets/preview') && opts?.method === 'POST') return jsonResponse(PREVIEW)
+      if (url.includes('/datasets/import') && opts?.method === 'POST') {
+        if (opts?.headers?.Authorization === 'Bearer refreshed-token') {
+          return { ok: false, status: 401 }
+        }
+        return new Promise((resolve) => {
+          finishImport = () => resolve({ ok: false, status: 401 })
+        })
+      }
       return { ok: true, json: async () => [] }
     })
     await renderDatasetsManager('proj-123', onRefresh)
-    const sampleBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent.includes('Load sample benchmark CSV'))
+    const sampleBtn = buttonWithText('Use sample CSV')
     await act(async () => { sampleBtn.click() })
-    const submitBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent.includes('Validate & Upload Dataset'))
-    await act(async () => { submitBtn.click() })
+    const submitBtn = await vi.waitFor(() => {
+      const btn = buttonWithText('Import dataset (3 rows)')
+      expect(btn).toBeDefined()
+      return btn
+    })
+    await act(async () => {
+      submitBtn.click()
+      submitBtn.click()
+    })
+    expect(fetchMock.mock.calls.filter(([url]) => url.includes('/datasets/import'))).toHaveLength(1)
+    await act(async () => finishImport())
     await vi.waitFor(() => {
       expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
       expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)

@@ -308,20 +308,59 @@ describe('Quality Evaluation & Visualization Components (UC-10)', () => {
       })
 
       expect(container.textContent).toContain('Source provenance & metric integrity')
-      expect(container.textContent).toContain('Non-Fabricated Provenance Verified')
+      expect(container.textContent).toContain('Hashes reported by the server')
       expect(container.textContent).toContain('solution_v1.py')
       expect(container.textContent).toContain('a9f24c3e80bd2e650d4b68f9ef94cb9d83df75796bfa8f16104bc1b519c5c2a1')
       expect(container.textContent).toContain('snap-202611-001')
-      expect(container.textContent).toContain('Network Disabled · Read-only Rootfs')
-      expect(container.textContent).toContain('without simulated or fabricated runtime scores')
+      expect(container.textContent).toContain('Sandbox network:Disabled')
+      expect(container.textContent).toContain('Root filesystem:Read-only')
+      expect(container.textContent).toContain('Time limit:60 seconds')
+      expect(container.textContent.match(/Not reported/g)).toHaveLength(1) // only the explanatory sentence
     })
 
-    it('renders Not recorded instead of hardcoded fallback hashes or dataset names when provenance fields are absent', async () => {
+    it('renders "Not reported" and no placeholder hash or dataset name when provenance is absent', async () => {
+      await act(async () => {
+        root.render(<ProvenanceAuditCard execution={{ id: 'exec-empty', status: 'BLOCKED', sandbox_policy: null }} />)
+      })
+
+      const text = container.textContent
+      expect(text).not.toContain('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
+      expect(text).not.toContain('HumanEval')
+      expect(text).not.toContain('snap-202611-001')
+      expect(text).not.toMatch(/[0-9a-f]{64}/)
+      expect(text).not.toContain('Verified')
+      expect(text).toContain('Provenance incomplete')
+      expect(text).toContain('File: Not reported')
+      expect(text).toContain('SHA-256: Not reported')
+      expect(text).toContain('Dataset: Not reported')
+      expect(text).toContain('Dataset SHA-256: Not reported')
+      expect(text).toContain('Sandbox network:Not reported')
+      expect(text).toContain('Time limit:Not reported')
+    })
+
+    it('uses dataset_sha256 and the real backend policy shape (network "none", read_only_root)', async () => {
+      await act(async () => {
+        root.render(<ProvenanceAuditCard execution={{
+          id: 'exec-real',
+          source_sha256: 'a'.repeat(64),
+          dataset_id: 'ds-1',
+          dataset_sha256: 'b'.repeat(64),
+          sandbox_policy: { network: 'none', read_only_root: true, timeout_seconds: 60 },
+        }} />)
+      })
+      expect(container.textContent).toContain('b'.repeat(64))
+      expect(container.textContent).toContain('Dataset: ds-1')
+      expect(container.textContent).toContain('Sandbox network:Disabled')
+      expect(container.textContent).toContain('Root filesystem:Read-only')
+      expect(container.textContent).toContain('File: Not reported')
+    })
+
+    it('renders Not reported instead of hardcoded fallback hashes or dataset names when provenance fields are absent', async () => {
       await act(async () => {
         root.render(<ProvenanceAuditCard execution={{ id: 'exec-bare', status: 'COMPLETED' }} />)
       })
 
-      expect(container.textContent).toContain('Not recorded')
+      expect(container.textContent).toContain('Not reported')
       expect(container.textContent).not.toContain('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855')
       expect(container.textContent).not.toContain('HumanEval Benchmarks')
       expect(container.textContent).not.toContain('snap-202611-001')

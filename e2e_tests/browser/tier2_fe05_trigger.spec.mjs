@@ -34,6 +34,8 @@ function attachErrorCollectors(page) {
 
 async function installAuthToken(page, accessToken) {
   await page.addInitScript((token) => {
+    window.localStorage.setItem('tql.onboarding.welcome', 'seen');
+    window.localStorage.setItem('tql.onboarding.autostart', 'off');
     window.sessionStorage.setItem('test-quality-lab:access-token', token);
   }, accessToken);
 }

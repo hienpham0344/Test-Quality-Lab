@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -23,6 +24,7 @@ from app.modules.reporting.csv_export import (
     resolve_safe_artifact_path,
     serialize_csv_rows,
 )
+from app.modules.reporting.history import HistoryFilters, normalize_run_filters
 from app.modules.reporting.models import ReportRunRecord
 from app.modules.reporting.repository import ReportingRepository, UnifiedRunView
 from app.modules.reporting.schemas import (
@@ -101,7 +103,8 @@ STRATEGY_COMPARISON_CSV_HEADERS: tuple[str, ...] = (
 _ALLOWED_STATUS_FILTERS = frozenset(
     {"ALL", "COMPLETED", "ACTIVE", "QUEUED", "RUNNING", "FAILED", "TIMEOUT", "CANCELLED"}
 )
-_ALLOWED_QUALITY_FILTERS = frozenset({"ALL", "ONLY_PASSING", "HAS_FAILURES", "HIGH_COVERAGE"})
+ACTIVE_RUN_STATUSES = frozenset({"QUEUED", "RUNNING"})
+_ALLOWED_QUALITY_FILTERS =frozenset({"ALL", "ONLY_PASSING", "HAS_FAILURES", "HIGH_COVERAGE"})
 _ALLOWED_SORT_KEYS = frozenset(
     {"date", "pass_rate", "coverage", "mutation", "duration", "suite_name"}
 )
@@ -381,6 +384,8 @@ class ReportingService:
         cls,
         runs: list[UnifiedRunView],
         comparability: ComparabilityOutput,
+        *,
+        baseline_strategy: str = "L1",
     ) -> list[StrategyComparisonRowOutput]:
         buckets: dict[tuple[str, str, str], list[UnifiedRunView]] = {}
         for r in runs:
@@ -447,15 +452,16 @@ class ReportingService:
                 )
             )
 
-        # Compute deltas relative to matching model's L1 row (or first L1 row if single baseline)
-        l1_by_model = {
-            (row.provider, row.model): row for row in prelim if row.strategy == "L1"
+        # Compute deltas relative to matching model's baseline row (or first baseline row if single baseline)
+        norm_base = _normalize_strategy_code(baseline_strategy)
+        base_by_model = {
+            (row.provider, row.model): row for row in prelim if row.strategy == norm_base
         }
-        first_l1 = next((row for row in prelim if row.strategy == "L1"), None)
+        first_base = next((row for row in prelim if row.strategy == norm_base), None)
 
         final_rows: list[StrategyComparisonRowOutput] = []
         for row in prelim:
-            base = l1_by_model.get((row.provider, row.model)) or first_l1
+            base = base_by_model.get((row.provider, row.model)) or first_base
             cov_delta: float | Literal["N/A"] = "N/A"
             mut_delta: float | Literal["N/A"] = "N/A"
             if base is not None:
@@ -587,7 +593,7 @@ class ReportingService:
             r_status = r.status.upper()
             if norm_status != "ALL":
                 if norm_status == "ACTIVE":
-                    if r_status not in {"QUEUED", "RUNNING"}:
+                    if r_status not in ACTIVE_RUN_STATUSES:
                         continue
                 elif r_status != norm_status:
                     continue
@@ -705,21 +711,18 @@ class ReportingService:
         self,
         owner_id: uuid.UUID,
         project_id: uuid.UUID,
+        filters: HistoryFilters | None = None,
         *,
-        status: str | None = None,
-        strategy: str | None = None,
-        model: str | None = None,
         search: str | None = None,
     ) -> str:
+        """FR-RPT-005: the rows match `/reports/history` for the same filters (plus optional search)."""
         self._require_project(owner_id, project_id)
-        all_runs = self.repo.list_unified_runs(project_id)
-        filtered = self._filter_and_sort_runs(
-            all_runs,
-            status=status,
-            strategy=strategy,
-            model=model,
-            search=search,
-        )
+        run_filter = normalize_run_filters(filters or HistoryFilters())
+        matching = [
+            r for r in self.repo.list_unified_runs(project_id)
+            if run_filter.matches(replace(r, strategy=_normalize_strategy_code(r.strategy)))
+        ]
+        filtered = self._filter_and_sort_runs(matching, search=search)
         rows = [
             [
                 str(r.id),
@@ -759,10 +762,91 @@ class ReportingService:
         return serialize_csv_rows(RUNS_CSV_HEADERS, rows)
 
     def export_strategy_comparison_csv(
-        self, owner_id: uuid.UUID, project_id: uuid.UUID
+        self,
+        owner_id: uuid.UUID,
+        project_id: uuid.UUID,
+        *,
+        snapshot_id: uuid.UUID | None = None,
+        experiment_id: uuid.UUID | None = None,
+        snapshot_ids: list[uuid.UUID] | None = None,
+        model: str | None = None,
+        baseline_strategy: str | None = None,
+        strategies: list[str] | None = None,
     ) -> str:
-        summary = self.get_summary(owner_id, project_id)
-        reasons_joined = "; ".join(summary.comparability.reasons)
+        self._require_project(owner_id, project_id)
+        valid_strategies = {"L1", "L2", "L3", "L4", "L5"}
+
+        if experiment_id is not None and not self.repo.experiment_exists(project_id, experiment_id):
+            raise AppError(ErrorCode.NOT_FOUND, "Experiment not found")
+        if snapshot_id is not None and not self.repo.snapshots_exist(project_id, [snapshot_id]):
+            raise AppError(ErrorCode.NOT_FOUND, "Snapshot not found")
+        unique_snapshot_ids: list[uuid.UUID] | None = None
+        if snapshot_ids is not None:
+            unique_snapshot_ids = list(dict.fromkeys(snapshot_ids))
+            if unique_snapshot_ids and not self.repo.snapshots_exist(
+                project_id, unique_snapshot_ids
+            ):
+                raise AppError(ErrorCode.NOT_FOUND, "Snapshot not found")
+
+        norm_baseline = (
+            _normalize_strategy_code(baseline_strategy)
+            if baseline_strategy and baseline_strategy.strip()
+            else "L1"
+        )
+        if norm_baseline not in valid_strategies:
+            raise AppError(
+                ErrorCode.INPUT_INVALID,
+                f"Unsupported baseline_strategy: {baseline_strategy!r}",
+                {"baseline_strategy": "Must be one of L1, L2, L3, L4, L5"},
+            )
+
+        allowed_strategies: set[str] | None = None
+        if strategies is not None:
+            tokens = [
+                _normalize_strategy_code(part)
+                for raw in strategies
+                for part in raw.split(",")
+                if part.strip()
+            ]
+            if not tokens and len(strategies) == 0:
+                allowed_strategies = set()
+            elif tokens and "ALL" not in tokens:
+                invalid = [t for t in tokens if t not in valid_strategies]
+                if invalid:
+                    raise AppError(
+                        ErrorCode.INPUT_INVALID,
+                        f"Unsupported strategies filter: {invalid[0]!r}",
+                        {"strategies": "Must contain only L1, L2, L3, L4, L5"},
+                    )
+                allowed_strategies = set(tokens)
+
+        runs = self.repo.list_unified_runs(project_id)
+        if experiment_id is not None:
+            runs = [r for r in runs if r.experiment_id == experiment_id]
+        if snapshot_id is not None:
+            runs = [r for r in runs if r.snapshot_id == snapshot_id]
+        if unique_snapshot_ids is not None:
+            snap_set = set(unique_snapshot_ids)
+            runs = [r for r in runs if r.snapshot_id is not None and r.snapshot_id in snap_set]
+
+        norm_model = (
+            model.strip().lower()
+            if model and model.strip() and model.strip().upper() != "ALL"
+            else None
+        )
+        if norm_model is not None:
+            runs = [r for r in runs if r.model.strip().lower() == norm_model]
+
+        comparability = self._compute_comparability(runs)
+        matrix = self._build_strategy_comparison(
+            runs,
+            comparability,
+            baseline_strategy=norm_baseline,
+        )
+        if allowed_strategies is not None:
+            matrix = [item for item in matrix if item.strategy in allowed_strategies]
+
+        reasons_joined = "; ".join(comparability.reasons)
         rows = [
             [
                 str(project_id),
@@ -788,7 +872,7 @@ class ReportingService:
                 item.comparability_status,
                 reasons_joined,
             ]
-            for item in summary.strategy_comparison
+            for item in matrix
         ]
         return serialize_csv_rows(STRATEGY_COMPARISON_CSV_HEADERS, rows)
 
@@ -796,9 +880,18 @@ class ReportingService:
         self, owner_id: uuid.UUID, project_id: uuid.UUID, run_id: uuid.UUID
     ) -> ReportSummaryOutput:
         self._require_project(owner_id, project_id)
-        found, relpaths = self.repo.find_run_artifacts_and_exists(project_id, run_id)
+        found, relpaths, statuses = self.repo.find_run_artifacts_and_exists(project_id, run_id)
         if not found:
             raise AppError(ErrorCode.NOT_FOUND, "Run result not found")
+        active = sorted(ACTIVE_RUN_STATUSES.intersection(statuses))
+        if active:
+            # UC-13 exception flow: a run still in progress is refused, nothing is deleted (SRS 3.13).
+            self.db.rollback()
+            raise AppError(
+                ErrorCode.RUN_INVALID_STATE,
+                f"Run is still {active[0]}; cancel it or wait until it ends before deleting",
+                {"status": active[0]},
+            )
 
         # Validate ALL referenced artifact paths BEFORE mutating DB or enqueueing cleanup
         effective_dir = Path(str(self.artifact_dir))

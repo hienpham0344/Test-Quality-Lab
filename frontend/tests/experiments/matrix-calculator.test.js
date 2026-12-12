@@ -204,8 +204,8 @@ describe('matrix-calculator utilities (Sprint 3 / UC-06 / #69)', () => {
         functionLine: 12,
         model: 'gpt-4o',
         strategyCode: 'L1',
-        strategyName: 'L1: Zero-shot',
-        strategyLabel: 'Zero-shot',
+        strategyName: 'L1',
+        strategyLabel: 'L1',
         repeatIndex: 1,
         totalRepeats: 2,
       })
@@ -216,8 +216,8 @@ describe('matrix-calculator utilities (Sprint 3 / UC-06 / #69)', () => {
         functionLine: 12,
         model: 'gpt-4o',
         strategyCode: 'L1',
-        strategyName: 'L1: Zero-shot',
-        strategyLabel: 'Zero-shot',
+        strategyName: 'L1',
+        strategyLabel: 'L1',
         repeatIndex: 2,
         totalRepeats: 2,
       })
@@ -228,8 +228,8 @@ describe('matrix-calculator utilities (Sprint 3 / UC-06 / #69)', () => {
         functionLine: 45,
         model: 'claude-3-5-sonnet',
         strategyCode: 'L3',
-        strategyName: 'L3: Chain-of-thought',
-        strategyLabel: 'Chain-of-thought',
+        strategyName: 'L3',
+        strategyLabel: 'L3',
         repeatIndex: 2,
         totalRepeats: 2,
       })

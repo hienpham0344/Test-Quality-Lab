@@ -4,6 +4,7 @@ import {
   createDataset,
   createProject,
   cancelExecution,
+  downloadStrategyComparisonCsv,
   getAssertionReviews,
   getDataset,
   getDatasetVersion,
@@ -556,6 +557,56 @@ describe('project API calls', () => {
             await expect(getStrategySummary(accessToken, projectId)).rejects.toThrow(
                 'Invalid strategy summary response',
             );
+        });
+
+        it('supports string snapshotId and AbortSignal overloads on getStrategySummary, downloadStrategyComparisonCsv, and getRunEvaluation', async () => {
+            const controller = new AbortController();
+            const fetchMock = vi.fn().mockImplementation(async (url) => {
+                if (url.includes('/strategy-comparison.csv')) {
+                    return new Response('Strategy Key\r\n', {
+                        status: 200,
+                        headers: {
+                            'Content-Type': 'text/csv; charset=utf-8',
+                            'Content-Disposition': 'attachment; filename="comp.csv"',
+                        },
+                    });
+                }
+                if (url.includes('/evaluations/runs/')) {
+                    return Response.json({ run_id: 'run-1', metric_records: [] });
+                }
+                return Response.json({ project_id: projectId, groups: [] });
+            });
+            vi.stubGlobal('fetch', fetchMock);
+
+            await getStrategySummary(accessToken, projectId, 'snap-str-1', controller.signal);
+            expect(fetchMock.mock.calls[0][0]).toMatch(/\/reports\/strategy-summary\?snapshot_id=snap-str-1$/);
+            expect(fetchMock.mock.calls[0][1].signal).toBe(controller.signal);
+
+            const file3Arg = await downloadStrategyComparisonCsv(accessToken, projectId, controller.signal);
+            expect(file3Arg.filename).toBe('comp.csv');
+            expect(fetchMock.mock.calls[1][0]).toMatch(/\/reports\/exports\/strategy-comparison\.csv$/);
+            expect(fetchMock.mock.calls[1][1].signal).toBe(controller.signal);
+
+            await downloadStrategyComparisonCsv(
+                accessToken,
+                projectId,
+                {
+                    snapshotId: 'snap-1',
+                    experimentId: 'exp-1',
+                    snapshotIds: ['s-a', 's-b'],
+                    model: 'llama-3',
+                    baselineStrategy: 'L1',
+                    strategies: ['L1', 'L2'],
+                },
+                controller.signal,
+            );
+            expect(fetchMock.mock.calls[2][0]).toMatch(
+                /\/reports\/exports\/strategy-comparison\.csv\?snapshot_id=snap-1&experiment_id=exp-1&snapshot_ids=s-a&snapshot_ids=s-b&model=llama-3&baseline_strategy=L1&strategies=L1&strategies=L2$/,
+            );
+
+            await getRunEvaluation(accessToken, projectId, 'run-1', controller.signal);
+            expect(fetchMock.mock.calls[3][0]).toMatch(/\/evaluations\/runs\/run-1$/);
+            expect(fetchMock.mock.calls[3][1].signal).toBe(controller.signal);
         });
     });
 });

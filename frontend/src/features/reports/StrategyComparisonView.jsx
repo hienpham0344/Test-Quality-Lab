@@ -1,326 +1,282 @@
-import { useEffect, useMemo, useState } from 'react'
-import {
-  Download,
-  Filter,
-  RotateCcw,
-} from 'lucide-react'
-import {
-  STRATEGY_TAXONOMY,
-  assessComparability,
-  computeStrategyComparison,
-  downloadBlob,
-  exportStrategyComparisonToCSV,
-} from './report-metrics'
+import { useMemo, useState } from 'react'
+import { AlertCircle, Download, Loader2, RefreshCw } from 'lucide-react'
+import { STRATEGY_KEYS } from './report-metrics'
 import { StrategyComparabilityNotice } from './StrategyComparabilityNotice'
 import { StrategyComparisonCharts } from './StrategyComparisonCharts'
 import { StrategyComparisonMatrix } from './StrategyComparisonMatrix'
 
+const selectClass =
+  'rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none'
+
+/**
+ * FR-EVL-006 / FR-RPT-004 / FE-03 / BR-11: renders `GET /reports/strategy-summary` as returned. One block per
+ * (provider, model, function) group with the server's comparability status, the methodology note, the table
+ * and (for COMPARABLE groups only) charts. Neutral filter controls align displayed groups/strategies 1:1 with
+ * the exported strategy CSV. Nothing here computes, compares or ranks strategies.
+ */
 export function StrategyComparisonView({
-  runs = [],
-  projectId = '',
-  projectName: _projectName = '',
-  onFeedback = () => {},
-  strategySummary = null,
-  strategySummaryLoading = false,
-  strategySummaryError = null,
-  onRetryStrategySummary,
+  summary,
+  isLoading = false,
+  error = null,
+  errorMessage = '',
+  onRetry = () => {},
+  onExportCsv = () => {},
+  exporting = false,
   snapshots = [],
-  selectedSnapshotId,
-  onSelectSnapshotId,
+  selectedSnapshotId = 'ALL',
+  onSnapshotChange = null,
 }) {
-  // Model filter for controlled comparison
-  const [modelFilter, setModelFilter] = useState('ALL')
+  const [selectedModel, setSelectedModel] = useState('ALL')
+  const [baselineStrategy, setBaselineStrategy] = useState('L1')
+  const [selectedStrategies, setSelectedStrategies] = useState(STRATEGY_KEYS)
 
-  // Snapshot scope filter for multi-snapshot experiments
-  const [localSnapshotId, setLocalSnapshotId] = useState('ALL')
-  const activeSnapshotId = selectedSnapshotId ?? localSnapshotId
-  const setActiveSnapshotId = onSelectSnapshotId ?? setLocalSnapshotId
+  const uniqueModels = useMemo(() => {
+    const groups = summary?.groups ?? []
+    return [...new Set(groups.map((group) => group.model).filter(Boolean))]
+  }, [summary?.groups])
 
-  // Baseline strategy key for relative deltas
-  const [baselineKey, setBaselineKey] = useState('L1')
+  const effectiveModel =
+    selectedModel !== 'ALL' && uniqueModels.includes(selectedModel) ? selectedModel : 'ALL'
 
-  // Active metric for chart view ('multi' | 'pass_rate' | 'coverage' | 'mutation' | 'assertion' | 'duration' | 'radar')
-  const [activeMetric, setActiveMetric] = useState('multi')
+  const filteredGroups = useMemo(() => {
+    const groups = summary?.groups ?? []
+    const modelScoped =
+      effectiveModel === 'ALL' ? groups : groups.filter((group) => group.model === effectiveModel)
+    return modelScoped.map((group) => ({
+      ...group,
+      strategies: (group.strategies ?? []).filter((row) => selectedStrategies.includes(row.strategy)),
+    }))
+  }, [summary?.groups, effectiveModel, selectedStrategies])
 
-  // Selected strategy keys to include in comparison
-  const [selectedStrategyKeys, setSelectedStrategyKeys] = useState([
-    'L1',
-    'L2',
-    'L3',
-    'L4',
-    'L5',
-  ])
+  const visibleStrategiesCount = useMemo(
+    () => filteredGroups.reduce((acc, group) => acc + group.strategies.length, 0),
+    [filteredGroups],
+  )
 
-  const effectiveBaselineKey = selectedStrategyKeys.includes(baselineKey)
-    ? baselineKey
-    : selectedStrategyKeys[0] || 'L1'
-
-  useEffect(() => {
-    if (!selectedStrategyKeys.includes(baselineKey) && selectedStrategyKeys.length > 0) {
-      setBaselineKey(selectedStrategyKeys[0])
-    }
-  }, [selectedStrategyKeys, baselineKey])
-
-  const handleToggleStrategy = (key) => {
-    setSelectedStrategyKeys((prev) => {
-      if (prev.includes(key)) {
-        if (prev.length === 1) return prev // Keep at least one
-        return prev.filter((k) => k !== key)
+  function toggleStrategy(strategyKey) {
+    setSelectedStrategies((prev) => {
+      const nextSet = new Set(prev)
+      if (nextSet.has(strategyKey)) {
+        nextSet.delete(strategyKey)
+      } else {
+        nextSet.add(strategyKey)
       }
-      return [...prev, key]
+      return STRATEGY_KEYS.filter((key) => nextSet.has(key))
     })
   }
 
-  // Collect available snapshot options from explicit snapshots prop and run.snapshot_id values
-  const snapshotOptions = useMemo(() => {
-    const byId = new Map()
-    for (const snap of snapshots || []) {
-      if (!snap?.id) continue
-      const shortId = String(snap.id).slice(0, 8)
-      const label = snap.label
-        ? `${snap.label} (${shortId})`
-        : snap.dataset_name
-        ? `${snap.dataset_name}${snap.dataset_revision != null ? ` rev ${snap.dataset_revision}` : ''} (${shortId})`
-        : `Snapshot ${shortId}`
-      byId.set(snap.id, { id: snap.id, label })
-    }
-    for (const r of runs) {
-      if (!r?.snapshot_id || byId.has(r.snapshot_id)) continue
-      const shortId = String(r.snapshot_id).slice(0, 8)
-      const label = r.dataset_name
-        ? `${r.dataset_name}${r.dataset_revision != null ? ` rev ${r.dataset_revision}` : ''} (${shortId})`
-        : `Snapshot ${shortId}`
-      byId.set(r.snapshot_id, { id: r.snapshot_id, label })
-    }
-    return Array.from(byId.values())
-  }, [snapshots, runs])
-
-  // Scope runs by selected snapshot if isolated
-  const scopedRuns = useMemo(() => {
-    if (!activeSnapshotId || activeSnapshotId === 'ALL') return runs
-    return runs.filter((r) => r.snapshot_id === activeSnapshotId)
-  }, [runs, activeSnapshotId])
-
-  // Collect distinct models present in runs
-  const availableModels = useMemo(() => {
-    const set = new Set()
-    for (const r of scopedRuns) {
-      if (r.model) set.add(r.model)
-    }
-    return Array.from(set).sort()
-  }, [scopedRuns])
-
-  // Synchronously resolve modelFilter against scoped availableModels and reset stale selection
-  const effectiveModelFilter =
-    modelFilter === 'ALL' || availableModels.includes(modelFilter) ? modelFilter : 'ALL'
-
-  useEffect(() => {
-    if (modelFilter !== 'ALL' && !availableModels.includes(modelFilter)) {
-      setModelFilter('ALL')
-    }
-  }, [modelFilter, availableModels])
-
-  const snapshotScopeLabel = useMemo(() => {
-    if (!activeSnapshotId || activeSnapshotId === 'ALL') {
-      return snapshotOptions.length > 0 ? `All Snapshots (${snapshotOptions.length})` : null
-    }
-    return snapshotOptions.find((s) => s.id === activeSnapshotId)?.label || activeSnapshotId
-  }, [activeSnapshotId, snapshotOptions])
-
-  // Compute Strategy Comparison Aggregations (FR-RPT-004)
-  const comparison = useMemo(() => {
-    return computeStrategyComparison(scopedRuns, {
-      model: effectiveModelFilter,
-      baselineKey: effectiveBaselineKey,
-      selectedKeys: selectedStrategyKeys,
+  function handleExportClick() {
+    onExportCsv({
+      model: effectiveModel === 'ALL' ? undefined : effectiveModel,
+      baselineStrategy,
+      strategies: selectedStrategies,
     })
-  }, [scopedRuns, effectiveModelFilter, effectiveBaselineKey, selectedStrategyKeys])
-
-  // Assess Comparability Controls (FR-RPT-004 + FE-02 Provenance Standards)
-  const comparability = useMemo(() => {
-    return assessComparability(scopedRuns, comparison.strategies, effectiveModelFilter, strategySummary)
-  }, [scopedRuns, comparison.strategies, effectiveModelFilter, strategySummary])
-
-  // Select all / reset strategies
-  const handleResetStrategies = () => {
-    setSelectedStrategyKeys(['L1', 'L2', 'L3', 'L4', 'L5'])
-    setModelFilter('ALL')
-    setBaselineKey('L1')
-    setActiveSnapshotId('ALL')
   }
 
-  // Export Comparison CSV (FR-RPT-005)
-  const handleExportCSV = () => {
-    try {
-      const provenanceScope = strategySummary
-        ? 'Backend Strategy Summary + Run Provenance'
-        : 'Client-side Run Provenance'
-      const csv = exportStrategyComparisonToCSV(comparison, comparability, {
-        ...(snapshotScopeLabel ? { snapshotScope: snapshotScopeLabel } : {}),
-        provenanceScope,
-      })
-      const filename = `strategy-comparison-${projectId || 'export'}-${new Date().toISOString().slice(0, 10)}.csv`
-      downloadBlob(csv, filename, 'text/csv;charset=utf-8;')
-      onFeedback({
-        type: 'success',
-        message: `Successfully exported strategy benchmark comparison to ${filename}.`,
-      })
-    } catch (err) {
-      onFeedback({
-        type: 'error',
-        message: `Failed to export comparison CSV: ${err.message}`,
-      })
-    }
-  }
-
-  return (
-    <div data-testid="strategy-comparison-view" className="space-y-6">
-      {/* Top Filter & Comparison Controls Bar */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4 space-y-3.5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-              <Filter size={16} className="text-indigo-400" />
-              Benchmark Configuration & Experimental Controls
-            </h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Control confounding factors by isolating LLM models or comparing against custom prompt baselines.
-            </p>
-          </div>
-
-          {/* Quick Actions */}
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              data-testid="reset-comparison-controls-btn"
-              onClick={handleResetStrategies}
-              className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1 text-xs font-medium text-slate-300 hover:bg-slate-700 hover:text-white transition cursor-pointer"
-            >
-              <RotateCcw size={12} />
-              <span>Reset Configuration</span>
-            </button>
-            <button
-              type="button"
-              data-testid="export-comparison-csv-top-btn"
-              onClick={handleExportCSV}
-              className="inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 transition shadow-xs cursor-pointer"
-            >
-              <Download size={13} />
-              <span>Export CSV</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Filter Controls Row */}
-        <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-slate-800/80 text-xs">
-          {/* Model Isolation Dropdown */}
-          <div className="flex items-center gap-2">
-            <span className="text-slate-400 font-medium">Model Filter:</span>
-            <select
-              data-testid="strategy-model-filter"
-              value={effectiveModelFilter}
-              onChange={(e) => setModelFilter(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-200 focus:border-indigo-500 focus:outline-none"
-            >
-              <option value="ALL">All Models (Combined)</option>
-              {availableModels.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Snapshot Scope Selector */}
-          {snapshotOptions.length > 0 && (
-            <div className="flex items-center gap-2">
-              <span className="text-slate-400 font-medium">Snapshot Scope:</span>
+  let content
+  if (isLoading) {
+    content = (
+      <p data-testid="strategy-summary-loading" aria-busy="true" className="text-sm text-slate-400">
+        Loading strategy summary…
+      </p>
+    )
+  } else if (error) {
+    content = (
+      <div
+        data-testid="strategy-summary-error"
+        role="alert"
+        className="rounded-xl border border-rose-800/80 bg-rose-950/30 p-5 text-center"
+      >
+        <AlertCircle size={24} className="mx-auto mb-2 text-rose-400" aria-hidden="true" />
+        <p className="text-xs text-rose-200">{errorMessage}</p>
+        <button
+          type="button"
+          onClick={onRetry}
+          className="mt-3 inline-flex items-center gap-2 rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-700"
+        >
+          <RefreshCw size={13} aria-hidden="true" /> Retry
+        </button>
+      </div>
+    )
+  } else if (!summary?.groups?.length) {
+    content = (
+      <div
+        data-testid="strategy-summary-empty"
+        className="rounded-xl border border-dashed border-slate-800 bg-slate-900/50 p-8 text-center"
+      >
+        <h3 className="text-sm font-semibold text-white">No runs to summarise yet</h3>
+        <p className="mt-1 text-xs text-slate-400">
+          Strategy groups appear once generation runs exist for this project.
+        </p>
+      </div>
+    )
+  } else {
+    content = (
+      <div className="space-y-5">
+        <div
+          data-testid="strategy-comparison-controls"
+          className="flex flex-wrap items-end gap-4 rounded-xl border border-slate-800 bg-slate-900/70 p-3.5 text-xs"
+        >
+          {onSnapshotChange && snapshots.length > 0 && (
+            <div>
+              <label htmlFor="strategy-snapshot-select" className="mb-1 block text-[11px] font-medium text-slate-400">
+                Snapshot scope
+              </label>
               <select
-                data-testid="strategy-snapshot-filter"
-                value={activeSnapshotId}
-                onChange={(e) => setActiveSnapshotId(e.target.value)}
-                className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-200 focus:border-indigo-500 focus:outline-none"
+                id="strategy-snapshot-select"
+                data-testid="strategy-snapshot-select"
+                value={selectedSnapshotId}
+                onChange={(event) => onSnapshotChange(event.target.value)}
+                className={selectClass}
               >
-                <option value="ALL">All Snapshots ({snapshotOptions.length})</option>
-                {snapshotOptions.map((snap) => (
+                <option value="ALL">All snapshots</option>
+                {snapshots.map((snap, idx) => (
                   <option key={snap.id} value={snap.id}>
-                    {snap.label}
+                    {snap.snapshot_number ? `Snapshot #${snap.snapshot_number}` : `Snapshot #${idx + 1}`}
                   </option>
                 ))}
               </select>
             </div>
           )}
 
-          {/* Baseline Strategy Selector */}
-          <div className="flex items-center gap-2">
-            <span className="text-slate-400 font-medium">Baseline:</span>
+          <div>
+            <label htmlFor="strategy-model-filter" className="mb-1 block text-[11px] font-medium text-slate-400">
+              Model filter
+            </label>
             <select
-              data-testid="strategy-baseline-select"
-              value={effectiveBaselineKey}
-              onChange={(e) => setBaselineKey(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs font-medium text-slate-200 focus:border-indigo-500 focus:outline-none"
+              id="strategy-model-filter"
+              data-testid="strategy-model-filter"
+              value={effectiveModel}
+              onChange={(event) => setSelectedModel(event.target.value)}
+              className={selectClass}
             >
-              {STRATEGY_TAXONOMY.filter((tax) => selectedStrategyKeys.includes(tax.key)).map((tax) => (
-                <option key={tax.key} value={tax.key}>
-                  {tax.label}
+              <option value="ALL">All models</option>
+              {uniqueModels.map((model) => (
+                <option key={model} value={model}>
+                  {model}
                 </option>
               ))}
             </select>
           </div>
 
-          {/* Included Strategies Checkbox Pills */}
-          <div className="flex flex-wrap items-center gap-2 ml-auto">
-            <span className="text-slate-400 font-medium">Strategies:</span>
-            {STRATEGY_TAXONOMY.map((tax) => {
-              const isChecked = selectedStrategyKeys.includes(tax.key)
-              return (
-                <button
-                  key={tax.key}
-                  type="button"
-                  data-testid={`strategy-toggle-${tax.key}`}
-                  onClick={() => handleToggleStrategy(tax.key)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border transition cursor-pointer ${
-                    isChecked
-                      ? 'border-indigo-700/80 bg-indigo-950/60 text-indigo-200'
-                      : 'border-slate-800 bg-slate-950/40 text-slate-500 hover:text-slate-300'
-                  }`}
-                >
-                  <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ backgroundColor: isChecked ? tax.color : '#64748b' }}
-                  />
-                  <span>{tax.shortName}</span>
-                </button>
-              )
-            })}
+          <div>
+            <label htmlFor="strategy-baseline-select" className="mb-1 block text-[11px] font-medium text-slate-400">
+              Reference strategy
+            </label>
+            <select
+              id="strategy-baseline-select"
+              data-testid="strategy-baseline-select"
+              value={baselineStrategy}
+              onChange={(event) => setBaselineStrategy(event.target.value)}
+              className={selectClass}
+            >
+              {STRATEGY_KEYS.map((key) => (
+                <option key={key} value={key}>
+                  {key}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <span className="mb-1 block text-[11px] font-medium text-slate-400">Included strategies</span>
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Included strategies">
+              {STRATEGY_KEYS.map((key) => {
+                const active = selectedStrategies.includes(key)
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    data-testid={`strategy-toggle-${key}`}
+                    aria-pressed={active}
+                    onClick={() => toggleStrategy(key)}
+                    className={`rounded-md border px-2.5 py-1 font-mono text-xs transition cursor-pointer ${
+                      active
+                        ? 'border-indigo-700 bg-indigo-950/70 text-indigo-200'
+                        : 'border-slate-700 bg-slate-950 text-slate-500 hover:text-slate-300'
+                    }`}
+                  >
+                    {key}
+                  </button>
+                )
+              })}
+            </div>
           </div>
         </div>
+
+        <p
+          data-testid="strategy-methodology"
+          className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 text-xs text-slate-400"
+        >
+          <span className="font-semibold text-slate-300">Methodology: </span>
+          {summary.methodology}
+        </p>
+
+        {visibleStrategiesCount === 0 ? (
+          <div
+            data-testid="strategy-filter-empty"
+            className="rounded-xl border border-dashed border-slate-800 bg-slate-900/50 p-6 text-center text-xs text-slate-400"
+          >
+            No strategies match the current filter selection. Enable one or more strategies (L1–L5) above to view summary rows.
+          </div>
+        ) : (
+          filteredGroups
+            .filter((group) => group.strategies.length > 0)
+            .map((group) => (
+              <article
+                key={`${group.provider}/${group.model}/${group.function_name}`}
+                data-testid="strategy-group"
+                className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/80 p-4"
+              >
+                <h3 className="text-sm font-semibold text-white">
+                  {group.provider}/{group.model} <span className="text-slate-500">·</span>{' '}
+                  <span className="font-mono">{group.function_name}</span>
+                </h3>
+                <StrategyComparabilityNotice group={group} />
+                <StrategyComparisonMatrix group={group} />
+                <StrategyComparisonCharts group={group} />
+              </article>
+            ))
+        )}
       </div>
+    )
+  }
 
-      {/* FR-RPT-004: Comparability Notice & Scientific Controls Audit */}
-      <StrategyComparabilityNotice
-        comparability={comparability}
-        onSelectModel={(model) => setModelFilter(model)}
-        strategySummary={strategySummary}
-        strategySummaryLoading={strategySummaryLoading}
-        strategySummaryError={strategySummaryError}
-        onRetryStrategySummary={onRetryStrategySummary}
-      />
+  const exportDisabled =
+    exporting ||
+    !summary?.total_runs ||
+    (Boolean(summary?.groups?.length) && visibleStrategiesCount === 0)
 
-      {/* FR-RPT-004: Interactive Quality Comparison Charts (Bar & Radar) */}
-      <StrategyComparisonCharts
-        strategies={comparison.strategies}
-        activeMetric={activeMetric}
-        onSelectMetric={setActiveMetric}
-        bestPerformers={comparison.bestPerformers}
-      />
-
-      {/* FR-RPT-004 & FR-RPT-005: Performance Benchmark Matrix & CSV Export */}
-      <StrategyComparisonMatrix
-        comparison={comparison}
-        onExportCSV={handleExportCSV}
-        onBaselineChange={setBaselineKey}
-      />
-    </div>
+  return (
+    <section
+      data-tour="reports-comparison"
+      data-testid="strategy-comparison-view"
+      className="space-y-4"
+      aria-label="Strategy comparison"
+    >
+      <div className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900/90 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h2 className="text-sm font-semibold text-white">Strategy comparison (L1–L5)</h2>
+          <p className="text-xs text-slate-400">
+            Values come from the server, grouped by model and function. Coverage describes executed code, not absolute test quality.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleExportClick}
+          disabled={exportDisabled}
+          data-testid="export-comparison-csv-btn"
+          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {exporting ? (
+            <Loader2 size={13} className="animate-spin" aria-hidden="true" />
+          ) : (
+            <Download size={13} aria-hidden="true" />
+          )}
+          Export strategy CSV
+        </button>
+      </div>
+      {content}
+    </section>
   )
 }

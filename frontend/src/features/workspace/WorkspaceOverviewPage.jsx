@@ -7,6 +7,7 @@ import { ListSkeleton } from '../../components/common/ListSkeleton'
 import { formatDate } from '../../lib/format-date'
 import { AuthApiError, getProjectRunCount, withSessionRefresh } from '../../services/api'
 import { useAllProjects } from '../projects/queries'
+import { GettingStartedPanel } from '../onboarding/GettingStartedPanel'
 
 const panel = 'min-w-0 rounded-xl border border-slate-800 bg-slate-900'
 const focus = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-300'
@@ -88,7 +89,7 @@ function ProjectShortcuts({ project, session, onRefresh, onExpire }) {
     : hasRuns ? countLabel(summary.data, 'run') : 'No runs yet'
 
   return (
-    <aside className={panel + ' overflow-hidden'} aria-labelledby="resume-heading">
+    <aside className={panel + ' overflow-hidden'} aria-labelledby="resume-heading" data-tour="workspace-continue">
       <header className="flex flex-wrap items-center gap-3 border-b border-slate-800 px-5 py-4">
         <h2 id="resume-heading" className="font-semibold text-white">Continue working</h2>
         <Link to={path} aria-label={`Open project ${project.name}`}
@@ -155,14 +156,15 @@ export function WorkspaceOverviewPage({ session, onRefresh, onExpire }) {
           <div>
             <h1 className="text-3xl font-semibold tracking-tight text-white sm:text-4xl">Overview</h1>
             <p className="mt-2 max-w-xl text-sm leading-6 text-indigo-100/75">Manage Python test projects and return to the work you last updated.</p>
+            <p className="mt-1 max-w-xl text-sm leading-6 text-indigo-100/75">New here? Follow the Getting started steps below, or press Guide at the top of any page for a short tour.</p>
           </div>
-          <Link to="/projects/new" aria-keyshortcuts="Alt+N" className={primary}>
+          <Link to="/projects/new" aria-keyshortcuts="Alt+N" data-tour="workspace-new-project" className={primary}>
             <Plus size={17} aria-hidden="true" /> New project
             <kbd aria-hidden="true" className="ml-1 hidden rounded border border-white/25 bg-black/10 px-1.5 py-0.5 font-sans text-[11px] sm:inline">Alt N</kbd>
           </Link>
         </div>
         {query.isSuccess && (
-          <dl className="grid grid-cols-3 gap-px border-t border-indigo-900 bg-indigo-900/75">
+          <dl data-tour="workspace-stats" className="grid grid-cols-3 gap-px border-t border-indigo-900 bg-indigo-900/75">
             {stats.map(([label, value, Icon]) => (
               <div key={label} className="relative min-w-0 bg-slate-900 px-3 py-4 sm:px-6 lg:px-8">
                 <span aria-hidden="true" className="absolute top-3 right-3 hidden size-8 place-items-center rounded-lg bg-indigo-950/70 text-indigo-300 sm:grid">
@@ -184,8 +186,12 @@ export function WorkspaceOverviewPage({ session, onRefresh, onExpire }) {
         )}
       </header>
 
+      {!query.isPending && !expired && (
+        <GettingStartedPanel projectId={latest?.id} projectName={latest?.name} hasProjects={projects.length > 0} />
+      )}
+
       <div className={recent.length ? 'grid items-start gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(15rem,1fr)]' : ''}>
-        <section aria-labelledby="recent-projects-heading" className={panel}>
+        <section aria-labelledby="recent-projects-heading" data-tour="workspace-recent" className={panel}>
           <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-5 py-4">
             <h2 id="recent-projects-heading" className="font-semibold text-white">Recent projects</h2>
             <Link to="/projects" className={`inline-flex items-center gap-1.5 rounded text-sm font-medium text-indigo-200 hover:underline ${focus}`}>

@@ -515,7 +515,7 @@ describe('ProjectEditorPage', () => {
     await renderWorkspace('/projects/p-1?tab=executions')
 
     await vi.waitFor(() => {
-      expect(container.textContent).toContain('Sandbox execution policy')
+      expect(container.textContent).toContain('Running generated tests is disabled')
       expect(container.textContent).toContain('Execution Runs')
       expect(container.querySelector('[data-testid="trigger-new-run-btn"]')).not.toBeNull()
     })

@@ -93,7 +93,7 @@ Base path: `/api/v1/projects/{project_id}/reports`
 - Query Parameters:
   - `status`: `ALL` | `COMPLETED` | `ACTIVE` | `QUEUED` | `RUNNING` | `FAILED` | `TIMEOUT` | `CANCELLED`
   - `strategy`: `ALL` | `L1` | `L2` | `L3` | `L4` | `L5`
-  - `model`: `ALL` or substring match on LLM model identifier
+  - `model`: `ALL` or exact trimmed case-insensitive match on LLM model identifier
   - `quality`: `ALL` | `ONLY_PASSING` | `HAS_FAILURES` | `HIGH_COVERAGE`
   - `search`: Substring search across `suite_name`, `id`, `dataset_name`, `source_name`, `function_name`, `model`, `provider`
   - `sort_by`: `date` | `pass_rate` | `coverage` | `mutation` | `duration` | `suite_name`
@@ -103,20 +103,33 @@ Base path: `/api/v1/projects/{project_id}/reports`
 ### 3. Export Sanitized Runs CSV (`FR-RPT-005`)
 `GET /api/v1/projects/{project_id}/reports/exports/runs.csv`
 
-- Optional filters: `status`, `strategy`, `model`, `search`.
-- Response: `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="project-<id>-runs.csv"`, `\r\n` line endings).
+- Optional filters: exactly the run filter set of **7. Run history** (`experiment_id`, `snapshot_id`, `status`, `strategy`, `provider`, `model`, `function_name`, `from`, `to`; same validation, case rules and AND semantics, one shared implementation), plus `search` (substring across `suite_name`, `id`, `dataset_name`, `source_name`, `function_name`, `model`, `provider`). Pagination (`limit`/`offset`) does not apply: the file holds every matching run, newest first.
+- For the same filters the CSV holds the same runs as `/history` (FR-RPT-003/005). Runs recorded only through the report API have no experiment, so they are included only when no `experiment_id` filter is set.
+- **Changed (S7 follow-up):** `status` accepts only `QUEUED|RUNNING|COMPLETED|FAILED|TIMEOUT|CANCELLED` (case-insensitive); the old `ALL`/`ACTIVE` values now return `422` — omit `status` for all runs. `model` is a case-insensitive **exact** match (was substring), like `/history`.
+- Errors: `401`; `404 NOT_FOUND` (missing/foreign project); `422 INPUT_INVALID` with `fields.status|strategy|from|to` (same messages as `/history`). Frontend should send the same filter values it sends to `/history` and show `fields` errors beside the filter controls.
+- Response: `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="project-<id>-runs.csv"`, `\r\n` line endings). CORS exposes `Content-Disposition` (and `X-Total-Count`), so a cross-origin frontend can read the filename from the response headers.
 - Includes full provenance columns (`project_id`, `snapshot_id`, `snapshot_sha256`, `source_sha256`, `dataset_sha256`, `strategy`, `prompt_version`, `prompt_sha256`, `provider`, `model`), metric state fidelity (`"0.0"` vs `"N/A"` vs `"FAILED"` vs `"TIMEOUT"`), `redact_secrets()` scrubbing, and spreadsheet formula neutralization (prefixing `'` when `cell.lstrip()` starts with `=`, `+`, `-`, `@` or raw `cell` starts with `\t` or `\r`, while leaving genuine numeric `int`/`float` cells unprefixed).
 
 ### 4. Export Sanitized Strategy Comparison CSV (`FR-RPT-005`)
 `GET /api/v1/projects/{project_id}/reports/exports/strategy-comparison.csv`
 
-- Response: `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="project-<id>-strategy-comparison.csv"`).
+- Optional filters: `snapshot_id`, `experiment_id`, `snapshot_ids` (repeatable UUID query params; combined by intersection), `model` (exact trimmed case-insensitive match, or `ALL`), `baseline_strategy` (`L1`–`L5`, defaults to `L1`; recomputes `baseline_coverage_delta` and `baseline_mutation_delta` relative to `baseline_strategy` before applying `strategies`), and `strategies` (`L1`–`L5`, repeatable or comma-separated; filters exported rows after baseline delta calculation).
+- Errors: `401`; `404 NOT_FOUND` (missing/foreign project, experiment, or snapshot); `422 INPUT_INVALID` (`baseline_strategy` or `strategies` outside `L1`–`L5`). An experiment or intersection with zero matching runs returns `200 OK` with header-only CSV.
+- Response: `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="project-<id>-strategy-comparison.csv"`; exposed through CORS like `runs.csv`).
 - Includes full provenance columns (`project_id`, `snapshot_id`, `snapshot_sha256`, `source_sha256`, `dataset_sha256`, `strategy`, `prompt_version`, `prompt_sha256`, `provider`, `model`), baseline deltas, and `comparability_status` (`COMPATIBLE` | `CAUTION` | `INCOMPARABLE`).
 
 ### 5. Delete Run Result (`FR-RPT-006`)
 `DELETE /api/v1/projects/{project_id}/reports/runs/{run_id}`
 
-- Verifies project ownership (`404`), validates any referenced `artifact_relpath` inside `settings.artifact_dir` (`resolved.is_relative_to(artifact_root)` and `not candidate.is_symlink()`, returning `403 ACCESS_DENIED` on traversal or symlink), unlinks the artifact file, deletes the run record and associated metric/review rows, records `AuditEvent("report.result_deleted")`, and returns the freshly recomputed `ReportSummaryOutput` (`200 OK`).
+- Verifies project ownership (`404`), validates any referenced `artifact_relpath` inside `settings.artifact_dir` (`resolved.is_relative_to(artifact_root)` and `not candidate.is_symlink()`, returning `403 ACCESS_DENIED` on traversal or symlink before mutating DB), enqueues referenced artifact paths into `artifact_cleanup_outbox` for durable worker/Beat removal, deletes the run record and associated metric/review rows, records `AuditEvent("report.result_deleted")`, and returns the freshly recomputed `ReportSummaryOutput` (`200 OK`).
+- Active runs are refused (UC-13 exception flow, SRS 3.13): a run whose status is `QUEUED` or `RUNNING` returns `409 RUN_INVALID_STATE` with `fields.status` = the current status. Nothing is deleted, no file is touched and no audit event is written.
+
+| Status | code | When | Frontend should |
+|---|---|---|---|
+| 401 | — | missing/expired token | refresh, retry once, else go to login |
+| 403 | ACCESS_DENIED | artifact path escapes the artifact dir or is a symlink | show "Result cannot be deleted safely" |
+| 404 | NOT_FOUND | project or run missing or not owned | show "Result not found" and refresh the list |
+| 409 | RUN_INVALID_STATE | run is `QUEUED` or `RUNNING` | show "This run is still in progress; cancel it or wait until it ends", keep the row; hide/disable delete for active runs |
 
 ---
 
@@ -134,13 +147,13 @@ Base path: `/api/v1/projects/{project_id}/reports`
 - Errors: `401`; `404 NOT_FOUND` (foreign project); `422 INPUT_INVALID` with `fields.status|strategy|from|to|limit|offset`. No match -> `200 []` with `X-Total-Count: 0`.
 
 ### 8. Comparable L1-L5 strategy summary (`FR-EVL-006`, `FR-RPT-004`, #61)
-`GET /api/v1/projects/{project_id}/reports/strategy-summary?snapshot_id=<uuid?>` -> `200`
-`{project_id, snapshot_id, methodology, total_runs, groups: [{provider, model, function_name, status, reasons, condition_keys, strategies_with_valid_samples, strategies: [{strategy, runs, completed_runs, metrics: [{metric, unit, valid_samples, excluded, mean, min, max, pooled_numerator, pooled_denominator, pooled_value}]}]}]}`.
+`GET /api/v1/projects/{project_id}/reports/strategy-summary?snapshot_id=<uuid?>&experiment_id=<uuid?>&snapshot_ids=<uuid?...>` -> `200`
+`{project_id, snapshot_id, experiment_id, snapshot_ids, methodology, total_runs, provenance_conditions, missing_provenance_fields, groups: [{provider, model, function_name, status, reasons, condition_keys, provenance_conditions, missing_provenance_fields, strategies_with_valid_samples, strategies: [{strategy, runs, completed_runs, metrics: [{metric, unit, valid_samples, excluded, mean, min, max, pooled_numerator, pooled_denominator, pooled_value}]}]}]}`.
 - Groups are one model and one target function. Metrics: `syntax_validity`, `line_coverage`, `branch_coverage`, `mutation_score`, `assertion_quality` (all percent).
-- Values are pooled only when every run in the group shares the same measurement conditions (source SHA-256, dataset SHA-256, frozen generation parameters; `condition_keys`). Otherwise `status = INCOMPARABLE`, `mean`/`min`/`max`/`pooled_*` are `null` and `reasons` explains; sample counts stay visible.
+- Values are pooled only when every run in the group shares the same measurement conditions (source SHA-256, dataset SHA-256, sorted `frozen_selected_rows`, frozen generation parameters; `condition_keys`) and required provenance is present. Mixed conditions return `status = INCOMPARABLE` (`mean`/`min`/`max`/`pooled_*` are `null`, sample counts stay visible).
 - `valid_samples` counts `MEASURED` records. `excluded` counts the rest by reason: `N/A`, `FAILED`, `TIMEOUT`, `NOT_EVALUATED`. `mean` averages run values, `min`/`max` give the sample range, `pooled_value = sum(numerator) / sum(denominator) x 100` (only when every sample has both).
-- `status = INSUFFICIENT_EVIDENCE` when fewer than two strategies have valid samples. The API never ranks strategies or names a winner; coverage is not presented as absolute quality.
-- Errors: `401`; `404 NOT_FOUND` for a missing/foreign project or snapshot. No runs -> `groups: []`.
+- `status = INSUFFICIENT_EVIDENCE` when fewer than two strategies have valid samples or when provenance fields (`source_sha256`, `dataset_sha256`, `frozen_parameters`, `metric_records.provenance`) are missing. The API never ranks strategies or names a winner; coverage is not presented as absolute quality.
+- Errors: `401`; `404 NOT_FOUND` for a missing/foreign project, experiment, or snapshot. No runs -> `groups: []`.
 
 ## Audit, Integrity & Backup Endpoints (`NFR-DAT` / `NFR-OBS`)
 

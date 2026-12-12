@@ -287,9 +287,15 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
   it('displays sandbox security notice indicating untrusted code is disabled', async () => {
     await renderExecutionsManager()
 
-    expect(container.textContent).toContain('Sandbox execution policy')
-    expect(container.textContent).toContain('Untrusted code execution is currently DISABLED')
-    expect(container.textContent).toContain('60s hard timeout')
+    const banner = container.querySelector('[data-tour="executions-banner"]')
+    expect(banner).not.toBeNull()
+    expect(banner.textContent).toContain('Running generated tests is disabled')
+    expect(banner.textContent).toContain('Execution of generated tests is disabled until the sandbox security review passes.')
+    expect(banner.textContent).toContain('Runs you start are recorded with the status BLOCKED')
+    expect(banner.textContent).toContain('Coverage and mutation metrics for these runs show N/A')
+    expect(banner.textContent).not.toMatch(/simulation/i)
+    expect(container.querySelector('[data-tour="executions-trigger"]')).not.toBeNull()
+    expect(container.querySelector('[data-tour="executions-list"]')).not.toBeNull()
   })
 
   it('renders execution runs with status badges and metrics distinguishing zero, N/A, and TIMEOUT', async () => {
@@ -460,6 +466,14 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
   })
 
   it('opens execution detail modal with logs, test cases, and isolation boundaries', async () => {
+    const listItems = mockExecutions.map((item) => ({ ...item, cases: [], logs: [] }))
+    fetchMock.mockImplementation(async (url) => {
+      if (url.endsWith('/api/v1/projects/proj-123/executions/exec-1')) {
+        return { ok: true, json: async () => mockExecutions[0] }
+      }
+      if (url.includes('/api/v1/projects/proj-123/executions')) return { ok: true, json: async () => listItems }
+      return { ok: true, json: async () => [] }
+    })
     await renderExecutionsManager()
 
     const inspectBtn = container.querySelector('[data-testid="inspect-run-btn-exec-1"]')
@@ -469,7 +483,11 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
       inspectBtn.click()
     })
 
-    expect(container.textContent).toContain('Executed Test Cases (2)')
+    // Cases and logs come from GET /executions/{id}, not from the list item (getExecution)
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Executed Test Cases (2)')
+    })
+    expect(fetchMock.mock.calls.some(([url]) => url.endsWith('/executions/exec-1'))).toBe(true)
     expect(container.textContent).toContain('test_sum')
     expect(container.textContent).toContain('test_divide')
     expect(container.textContent).toContain('Sandbox Execution Logs')
@@ -530,7 +548,7 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
     })
 
     await vi.waitFor(() => {
-      expect(container.textContent).toContain('Execution run exec-new-999 started successfully in the queue')
+      expect(container.textContent).toContain('Execution run exec-new-999 was recorded. While the sandbox is disabled it will end as BLOCKED')
     })
 
     const postCall = fetchMock.mock.calls.find(
@@ -1069,7 +1087,7 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
       })
 
       await vi.waitFor(() => {
-        expect(container.textContent).toContain('Execution run exec-deep-1 started successfully')
+        expect(container.textContent).toContain('Execution run exec-deep-1 was recorded.')
       })
       expect(container.querySelector('#generation-run-select')).toBeNull()
     })
@@ -1188,5 +1206,113 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
       expect(container.textContent).toContain('PASSED')
       expect(container.textContent).toContain('abc123sha')
     })
+  })
+
+  it('shows a list fallback with an error when the execution detail request fails', async () => {
+    fetchMock.mockImplementation(async (url) => {
+      if (url.endsWith('/executions/exec-3')) {
+        return { ok: false, status: 404, json: async () => ({ detail: { code: 'NOT_FOUND', message: 'Execution not found' } }) }
+      }
+      if (url.includes('/api/v1/projects/proj-123/executions')) return { ok: true, json: async () => mockExecutions }
+      return { ok: true, json: async () => [] }
+    })
+    await renderExecutionsManager()
+
+    await act(async () => {
+      container.querySelector('[data-testid="inspect-run-btn-exec-3"]').click()
+    })
+
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('This run was not found, or you no longer have access to it.')
+    })
+    expect(container.textContent).toContain('Regression Baseline Suite')
+  })
+
+  it('renders BLOCKED runs with their own badge, explanation and N/A metrics', async () => {
+    const blocked = {
+      ...mockExecutions[2],
+      id: 'exec-blocked',
+      suite_name: 'Blocked Suite',
+      status: 'BLOCKED',
+      metrics: null,
+      error: { stage: 'launch', code: 'SANDBOX_DISABLED', message: 'Sandbox disabled', occurred_at: '2026-11-23T09:00:01Z' },
+    }
+    fetchMock.mockImplementation(async (url) => {
+      if (url.includes('/api/v1/projects/proj-123/executions')) return { ok: true, json: async () => [mockExecutions[0], blocked] }
+      return { ok: true, json: async () => [] }
+    })
+    await renderExecutionsManager()
+
+    const card = container.querySelector('[data-testid="execution-card-exec-blocked"]')
+    const badge = card.querySelector('[data-testid="status-badge-blocked"]')
+    expect(badge).not.toBeNull()
+    expect(badge.textContent).toContain('Blocked')
+    expect(badge.getAttribute('title')).toContain('security review')
+    expect(badge.querySelector('.sr-only').textContent).toContain('Nothing was run')
+    const notice = card.querySelector('[data-testid="blocked-notice-exec-blocked"]')
+    expect(notice.textContent).toContain('nothing was executed')
+    expect(notice.textContent).toContain('SANDBOX_DISABLED')
+    expect(card.textContent).toContain('N/A')
+    expect(card.textContent).not.toContain('Cancel Run')
+
+    await act(async () => {
+      container.querySelector('[data-testid="filter-tab-blocked"]').click()
+    })
+    expect(container.querySelector('[data-testid="execution-card-exec-blocked"]')).not.toBeNull()
+    expect(container.querySelector('[data-testid="execution-card-exec-1"]')).toBeNull()
+  })
+
+  it('handles 503 SERVICE_UNAVAILABLE on trigger: plain message, list refresh and readable FAILED run', async () => {
+    const failedRun = {
+      ...mockExecutions[2],
+      id: 'exec-broker',
+      suite_name: 'Queue Down Suite',
+      status: 'FAILED',
+      metrics: null,
+      error: { stage: 'enqueue', code: 'BROKER_ENQUEUE_FAILED', message: 'enqueue failed', occurred_at: '2026-11-23T09:00:01Z' },
+    }
+    let listCalls = 0
+    let queueDown = false
+    fetchMock.mockImplementation(async (url, options) => {
+      if (url.endsWith('/api/v1/projects/proj-123/executions') && options?.method === 'POST') {
+        queueDown = true
+        return {
+          ok: false,
+          status: 503,
+          json: async () => ({ detail: { code: 'SERVICE_UNAVAILABLE', message: 'Job queue unavailable', fields: {} } }),
+        }
+      }
+      if (url.endsWith('/api/v1/projects/proj-123/executions')) {
+        listCalls += 1
+        return { ok: true, json: async () => (queueDown ? [mockExecutions[0], failedRun] : [mockExecutions[0]]) }
+      }
+      if (url.includes('/generation')) {
+        return { ok: true, json: async () => mockGenerationDashboard }
+      }
+      return { ok: true, json: async () => [] }
+    })
+    await renderExecutionsManager()
+    const callsBefore = listCalls
+
+    await act(async () => {
+      container.querySelector('[data-testid="trigger-new-run-btn"]').click()
+    })
+    await vi.waitFor(() => {
+      expect(container.querySelector('#generation-run-select')).not.toBeNull()
+    })
+    const startBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent.includes('Start Execution'))
+    await act(async () => {
+      startBtn.click()
+    })
+
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('The job queue is unavailable, try again shortly.')
+      expect(container.querySelector('[data-testid="execution-card-exec-broker"]')).not.toBeNull()
+    })
+    expect(listCalls).toBeGreaterThan(callsBefore)
+    expect(container.textContent).not.toContain('Launch Execution Run')
+    const notice = container.querySelector('[data-testid="run-error-notice-exec-broker"]')
+    expect(notice.textContent).toContain('The job queue was unavailable when this run was started')
+    expect(notice.textContent).toContain('BROKER_ENQUEUE_FAILED')
   })
 })

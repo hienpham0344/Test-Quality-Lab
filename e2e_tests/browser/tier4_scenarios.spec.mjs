@@ -18,6 +18,7 @@ import {
   selectDatasetRows,
   setDatasetReference,
   startGenerationAndWait,
+  suppressOnboarding,
   triggerExecutionAndWait,
   uniqueEmail,
   waitForMailpitVerificationToken,
@@ -39,6 +40,8 @@ function getSharedUserCached() {
 
 async function authenticateViaSessionStorage(page, accessToken) {
   await page.addInitScript((token) => {
+    window.localStorage.setItem('tql.onboarding.welcome', 'seen');
+    window.localStorage.setItem('tql.onboarding.autostart', 'off');
     window.sessionStorage.setItem('test-quality-lab:access-token', token);
   }, accessToken);
   await page.goto('/workspace');
@@ -96,30 +99,6 @@ async function navigateProjectSection(page, linkName) {
   await navLink.click();
 }
 
-function parseComparisonCsvTable(csvText) {
-  const cleaned = csvText.replace(/^\uFEFF/, '');
-  const lines = cleaned.split(/\r?\n/);
-  const tableLines = [];
-  let inTable = false;
-  for (const line of lines) {
-    if (line.replace(/^"/, '').startsWith('# Comparability Audit Checks')) {
-      break;
-    }
-    if (!inTable) {
-      if (/^"?Strategy Key"?,/.test(line)) {
-        inTable = true;
-        tableLines.push(line);
-      }
-      continue;
-    }
-    if (line.trim() === '') {
-      break;
-    }
-    tableLines.push(line);
-  }
-  return parseCsv(tableLines.join('\r\n'));
-}
-
 test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
   test('S1: End-to-end handover pipeline from Mailpit signup to filtered CSV export @tier4 @be01 @fe05 @fe06 @fe02 @fe03', async ({
     page,
@@ -129,6 +108,7 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     const email = uniqueEmail('e2e-t4-s1');
 
     // 1. Register via /signup -> verify via Mailpit -> sign in via /login
+    await suppressOnboarding(page);
     await page.goto('/signup');
     await page.getByLabel('Email address', { exact: true }).fill(email);
     await page.getByLabel('Display name (optional)', { exact: true }).fill('Handover QA');
@@ -155,7 +135,7 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     const projectName = `S1 Handover UI ${Date.now()}`;
     await page.getByRole('link', { name: /New project/i }).first().click();
     await page.locator('#edit-project-name').fill(projectName);
-    await page.getByRole('button', { name: /Create project/i }).click();
+    await page.getByRole('button', { name: 'Create project', exact: true }).click();
     await page.waitForURL(/\/projects\/[0-9a-f-]+\/sources\/new/);
     await expect(page.getByRole('navigation', { name: 'Workspace' })).toBeVisible();
     const projectIdMatch = page.url().match(/\/projects\/([^/]+)/);
@@ -179,15 +159,19 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     await page.locator('#csv-paste-textarea').fill(
       'task_id,task_title,description,function_name,input_data,expected_output\n"S1-01","Bộ dữ liệu thử nghiệm 🎯","Kiểm thử tổng ✅",add,"{""a"": 3, ""b"": 4}",7',
     );
-    await page.getByRole('button', { name: 'Parse CSV Text' }).click();
-    await page.getByRole('button', { name: /Validate & Upload Dataset \(1 rows\)/i }).click();
+    await page.getByRole('button', { name: 'Preview pasted CSV' }).click();
+    const s1ImportBtn = page.getByRole('button', { name: /Import dataset \(1 rows\)/i });
+    await expect(s1ImportBtn).toBeVisible();
+    await s1ImportBtn.click();
     await expect(page.getByRole('heading', { name: 'Dataset Snapshot' })).toBeVisible();
 
     await page.getByRole('button', { name: 'Link Reference Source' }).click();
-    await page.locator('#source-id-input').fill(sourceId);
-    await page.locator('#source-revision-input').fill('1');
-    await page.getByRole('button', { name: 'Link Reference & Revalidate' }).click();
-    await expect(page.getByRole('status')).toContainText(/revalidated/i);
+    const s1RefSourceSelect = page.locator('#reference-source-select');
+    await expect(s1RefSourceSelect).toBeVisible();
+    await s1RefSourceSelect.selectOption(sourceId);
+    await page.locator('#reference-revision-select').selectOption('1');
+    await page.getByRole('button', { name: 'Link reference & check rows' }).click();
+    await expect(page.getByRole('status')).toContainText(/Rows were checked again/i);
     await page.getByRole('button', { name: 'Select all valid' }).click();
     await page.getByRole('button', { name: /Save Selection Snapshot \(1\)/i }).click();
     await expect(page.getByText(/Selection snapshot saved/i)).toBeVisible();
@@ -273,11 +257,11 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     await navigateProjectSection(page, 'Results & Reports');
     await page.getByTestId('tab-comparison-btn').click();
     const dlPromise = page.waitForEvent('download');
-    await page.getByTestId('export-comparison-csv-top-btn').click();
+    await page.getByTestId('export-comparison-csv-btn').click();
     const csvText = await readDownloadText(await dlPromise);
     expect(csvText).not.toContain(SECRET_API_KEY);
-    const compCsv = parseComparisonCsvTable(csvText);
-    expect(compCsv.rows.map((r) => r['Strategy Key'])).toEqual(
+    const compCsv = parseCsv(csvText);
+    expect(compCsv.rows.map((r) => r.strategy)).toEqual(
       expect.arrayContaining(['L1', 'L2']),
     );
 
@@ -399,11 +383,11 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
 
     await navigateProjectSection(page, 'Results & Reports');
     await page.getByTestId('tab-comparison-btn').click();
-    await expect(page.getByTestId('comparability-status-badge')).toContainText(
-      /Inadvisable|Incomparable/i,
+    await expect(page.getByTestId('comparability-status')).toHaveText('INCOMPARABLE');
+    await expect(page.getByTestId('comparability-reasons')).toContainText(
+      /2 different measurement conditions/i,
     );
-    await page.getByTestId('comparability-toggle-audit-btn').click();
-    await expect(page.getByTestId('comparability-audit-panel')).toBeVisible();
+    await expect(page.getByTestId('strategy-chart-withheld')).toContainText('INCOMPARABLE');
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -563,7 +547,7 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
       }
       await route.continue();
     });
-    await page.route(`**/api/v1/projects/${project.id}/reports/results**`, async (route) => {
+    await page.route(`**/api/v1/projects/${project.id}/reports/**`, async (route) => {
       const authHdr = route.request().headers().authorization;
       if (forceTerminalExpiry || (expiredTokenA && authHdr === `Bearer ${expiredTokenA}`)) {
         await route.fulfill({
@@ -600,7 +584,8 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     );
     await navigateProjectSection(page, 'Results & Reports');
     await expect(page.getByTestId('results-dashboard-page')).toBeVisible();
-    await expect(page.getByText('Showing 1 of 1 runs')).toBeVisible();
+    await expect(page.getByTestId('history-page-range')).toHaveText('Showing 1–1 of 1');
+    await expect(page.getByTestId(`inspect-run-btn-${run.id}`)).toBeVisible();
     expect(refreshCalls).toBe(1);
     expiredTokenA = null;
 
@@ -681,7 +666,7 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     await authenticateViaSessionStorage(page, user.accessToken);
     await openProjectFromWorkspace(page, project.name);
     await navigateProjectSection(page, 'Results & Reports');
-    await expect(page.getByText('Showing 2 of 2 runs')).toBeVisible();
+    await expect(page.getByTestId('history-page-range')).toHaveText('Showing 1–2 of 2');
 
     await apiRequest(`/projects/${project.id}/reports/runs/${runDelete.id}`, {
       method: 'DELETE',
@@ -700,20 +685,17 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     expect(liveCleanup.dry_run).toBe(false);
 
     await page.getByTestId('refresh-results-btn').click();
-    await expect(page.getByText('Showing 1 of 1 runs')).toBeVisible();
+    await expect(page.getByTestId('history-page-range')).toHaveText('Showing 1–1 of 1');
 
     const dlHist = page.waitForEvent('download');
     await page.getByTestId('export-csv-btn').click();
     const histRows = parseCsv(await readDownloadText(await dlHist)).rows;
     expect(histRows).toHaveLength(1);
-    expect(histRows[0].Strategy).toBe('L1');
+    expect(histRows[0].strategy).toBe('L1');
 
     await page.getByTestId('tab-comparison-btn').click();
-    await expect(page.getByTestId('comparison-row-L1')).toContainText('1 runs');
-    const l2Row = page.getByTestId('comparison-row-L2');
-    if ((await l2Row.count()) > 0) {
-      await expect(l2Row).toContainText('0 runs');
-    }
+    await expect(page.getByTestId('strategy-row-L1')).toContainText('1/1 completed');
+    await expect(page.getByTestId('strategy-row-L2')).toHaveCount(0);
 
     await navigateProjectSection(page, 'Executions');
     await page.getByTestId(`inspect-run-btn-${execKeep.id}`).click();
@@ -771,15 +753,19 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     await page.locator('#csv-paste-textarea').fill(
       'task_id,task_title,function_name,input_data,expected_output\n"S6-GOOD","Kiểm_thử_🌟",add,"{""a"": 10, ""b"": 5}",15',
     );
-    await page.getByRole('button', { name: 'Parse CSV Text' }).click();
-    await page.getByRole('button', { name: /Validate & Upload Dataset \(1 rows\)/i }).click();
+    await page.getByRole('button', { name: 'Preview pasted CSV' }).click();
+    const s6ImportBtn = page.getByRole('button', { name: /Import dataset \(1 rows\)/i });
+    await expect(s6ImportBtn).toBeVisible();
+    await s6ImportBtn.click();
     await expect(page.getByRole('heading', { name: 'Dataset Snapshot' })).toBeVisible();
 
     await page.getByRole('button', { name: 'Link Reference Source' }).click();
-    await page.locator('#source-id-input').fill(src.source_id);
-    await page.locator('#source-revision-input').fill(String(src.revision));
-    await page.getByRole('button', { name: 'Link Reference & Revalidate' }).click();
-    await expect(page.getByRole('status')).toContainText(/revalidated/i);
+    const s6RefSourceSelect = page.locator('#reference-source-select');
+    await expect(s6RefSourceSelect).toBeVisible();
+    await s6RefSourceSelect.selectOption(src.source_id);
+    await page.locator('#reference-revision-select').selectOption(String(src.revision));
+    await page.getByRole('button', { name: 'Link reference & check rows' }).click();
+    await expect(page.getByRole('status')).toContainText(/Rows were checked again/i);
     await page.getByRole('button', { name: 'Select all valid' }).click();
     await page.getByRole('button', { name: /Save Selection Snapshot \(1\)/i }).click();
     await expect(page.getByText(/Selection snapshot saved/i)).toBeVisible();
@@ -806,13 +792,12 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     }
 
     await navigateProjectSection(page, 'Results & Reports');
-    await expect(page.getByText('Showing 2 of 2 runs')).toBeVisible();
+    await expect(page.getByTestId('history-page-range')).toHaveText('Showing 1–2 of 2');
     await page.getByTestId('tab-comparison-btn').click();
-    const badge = page.getByTestId('comparability-status-badge');
+    const badge = page.getByTestId('comparability-status');
     await expect(badge).toBeVisible();
-    await expect(badge).toContainText(/Comparable/i);
-    await expect(badge).not.toContainText(/Incomparable|Inadvisable|Insufficient/i);
-    await expect(badge).toHaveText('Fully Comparable Benchmark');
+    await expect(badge).not.toContainText(/INCOMPARABLE|INSUFFICIENT/i);
+    await expect(badge).toHaveText('COMPARABLE');
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

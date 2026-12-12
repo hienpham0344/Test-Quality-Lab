@@ -23,23 +23,45 @@ async function readJson(response) {
   }
 }
 
-async function requestWithHeaders(path, { method = 'GET', body, accessToken, signal } = {}) {
+/**
+ * Sends the request and throws ApiError for a non-2xx response; returns the raw Response otherwise.
+ * `body` is sent as JSON. `rawBody` (a Blob/File) is sent unchanged with `contentType`,
+ * for endpoints that read raw file bytes (e.g. CSV preview/import).
+ */
+async function send(path, { method = 'GET', body, rawBody, contentType, accessToken, signal } = {}) {
   const headers = {}
-  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (rawBody !== undefined) headers['Content-Type'] = contentType || 'application/octet-stream'
+  else if (body !== undefined) headers['Content-Type'] = 'application/json'
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
+  let payload
+  if (rawBody !== undefined) payload = rawBody
+  else if (body !== undefined) payload = JSON.stringify(body)
   const response = await fetch(`${baseUrl}/api/v1${path}`, {
     method,
     headers,
     signal,
     cache: 'no-store',
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: payload,
   })
-  const data = await readJson(response)
   if (!response.ok) {
+    const data = await readJson(response)
     const detail = data?.detail ?? {}
     throw new ApiError(response.status, detail.code ?? null, detail.fields ?? {}, typeof detail === 'string' ? detail : detail.message)
   }
-  return { data, headers: response.headers }
+  return response
+}
+
+async function requestWithHeaders(path, options) {
+  const response = await send(path, options)
+  return { data: await readJson(response), headers: response.headers }
+}
+
+/** File download: the server-built body as a Blob plus the attachment filename (or `fallbackName`). */
+async function requestFile(path, options, fallbackName) {
+  const response = await send(path, options)
+  const disposition = response.headers?.get?.('Content-Disposition') ?? ''
+  const match = /filename="?([^";]+)"?/i.exec(disposition)
+  return { blob: await response.blob(), filename: match ? match[1] : fallbackName }
 }
 
 async function request(path, options) {
@@ -64,6 +86,14 @@ function queryString(params = {}) {
   }
   const text = query.toString()
   return text ? `?${text}` : ''
+}
+
+function isAbortSignal(value) {
+  return Boolean(value && typeof value === 'object' && 'aborted' in value)
+}
+
+function stripAllSentinel(value) {
+  return typeof value === 'string' && value.trim().toUpperCase() === 'ALL' ? undefined : value
 }
 
 function totalFrom(headers, fallback) {
@@ -216,6 +246,26 @@ export async function getProjectHistory(accessToken, projectId, { from, to, limi
 }
 
 // --- UC-05 Datasets & CSV input ---
+/**
+ * FR-CSV-001/002: the server reads the raw CSV file (UTF-8, comma or semicolon) and returns
+ * `{headers, delimiter, row_count, preview_rows: [{row_number, values}]}`. Nothing is saved.
+ * `delimiter` is optional (',' or ';'); omit it to let the server detect it.
+ */
+export function previewDatasetCsv(accessToken, projectId, file, { delimiter } = {}, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/datasets/preview${queryString({ delimiter })}`
+  return request(path, { accessToken, method: 'POST', rawBody: file, contentType: 'text/csv', signal })
+}
+
+/**
+ * FR-CSV-002..004/006: imports the same raw CSV file with `mapping` (canonical field -> CSV header)
+ * and the delimiter returned by preview. Returns dataset revision 1 with per-row statuses and reasons.
+ */
+export function importDatasetCsv(accessToken, projectId, file, { mapping, delimiter } = {}, signal) {
+  const query = queryString({ delimiter, mapping: JSON.stringify(mapping ?? {}) })
+  const path = `/projects/${encodeURIComponent(projectId)}/datasets/import${query}`
+  return request(path, { accessToken, method: 'POST', rawBody: file, contentType: 'text/csv', signal })
+}
+
 export function createDataset(accessToken, projectId, { rows }, signal) {
   return request(`/projects/${projectId}/datasets`, {
     accessToken,
@@ -383,8 +433,12 @@ export async function listExecutions(accessToken, projectId, signal) {
   return data
 }
 
-export function getExecution(accessToken, projectId, executionId, signal) {
-  return request(`/projects/${projectId}/executions/${executionId}`, { accessToken, signal })
+export async function getExecution(accessToken, projectId, executionId, signal) {
+  const data = await request(`/projects/${projectId}/executions/${executionId}`, { accessToken, signal })
+  if (!data || typeof data !== 'object' || Array.isArray(data) || typeof data.id !== 'string') {
+    throw new Error('Invalid execution response')
+  }
+  return data
 }
 
 export function triggerExecution(
@@ -413,36 +467,6 @@ export function cancelExecution(accessToken, projectId, executionId, { reason } 
     body: {
       reason: reason || 'Cancelled by user',
     },
-    signal,
-  })
-}
-
-// --- UC-10 Evaluation results and assertion reviews (FE-06) ---
-export function getRunEvaluation(accessToken, projectId, runId, { executionId } = {}, signal) {
-  const project = encodeURIComponent(projectId)
-  const run = encodeURIComponent(runId)
-  return request(`/projects/${project}/evaluations/runs/${run}${queryString({ execution_id: executionId })}`, {
-    accessToken,
-    signal,
-  })
-}
-
-export function getAssertionReviews(accessToken, projectId, runId, signal) {
-  const project = encodeURIComponent(projectId)
-  const run = encodeURIComponent(runId)
-  return request(`/projects/${project}/evaluations/runs/${run}/assertion-reviews`, {
-    accessToken,
-    signal,
-  })
-}
-
-export function upsertAssertionReviews(accessToken, projectId, runId, reviews, signal) {
-  const project = encodeURIComponent(projectId)
-  const run = encodeURIComponent(runId)
-  return request(`/projects/${project}/evaluations/runs/${run}/assertion-reviews`, {
-    accessToken,
-    method: 'PUT',
-    body: { reviews },
     signal,
   })
 }
@@ -492,8 +516,12 @@ export function getExperimentSnapshot(accessToken, projectId, experimentId, snap
 }
 
 // --- UC-11 Results dashboard, history and filters (S7, FR-RPT-001/002/003) ---
+function reportsPath(projectId) {
+  return `/projects/${encodeURIComponent(projectId)}/reports`
+}
+
 export async function getProjectRunCount(accessToken, projectId, signal) {
-  const data = await request(`/projects/${encodeURIComponent(projectId)}/reports/summary`, { accessToken, signal })
+  const data = await request(`${reportsPath(projectId)}/summary`, { accessToken, signal })
   if (!Number.isInteger(data?.total_runs) || data.total_runs < 0) throw new Error('Invalid report run count')
   return data.total_runs
 }
@@ -504,30 +532,170 @@ export async function getProjectRunCount(accessToken, projectId, signal) {
  * Errors are thrown; there is no silent fallback to other data.
  */
 export async function getProjectResults(accessToken, projectId, signal) {
-  const data = await request(`/projects/${encodeURIComponent(projectId)}/reports/results`, { accessToken, signal })
+  const data = await request(`${reportsPath(projectId)}/results`, { accessToken, signal })
   if (!data || !Array.isArray(data.runs)) throw new Error('Invalid results response')
   return data
 }
 
-export async function getStrategySummary(
-  accessToken,
-  projectId,
-  { snapshotId, experimentId, snapshotIds } = {},
-  signal,
-) {
-  const normalizedSnapshotId =
-    typeof snapshotId === 'string' && snapshotId.trim().toUpperCase() === 'ALL' ? undefined : snapshotId
-  const normalizedExperimentId =
-    typeof experimentId === 'string' && experimentId.trim().toUpperCase() === 'ALL' ? undefined : experimentId
-  const data = await request(
-    `/projects/${encodeURIComponent(projectId)}/reports/strategy-summary${queryString({
-      snapshot_id: normalizedSnapshotId,
-      experiment_id: normalizedExperimentId,
-      snapshot_ids: snapshotIds,
-    })}`,
-    { accessToken, signal },
-  )
-  if (!data || !Array.isArray(data.groups)) throw new Error('Invalid strategy summary response')
+/** FR-RPT-001: planned vs actual runs, counts per status, UNCONFIRMED jobs and the position of every run. */
+export async function getReportProgress(accessToken, projectId, { snapshotId } = {}, signal) {
+  const data = await request(`${reportsPath(projectId)}/progress${queryString({ snapshot_id: snapshotId })}`, { accessToken, signal })
+  if (!data || !Number.isInteger(data.planned_runs) || !Number.isInteger(data.total_runs) || !data.by_status ||
+    !Array.isArray(data.unconfirmed_jobs) || !Array.isArray(data.runs)) {
+    throw new Error('Invalid progress response')
+  }
   return data
 }
 
+/**
+ * FR-RPT-003: one page of the owner's run history, newest first; `total` comes from `X-Total-Count`.
+ * Filters: experimentId, snapshotId, status, strategy, provider, model, functionName, from, to, limit (1-200), offset.
+ */
+export async function getReportHistory(accessToken, projectId, filters = {}, signal) {
+  const { experimentId, snapshotId, status, strategy, provider, model, functionName, from, to, limit, offset } = filters
+  const query = queryString({
+    experiment_id: experimentId, snapshot_id: snapshotId, status, strategy, provider, model,
+    function_name: functionName, from, to, limit, offset,
+  })
+  const { data, headers } = await requestWithHeaders(`${reportsPath(projectId)}/history${query}`, { accessToken, signal })
+  if (!Array.isArray(data)) throw new Error('Invalid history response')
+  return { items: data, total: totalFrom(headers, data.length) }
+}
+
+/**
+ * FR-EVL-006 / FR-RPT-004: comparable L1-L5 summary per model and function. The server never ranks strategies.
+ * Accepts either a string `snapshotId` or an options object `{ snapshotId, experimentId, snapshotIds }`.
+ */
+export async function getStrategySummary(accessToken, projectId, snapshotIdOrOpts, maybeSignal) {
+  let opts = {}
+  let signal = maybeSignal
+  if (typeof snapshotIdOrOpts === 'string') {
+    opts = { snapshotId: snapshotIdOrOpts }
+  } else if (isAbortSignal(snapshotIdOrOpts)) {
+    signal = snapshotIdOrOpts
+  } else if (snapshotIdOrOpts && typeof snapshotIdOrOpts === 'object') {
+    opts = snapshotIdOrOpts
+  }
+  const normalizedSnapshotId = stripAllSentinel(opts.snapshotId)
+  const normalizedExperimentId = stripAllSentinel(opts.experimentId)
+  const query = queryString({
+    snapshot_id: normalizedSnapshotId,
+    experiment_id: normalizedExperimentId,
+    snapshot_ids: opts.snapshotIds,
+  })
+  const data = await request(`${reportsPath(projectId)}/strategy-summary${query}`, { accessToken, signal })
+  if (!data || !Array.isArray(data.groups)) {
+    throw new Error('Invalid strategy summary response')
+  }
+  return data
+}
+
+/**
+ * FR-RPT-005: server-built, formula-safe runs CSV, filtered with the same rules as `/reports/history`
+ * (plus `search`). Omit `status` for all runs; `ALL` is rejected. Returns { blob, filename }.
+ */
+export function downloadRunsCsv(accessToken, projectId, filters = {}, signal) {
+  const { experimentId, snapshotId, status, strategy, provider, model, functionName, from, to, search } = filters
+  const query = queryString({
+    experiment_id: experimentId, snapshot_id: snapshotId, status, strategy, provider, model,
+    function_name: functionName, from, to, search,
+  })
+  return requestFile(`${reportsPath(projectId)}/exports/runs.csv${query}`, { accessToken, signal }, `project-${projectId}-runs.csv`)
+}
+
+/**
+ * FR-RPT-005: server-built, formula-safe strategy comparison CSV. Returns { blob, filename }.
+ * Supports both 3-arg `(accessToken, projectId, signal)` and 4-arg `(accessToken, projectId, opts, signal)`.
+ */
+export function downloadStrategyComparisonCsv(accessToken, projectId, optsOrSignal, maybeSignal) {
+  const signal = isAbortSignal(optsOrSignal) ? optsOrSignal : maybeSignal
+  const opts = !isAbortSignal(optsOrSignal) && optsOrSignal && typeof optsOrSignal === 'object' ? optsOrSignal : {}
+  const query = queryString({
+    snapshot_id: stripAllSentinel(opts.snapshotId),
+    experiment_id: stripAllSentinel(opts.experimentId),
+    snapshot_ids: opts.snapshotIds,
+    model: stripAllSentinel(opts.model),
+    baseline_strategy: opts.baselineStrategy,
+    strategies: opts.strategies,
+  })
+  return requestFile(
+    `${reportsPath(projectId)}/exports/strategy-comparison.csv${query}`,
+    { accessToken, signal },
+    `project-${projectId}-strategy-comparison.csv`,
+  )
+}
+
+/** FR-RPT-006: deletes one run's response, artifact and metrics; returns the recomputed report summary. */
+export function deleteReportRun(accessToken, projectId, runId, signal) {
+  return request(`${reportsPath(projectId)}/runs/${encodeURIComponent(runId)}`, { accessToken, method: 'DELETE', signal })
+}
+
+// --- UC-10 Quality evaluation and assertion reviews (S6, FE-06, FR-EVL-001..007, NFR-REP-001) ---
+function evaluationsPath(projectId) {
+  return `/projects/${encodeURIComponent(projectId)}/evaluations`
+}
+
+function assertRunEvaluation(data) {
+  if (!data || typeof data.run_id !== 'string' || !Array.isArray(data.metric_records)) {
+    throw new Error('Invalid run evaluation response')
+  }
+  return data
+}
+
+/**
+ * Persisted evaluation of one generation run. 404 NOT_FOUND: the run is not evaluated yet, or not owned.
+ * Supports both `(accessToken, projectId, runId, signal)` and `(accessToken, projectId, runId, { executionId }, signal)`.
+ */
+export async function getRunEvaluation(accessToken, projectId, runId, optsOrSignal, maybeSignal) {
+  const signal = isAbortSignal(optsOrSignal) ? optsOrSignal : maybeSignal
+  const opts = !isAbortSignal(optsOrSignal) && optsOrSignal && typeof optsOrSignal === 'object' ? optsOrSignal : {}
+  const path = `${evaluationsPath(projectId)}/runs/${encodeURIComponent(runId)}${queryString({ execution_id: opts.executionId })}`
+  return assertRunEvaluation(await request(path, { accessToken, signal }))
+}
+
+export function getAssertionReviews(accessToken, projectId, runId, signal) {
+  const path = `${evaluationsPath(projectId)}/runs/${encodeURIComponent(runId)}/assertion-reviews`
+  return request(path, { accessToken, signal })
+}
+
+export function upsertAssertionReviews(accessToken, projectId, runId, reviews, signal) {
+  const path = `${evaluationsPath(projectId)}/runs/${encodeURIComponent(runId)}/assertion-reviews`
+  return request(path, {
+    accessToken,
+    method: 'PUT',
+    body: { reviews },
+    signal,
+  })
+}
+
+/**
+ * Evaluates a run with static AST analysis only (no code is executed). Without a payload the backend resolves
+ * the run status, generated code and source hash from the owned generation run.
+ */
+export async function evaluateRun(accessToken, projectId, runId, payload, signal) {
+  const path = `${evaluationsPath(projectId)}/runs/${encodeURIComponent(runId)}/evaluate`
+  return assertRunEvaluation(await request(path, { accessToken, method: 'POST', body: payload ?? undefined, signal }))
+}
+
+/** FR-EVL-005: recomputes the snapshot-level generation success metric from the evaluated runs. */
+export async function computeSnapshotGenerationSuccess(accessToken, projectId, snapshotId, signal) {
+  const path = `${evaluationsPath(projectId)}/snapshots/${encodeURIComponent(snapshotId)}/generation-success`
+  const data = await request(path, { accessToken, method: 'POST', signal })
+  if (!data || typeof data.metric !== 'object' || data.metric === null) throw new Error('Invalid generation success response')
+  return data
+}
+
+// --- Audit trail and integrity (SRS §4.8, NFR-OBS-001, NFR-DAT) ---
+/** The signed-in user's own audit events, newest first. `from`/`to`: YYYY-MM-DD or ISO 8601; `limit` 1..200. */
+export async function listAuditEvents(accessToken, { action, from, to, limit, offset } = {}, signal) {
+  const data = await request(`/audit-events${queryString({ action, from, to, limit, offset })}`, { accessToken, signal })
+  if (!Array.isArray(data)) throw new Error('Invalid audit events response')
+  return data
+}
+
+/** Recomputes the SHA-256 digests of the project's stored records and artifacts (read-only). */
+export async function verifyProjectIntegrity(accessToken, projectId, signal) {
+  const data = await request(`/projects/${encodeURIComponent(projectId)}/audit/integrity`, { accessToken, signal })
+  if (!data || typeof data.ok !== 'boolean' || !Array.isArray(data.violations)) throw new Error('Invalid integrity response')
+  return data
+}

@@ -4,47 +4,27 @@
 
 export const RUN_LIMIT = 1000
 
+/**
+ * Prompt strategy levels L1-L5. SRS TBD-04: no official template is approved for any level, so the
+ * levels carry neutral labels only (no technique names are attached to them).
+ */
+function level(code, index, badgeClass) {
+  return {
+    id: code,
+    code,
+    name: code,
+    label: code,
+    description: `Prompt strategy level ${index} (official template not approved yet, TBD-04)`,
+    badgeClass,
+  }
+}
+
 export const STRATEGY_TAXONOMY = {
-  L1: {
-    id: 'L1',
-    code: 'L1',
-    name: 'L1: Zero-shot',
-    label: 'Zero-shot',
-    description: 'Direct prompt instruction without demonstration examples',
-    badgeClass: 'border-blue-500/40 bg-blue-500/10 text-blue-300',
-  },
-  L2: {
-    id: 'L2',
-    code: 'L2',
-    name: 'L2: Few-shot',
-    label: 'Few-shot',
-    description: 'In-context demonstration examples showing expected behavior',
-    badgeClass: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
-  },
-  L3: {
-    id: 'L3',
-    code: 'L3',
-    name: 'L3: Chain-of-thought',
-    label: 'Chain-of-thought',
-    description: 'Step-by-step reasoning prompts breaking down complex logic',
-    badgeClass: 'border-purple-500/40 bg-purple-500/10 text-purple-300',
-  },
-  L4: {
-    id: 'L4',
-    code: 'L4',
-    name: 'L4: Self-consistency',
-    label: 'Self-consistency',
-    description: 'Multiple reasoning generation paths with majority vote consensus',
-    badgeClass: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
-  },
-  L5: {
-    id: 'L5',
-    code: 'L5',
-    name: 'L5: Hybrid',
-    label: 'Hybrid',
-    description: 'Combined iterative refinement and multi-prompt strategies',
-    badgeClass: 'border-rose-500/40 bg-rose-500/10 text-rose-300',
-  },
+  L1: level('L1', 1, 'border-blue-500/40 bg-blue-500/10 text-blue-300'),
+  L2: level('L2', 2, 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'),
+  L3: level('L3', 3, 'border-purple-500/40 bg-purple-500/10 text-purple-300'),
+  L4: level('L4', 4, 'border-amber-500/40 bg-amber-500/10 text-amber-300'),
+  L5: level('L5', 5, 'border-rose-500/40 bg-rose-500/10 text-rose-300'),
 }
 
 export const ALL_STRATEGY_KEYS = ['L1', 'L2', 'L3', 'L4', 'L5']

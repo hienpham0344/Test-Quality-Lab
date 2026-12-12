@@ -114,7 +114,7 @@ describe('ExperimentMatrixPreview component (Sprint 3 / UC-06 / #69)', () => {
     const firstRow = get('[data-testid="plan-run-row-1"]')
     expect(firstRow.textContent).toContain('parse_tokens')
     expect(firstRow.textContent).toContain('gpt-4o')
-    expect(firstRow.textContent).toContain('L1: Zero-shot')
+    expect(firstRow.textContent).toContain('L1')
     expect(firstRow.textContent).toContain('#1 of 2')
     expect(firstRow.textContent).toContain('Planned')
 
@@ -150,7 +150,7 @@ describe('ExperimentMatrixPreview component (Sprint 3 / UC-06 / #69)', () => {
     // 2 functions * 2 models * 1 strategy (L3) * 2 repeats = 8 runs
     const rows = getAll('tbody tr')
     expect(rows).toHaveLength(8)
-    expect(rows[0].textContent).toContain('L3: Chain-of-thought')
+    expect(rows[0].textContent).toContain('L3')
   })
 
   it('paginates planned runs when list exceeds PAGE_SIZE (25)', async () => {

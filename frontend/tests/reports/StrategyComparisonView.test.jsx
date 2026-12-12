@@ -7,94 +7,46 @@ import { StrategyComparisonView } from '../../src/features/reports/StrategyCompa
 let container
 let root
 
-const snapshotRuns = [
-  {
-    id: 'run-s1-l1',
-    snapshot_id: 'snap-11111111',
-    dataset_id: 'ds-1',
-    dataset_name: 'HumanEval',
-    dataset_revision: 1,
-    dataset_sha256: 'a'.repeat(64),
-    source_sha256: 'b'.repeat(64),
-    frozen_parameters: { temperature: 0 },
-    condition_key: 'cond-1',
-    model: 'GPT-4o',
-    strategy: 'L1: Zero-shot',
-    status: 'COMPLETED',
-    total_cases: 10,
-    completed_cases: 10,
-    passed_cases: 8,
-    metrics: { coverage: 75.0, mutation_score: 70.0, assertion_score: 80.0 },
-    duration_ms: 10000,
-  },
-  {
-    id: 'run-s1-l2',
-    snapshot_id: 'snap-11111111',
-    dataset_id: 'ds-1',
-    dataset_name: 'HumanEval',
-    dataset_revision: 1,
-    dataset_sha256: 'a'.repeat(64),
-    source_sha256: 'b'.repeat(64),
-    frozen_parameters: { temperature: 0 },
-    condition_key: 'cond-1',
-    model: 'GPT-4o',
-    strategy: 'L2: Few-shot',
-    status: 'COMPLETED',
-    total_cases: 10,
-    completed_cases: 10,
-    passed_cases: 9,
-    metrics: { coverage: 85.0, mutation_score: 80.0, assertion_score: 90.0 },
-    duration_ms: 12000,
-  },
-  {
-    id: 'run-s2-l1',
-    snapshot_id: 'snap-22222222',
-    dataset_id: 'ds-1',
-    dataset_name: 'HumanEval',
-    dataset_revision: 2,
-    dataset_sha256: 'c'.repeat(64),
-    source_sha256: 'b'.repeat(64),
-    frozen_parameters: { temperature: 0.7 },
-    condition_key: 'cond-2',
-    model: 'Claude 3.5 Sonnet',
-    strategy: 'L1: Zero-shot',
-    status: 'COMPLETED',
-    total_cases: 10,
-    completed_cases: 10,
-    passed_cases: 7,
-    metrics: { coverage: 70.0, mutation_score: 60.0, assertion_score: 75.0 },
-    duration_ms: 11000,
-  },
-  {
-    id: 'run-s2-l2',
-    snapshot_id: 'snap-22222222',
-    dataset_id: 'ds-1',
-    dataset_name: 'HumanEval',
-    dataset_revision: 2,
-    dataset_sha256: 'c'.repeat(64),
-    source_sha256: 'b'.repeat(64),
-    frozen_parameters: { temperature: 0.7 },
-    condition_key: 'cond-2',
-    model: 'Claude 3.5 Sonnet',
-    strategy: 'L2: Few-shot',
-    status: 'COMPLETED',
-    total_cases: 10,
-    completed_cases: 10,
-    passed_cases: 8,
-    metrics: { coverage: 80.0, mutation_score: 72.0, assertion_score: 85.0 },
-    duration_ms: 13000,
-  },
-]
+const cell = (metric, mean, extra = {}) => ({
+  metric, unit: 'percent', valid_samples: mean === null ? 0 : 2, excluded: {}, mean,
+  min: mean, max: mean, pooled_numerator: null, pooled_denominator: null, pooled_value: null, ...extra,
+})
 
-const snapshots = [
-  { id: 'snap-11111111', dataset_name: 'HumanEval', dataset_revision: 1 },
-  { id: 'snap-22222222', dataset_name: 'HumanEval', dataset_revision: 2 },
-]
+const row = (strategy, coverage, mutation) => ({
+  strategy, runs: 2, completed_runs: 2, metrics: [cell('line_coverage', coverage), cell('mutation_score', mutation)],
+})
 
-function setSelectValue(selectEl, value) {
-  const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, 'value').set
-  nativeSetter.call(selectEl, value)
-  selectEl.dispatchEvent(new Event('change', { bubbles: true }))
+const comparable = {
+  provider: 'groq', model: 'model-a', function_name: 'add', status: 'COMPARABLE', reasons: [], condition_keys: ['k1'],
+  strategies_with_valid_samples: ['L1', 'L2'],
+  // L2 has the higher values on purpose: nothing may mark it as better.
+  strategies: [row('L1', 0, 40), row('L2', 90, 95)],
+}
+
+const incomparable = {
+  provider: 'groq', model: 'model-b', function_name: 'add', status: 'INCOMPARABLE',
+  reasons: ['Runs differ in source SHA-256'], condition_keys: ['k1', 'k2'], strategies_with_valid_samples: ['L1', 'L3'],
+  strategies: [
+    { strategy: 'L1', runs: 1, completed_runs: 1, metrics: [cell('line_coverage', null, { valid_samples: 1, excluded: { TIMEOUT: 1 } })] },
+    { strategy: 'L3', runs: 1, completed_runs: 1, metrics: [cell('line_coverage', null, { valid_samples: 1, excluded: { FAILED: 1, 'N/A': 2 } })] },
+  ],
+}
+
+const insufficient = {
+  provider: 'openrouter', model: 'model-c', function_name: 'sub', status: 'INSUFFICIENT_EVIDENCE', reasons: [],
+  condition_keys: ['k3'], strategies_with_valid_samples: ['L1'],
+  strategies: [
+    { strategy: 'L1', runs: 1, completed_runs: 1, metrics: [cell('line_coverage', 55.5)] },
+    { strategy: 'L4', runs: 1, completed_runs: 0, metrics: [cell('line_coverage', null, { excluded: { NOT_EVALUATED: 1 } })] },
+  ],
+}
+
+const summary = {
+  project_id: 'p1',
+  snapshot_id: null,
+  methodology: 'Per-run metric values are pooled only within one model.',
+  total_runs: 9,
+  groups: [comparable, incomparable, insufficient],
 }
 
 beforeEach(() => {
@@ -106,123 +58,112 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount())
   container.remove()
-  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
-describe('StrategyComparisonView component (FE-02 & FE-03)', () => {
-  it('resets modelFilter to ALL when Snapshot Scope narrows to a snapshot lacking the selected model', async () => {
-    const capturedBlobs = []
-    const origBlob = global.Blob
-    const origCreate = global.URL.createObjectURL
-    const origRevoke = global.URL.revokeObjectURL
-    class MockBlob {
-      constructor(parts, options) {
-        capturedBlobs.push(parts.join(''))
-        this.parts = parts
-        this.options = options
-      }
-    }
-    global.Blob = MockBlob
-    global.URL.createObjectURL = vi.fn(() => 'blob:mock-url')
-    global.URL.revokeObjectURL = vi.fn()
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+const render = (props) => act(async () => root.render(<StrategyComparisonView {...props} />))
+const get = (selector) => container.querySelector(selector)
+const getAll = (selector) => [...container.querySelectorAll(selector)]
 
-    try {
-      await act(async () => {
-        root.render(
-          <StrategyComparisonView
-            runs={snapshotRuns}
-            projectId="proj-123"
-            snapshots={snapshots}
-          />,
-        )
-      })
+function changeSelect(element, value) {
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(element, value)
+  element.dispatchEvent(new Event('change', { bubbles: true }))
+}
 
-      const modelSelect = container.querySelector('[data-testid="strategy-model-filter"]')
-      const snapSelect = container.querySelector('[data-testid="strategy-snapshot-filter"]')
-      expect(modelSelect).toBeTruthy()
-      expect(snapSelect).toBeTruthy()
+describe('StrategyComparisonView (FR-EVL-006, FR-RPT-004, FE-03, BR-11)', () => {
+  it('shows loading, error and empty states', async () => {
+    await render({ isLoading: true })
+    expect(get('[data-testid="strategy-summary-loading"]')).not.toBeNull()
+    expect(get('[data-tour="reports-comparison"]')).not.toBeNull()
 
-      // Select Claude 3.5 Sonnet (only present in snap-22222222)
-      await act(async () => {
-        setSelectValue(modelSelect, 'Claude 3.5 Sonnet')
-      })
-      expect(modelSelect.value).toBe('Claude 3.5 Sonnet')
-      expect(container.querySelector('[data-testid="comparison-row-L1"]').textContent).toContain('Claude 3.5 Sonnet')
+    const onRetry = vi.fn()
+    await render({ error: { status: 404 }, errorMessage: 'The project or run was not found.', onRetry })
+    expect(get('[data-testid="strategy-summary-error"]').textContent).toContain('The project or run was not found.')
+    await act(async () => get('[data-testid="strategy-summary-error"] button').click())
+    expect(onRetry).toHaveBeenCalledOnce()
 
-      // Narrow snapshot scope to snap-11111111 (only has GPT-4o)
-      await act(async () => {
-        setSelectValue(snapSelect, 'snap-11111111')
-      })
-
-      // modelFilter must reset to ALL and snap-11111111 GPT-4o runs must appear (not 0 runs)
-      expect(modelSelect.value).toBe('ALL')
-      const l1Row = container.querySelector('[data-testid="comparison-row-L1"]')
-      expect(l1Row.textContent).toContain('GPT-4o')
-      expect(l1Row.textContent).not.toContain('Claude 3.5 Sonnet')
-
-      // Exported CSV should reflect Model Filter: ALL and Snapshot Scope: HumanEval rev 1 (snap-111)
-      await act(async () => {
-        container.querySelector('[data-testid="export-comparison-csv-top-btn"]').click()
-      })
-      expect(capturedBlobs[0]).toContain('# Model Filter: ALL')
-      expect(capturedBlobs[0]).toContain('# Snapshot Scope: HumanEval rev 1 (snap-111)')
-    } finally {
-      global.Blob = origBlob
-      global.URL.createObjectURL = origCreate
-      global.URL.revokeObjectURL = origRevoke
-    }
+    await render({ summary: { ...summary, total_runs: 0, groups: [] } })
+    expect(get('[data-testid="strategy-summary-empty"]')).not.toBeNull()
+    expect(get('[data-testid="export-comparison-csv-btn"]').disabled).toBe(true)
   })
 
-  it('auto-shifts baseline on deselection, enforces minimum-1 strategy guard, and resets configuration', async () => {
-    await act(async () => {
-      root.render(
-        <StrategyComparisonView
-          runs={snapshotRuns}
-          projectId="proj-123"
-          snapshots={snapshots}
-        />,
-      )
+  it('shows each group status exactly as the server returns it, with reasons and methodology', async () => {
+    await render({ summary })
+    expect(getAll('[data-testid="comparability-status"]').map((node) => node.textContent))
+      .toEqual(['COMPARABLE', 'INCOMPARABLE', 'INSUFFICIENT_EVIDENCE'])
+    expect(get('[data-testid="comparability-reasons"]').textContent).toContain('Runs differ in source SHA-256')
+    expect(get('[data-testid="strategy-methodology"]').textContent).toContain(summary.methodology)
+  })
+
+  it('never ranks or highlights a strategy even when changing reference strategy', async () => {
+    await render({ summary })
+    await act(async () => changeSelect(get('[data-testid="strategy-baseline-select"]'), 'L2'))
+    const text = container.textContent
+    expect(text).not.toMatch(/\bbest\b|winner|top performer|\bgold\b|award|rank/i)
+    expect(get('[class*="amber-400"], [class*="yellow"], svg.lucide-award, svg.lucide-trophy, svg.lucide-crown')).toBeNull()
+    const firstGroupRows = getAll('[data-testid="strategy-group"]')[0].querySelectorAll('tbody tr')
+    expect([...firstGroupRows].map((tr) => tr.dataset.testid)).toEqual(['strategy-row-L1', 'strategy-row-L2'])
+    expect(new Set([...firstGroupRows].map((tr) => tr.className)).size).toBe(1)
+  })
+
+  it('keeps 0.0, N/A, Not pooled and exclusion reasons distinct', async () => {
+    await render({ summary })
+    const [first, second, third] = getAll('[data-testid="strategy-group"]')
+    const values = (group) => [...group.querySelectorAll('[data-testid="summary-cell-value"]')].map((node) => `${node.dataset.kind}:${node.textContent}`)
+    expect(values(first)).toEqual(['value:0.0%', 'value:40.0%', 'value:90.0%', 'value:95.0%'])
+    expect(values(second)).toEqual(['not_pooled:Not pooled', 'not_pooled:Not pooled'])
+    expect(values(third)).toEqual(['value:55.5%', 'na:N/A'])
+    expect(second.querySelector('[data-testid="excluded-TIMEOUT"]').textContent).toBe('TIMEOUT ×1')
+    expect(second.querySelector('[data-testid="excluded-FAILED"]').textContent).toBe('FAILED ×1')
+    expect(second.querySelector('[data-testid="excluded-N/A"]').textContent).toBe('N/A ×2')
+    expect(third.querySelector('[data-testid="excluded-NOT_EVALUATED"]')).not.toBeNull()
+  })
+
+  it('draws charts only for COMPARABLE groups and withholds them otherwise', async () => {
+    await render({ summary })
+    const [first, second, third] = getAll('[data-testid="strategy-group"]')
+    expect(first.querySelector('[data-testid="strategy-comparison-charts"]')).not.toBeNull()
+    expect(first.querySelector('[data-testid="chart-value-line_coverage-L1"]').textContent).toContain('0.0%')
+    expect(second.querySelector('[data-testid="strategy-comparison-charts"]')).toBeNull()
+    expect(second.querySelector('[data-testid="strategy-chart-withheld"]').textContent).toContain('INCOMPARABLE')
+    expect(third.querySelector('[data-testid="strategy-chart-withheld"]').textContent).toContain('INSUFFICIENT_EVIDENCE')
+  })
+
+  it('filters displayed groups and strategies via neutral controls and forwards 1:1 options on CSV export (FE-03)', async () => {
+    const onExportCsv = vi.fn()
+    await render({ summary, onExportCsv })
+
+    // Default export forwards undefined model, L1 baseline, and all L1..L5 strategies
+    await act(async () => get('[data-testid="export-comparison-csv-btn"]').click())
+    expect(onExportCsv).toHaveBeenCalledOnce()
+    expect(onExportCsv).toHaveBeenLastCalledWith({
+      model: undefined,
+      baselineStrategy: 'L1',
+      strategies: ['L1', 'L2', 'L3', 'L4', 'L5'],
     })
 
-    const baselineSelect = container.querySelector('[data-testid="strategy-baseline-select"]')
-    expect(baselineSelect.value).toBe('L1')
+    // Filter to model-a, switch reference strategy to L2, toggle off L2 (leaving only L1)
+    await act(async () => changeSelect(get('[data-testid="strategy-model-filter"]'), 'model-a'))
+    expect(getAll('[data-testid="strategy-group"]')).toHaveLength(1)
 
-    // Deselect L1 -> baseline auto-shifts to L2
-    await act(async () => {
-      container.querySelector('[data-testid="strategy-toggle-L1"]').click()
-    })
-    expect(baselineSelect.value).toBe('L2')
-    expect(container.querySelector('[data-testid="comparison-row-L1"]')).toBeNull()
+    await act(async () => changeSelect(get('[data-testid="strategy-baseline-select"]'), 'L2'))
+    await act(async () => get('[data-testid="strategy-toggle-L2"]').click())
 
-    // Deselect L3, L4, L5 -> only L2 remains
-    await act(async () => {
-      container.querySelector('[data-testid="strategy-toggle-L3"]').click()
-      container.querySelector('[data-testid="strategy-toggle-L4"]').click()
-      container.querySelector('[data-testid="strategy-toggle-L5"]').click()
-    })
-    expect(container.querySelector('[data-testid="comparison-row-L2"]')).toBeTruthy()
+    const visibleRows = getAll('[data-testid="strategy-group"]')[0].querySelectorAll('tbody tr')
+    expect([...visibleRows].map((tr) => tr.dataset.testid)).toEqual(['strategy-row-L1'])
+    expect(get('[data-testid="chart-value-line_coverage-L2"]')).toBeNull()
+    expect(get('[data-testid="chart-value-line_coverage-L1"]')).not.toBeNull()
 
-    // Clicking L2 cannot remove the last selected strategy
-    await act(async () => {
-      container.querySelector('[data-testid="strategy-toggle-L2"]').click()
-    })
-    expect(container.querySelector('[data-testid="comparison-row-L2"]')).toBeTruthy()
-
-    // Select a model & snapshot, then click Reset Configuration
-    await act(async () => {
-      setSelectValue(container.querySelector('[data-testid="strategy-model-filter"]'), 'GPT-4o')
-      setSelectValue(container.querySelector('[data-testid="strategy-snapshot-filter"]'), 'snap-11111111')
-    })
-    await act(async () => {
-      container.querySelector('[data-testid="reset-comparison-controls-btn"]').click()
+    await act(async () => get('[data-testid="export-comparison-csv-btn"]').click())
+    expect(onExportCsv).toHaveBeenLastCalledWith({
+      model: 'model-a',
+      baselineStrategy: 'L2',
+      strategies: ['L1', 'L3', 'L4', 'L5'],
     })
 
-    expect(container.querySelector('[data-testid="strategy-model-filter"]').value).toBe('ALL')
-    expect(container.querySelector('[data-testid="strategy-snapshot-filter"]').value).toBe('ALL')
-    expect(container.querySelector('[data-testid="strategy-baseline-select"]').value).toBe('L1')
-    expect(container.querySelector('[data-testid="comparison-row-L1"]')).toBeTruthy()
-    expect(container.querySelector('[data-testid="comparison-row-L5"]')).toBeTruthy()
+    // Toggle off L1 as well so 0 visible strategy rows remain in model-a -> disables export
+    await act(async () => get('[data-testid="strategy-toggle-L1"]').click())
+    expect(get('[data-testid="strategy-filter-empty"]')).not.toBeNull()
+    expect(get('[data-testid="export-comparison-csv-btn"]').disabled).toBe(true)
   })
 })

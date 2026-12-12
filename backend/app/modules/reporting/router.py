@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 
 from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy.orm import Session
@@ -62,24 +63,37 @@ def get_project_report_results(
     )
 
 
+def run_filter_params(
+    experiment_id: uuid.UUID | None = Query(default=None),
+    snapshot_id: uuid.UUID | None = Query(default=None),
+    status: str | None = Query(default=None, max_length=16),
+    strategy: str | None = Query(default=None, max_length=8),
+    provider: str | None = Query(default=None, max_length=32),
+    model: str | None = Query(default=None, max_length=120),
+    function_name: str | None = Query(default=None, max_length=128),
+    created_from: str | None = Query(default=None, alias="from", max_length=40),
+    created_to: str | None = Query(default=None, alias="to", max_length=40),
+) -> HistoryFilters:
+    """The run filter set shared by `/history` and `/exports/runs.csv` (FR-RPT-003/005)."""
+    return HistoryFilters(
+        experiment_id=experiment_id, snapshot_id=snapshot_id, status=status, strategy=strategy,
+        provider=provider, model=model, function_name=function_name, created_from=created_from,
+        created_to=created_to,
+    )
+
+
 @router.get("/exports/runs.csv")
 def export_project_runs_csv(
     project_id: uuid.UUID,
-    status: str | None = Query(default=None),
-    strategy: str | None = Query(default=None),
-    model: str | None = Query(default=None),
-    search: str | None = Query(default=None),
+    filters: HistoryFilters = Depends(run_filter_params),
+    search: str | None = Query(default=None, max_length=200),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> Response:
+    """FR-RPT-005: same rows as `/history` with the same filters, as formula-safe RFC 4180 CSV."""
     csv_body = ReportingService(db, artifact_dir=settings.artifact_dir).export_runs_csv(
-        user.id,
-        project_id,
-        status=status,
-        strategy=strategy,
-        model=model,
-        search=search,
+        user.id, project_id, filters, search=search
     )
     return Response(
         content=csv_body.encode("utf-8"),
@@ -94,13 +108,28 @@ def export_project_runs_csv(
 @router.get("/exports/strategy-comparison.csv")
 def export_project_strategy_comparison_csv(
     project_id: uuid.UUID,
+    snapshot_id: uuid.UUID | None = Query(default=None),
+    experiment_id: uuid.UUID | None = Query(default=None),
+    snapshot_ids: list[uuid.UUID] | None = Query(default=None),
+    model: str | None = Query(default=None),
+    baseline_strategy: str | None = Query(default=None),
+    strategies: list[str] | None = Query(default=None),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> Response:
     csv_body = ReportingService(
         db, artifact_dir=settings.artifact_dir
-    ).export_strategy_comparison_csv(user.id, project_id)
+    ).export_strategy_comparison_csv(
+        user.id,
+        project_id,
+        snapshot_id=snapshot_id,
+        experiment_id=experiment_id,
+        snapshot_ids=snapshot_ids,
+        model=model,
+        baseline_strategy=baseline_strategy,
+        strategies=strategies,
+    )
     return Response(
         content=csv_body.encode("utf-8"),
         media_type="text/csv; charset=utf-8",
@@ -141,26 +170,16 @@ def get_project_progress(
 def get_project_run_history(
     project_id: uuid.UUID,
     response: Response,
-    experiment_id: uuid.UUID | None = Query(default=None),
-    snapshot_id: uuid.UUID | None = Query(default=None),
-    status: str | None = Query(default=None, max_length=16),
-    strategy: str | None = Query(default=None, max_length=8),
-    provider: str | None = Query(default=None, max_length=32),
-    model: str | None = Query(default=None, max_length=120),
-    function_name: str | None = Query(default=None, max_length=128),
-    created_from: str | None = Query(default=None, alias="from", max_length=40),
-    created_to: str | None = Query(default=None, alias="to", max_length=40),
+    filters: HistoryFilters = Depends(run_filter_params),
     limit: int = Query(default=50, ge=1, le=HISTORY_LIMIT_MAX),
     offset: int = Query(default=0, ge=0),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> list[HistoryItemOutput]:
     """FR-RPT-003 (#60): owner-scoped filtered run history; matching total in `X-Total-Count`."""
-    items, total = ReportHistoryService(db).history(user.id, project_id, HistoryFilters(
-        experiment_id=experiment_id, snapshot_id=snapshot_id, status=status, strategy=strategy,
-        provider=provider, model=model, function_name=function_name, created_from=created_from,
-        created_to=created_to, limit=limit, offset=offset,
-    ))
+    items, total = ReportHistoryService(db).history(
+        user.id, project_id, replace(filters, limit=limit, offset=offset)
+    )
     response.headers["X-Total-Count"] = str(total)
     return items
 

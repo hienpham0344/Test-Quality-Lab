@@ -99,9 +99,10 @@ export function ProjectExperimentsTab({ projectId, session, onRefresh, onExpire 
   return (
     <>
       <ProjectPageHeader projectId={projectId} title="Experiments"
-        actions={<Link className={link} to={projectPath + '/experiments/new'}>Set up experiment <ArrowUpRight size={14} aria-hidden="true" /></Link>} />
-      <section aria-label="Experiment list" className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
-        <div className="flex flex-wrap items-end gap-3 border-b border-slate-800 px-4 py-4 sm:px-5">
+        description="An experiment compares L1–L5 prompt strategies and AI models on the same code. Track each experiment's status and runs here."
+        actions={<Link className={link} data-tour="experiments-new" to={projectPath + '/experiments/new'}>Set up experiment <ArrowUpRight size={14} aria-hidden="true" /></Link>} />
+      <section aria-label="Experiment list" data-tour="experiments-list" className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900">
+        <div data-tour="experiments-filters" className="flex flex-wrap items-end gap-3 border-b border-slate-800 px-4 py-4 sm:px-5">
           <label className="grid gap-1 text-xs font-medium text-slate-300">
             Status
             <select className={control} value={status} onChange={(event) => { updateFilter('status', event.target.value) }}>
@@ -143,7 +144,7 @@ export function ProjectExperimentsTab({ projectId, session, onRefresh, onExpire 
                       <th scope="col" className="px-4 py-3 font-medium">Status</th>
                       <th scope="col" className="px-4 py-3 font-medium">Created</th>
                       <th scope="col" className="px-4 py-3 font-medium">Models / strategies</th>
-                      <th scope="col" className="px-4 py-3 font-medium">Run progress</th>
+                      <th scope="col" className="px-4 py-3 font-medium" data-tour="experiments-progress">Run progress</th>
                       <th scope="col" className="px-4 py-3 font-medium">Actions</th>
                     </tr>
                   </thead>

@@ -312,6 +312,9 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
         {mode === 'create' && <p className="max-w-xl text-sm leading-6 text-slate-400">
           Set up a workspace to evaluate and benchmark your Python test suites.
         </p>}
+        {mode === 'edit' && project && <p className="max-w-2xl text-sm leading-6 text-slate-400">
+          Edit the project name and description, see every saved revision, and jump to the project&apos;s sources, datasets and experiments.
+        </p>}
         {project && (
           <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
             {[
@@ -329,7 +332,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
 
       {/* Mode navigation tabs for edit mode */}
       {mode === 'edit' && (
-        <div role="tablist" aria-label="Project details" className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-2">
+        <div role="tablist" aria-label="Project details" data-tour="project-tabs" className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-2">
           {projectTabs.map(([tab, label], index) => (
             <button key={tab} id={`project-tab-${tab}`} type="button" role="tab"
               aria-selected={activeTab === tab} aria-controls={`project-panel-${tab}`}
@@ -352,7 +355,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
       {mode === 'edit' && activeTab !== 'history' && <div id="project-panel-history" role="tabpanel" aria-labelledby="project-tab-history" hidden />}
       {mode === 'edit' && activeTab !== 'settings' && <div id="project-panel-settings" role="tabpanel" aria-labelledby="project-tab-settings" hidden />}
       {mode === 'edit' && activeTab === 'history' && (
-        <section role="tabpanel" id="project-panel-history" aria-labelledby="project-tab-history" className="rounded-xl border border-slate-800 bg-slate-900">
+        <section role="tabpanel" id="project-panel-history" aria-labelledby="project-tab-history" data-tour="project-history" className="rounded-xl border border-slate-800 bg-slate-900">
           <h2 id="revision-history-title" className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">
             <History size={17} aria-hidden="true" className="text-indigo-300" /> Revision history
           </h2>
@@ -371,7 +374,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
       {(mode === 'create' || activeTab === 'settings') && (
         <div role={mode === 'edit' ? 'tabpanel' : undefined} id={mode === 'edit' ? 'project-panel-settings' : undefined}
           aria-labelledby={mode === 'edit' ? 'project-tab-settings' : undefined} className={project ? 'grid items-start gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]' : ''}>
-          <section aria-labelledby="project-settings-title" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900">
+          <section aria-labelledby="project-settings-title" data-tour="project-settings" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900">
             <h2 id="project-settings-title" className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">
               {mode === 'create'
                 ? <><Folder size={17} aria-hidden="true" className="text-indigo-300" /> Basic information</>
@@ -398,7 +401,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
                 if (saveStatus !== 'saving') event.currentTarget.requestSubmit()
               } : undefined}>
                 {mode === 'create' && (
-                  <fieldset className="space-y-2">
+                  <fieldset data-tour="project-templates" className="space-y-2">
                     <legend className="text-sm font-medium text-slate-200">Quick templates</legend>
                     <div className="grid gap-2 sm:grid-cols-3">
                       {projectPresets.map((preset) => (
@@ -514,6 +517,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
                   )}
                   <button
                     type="submit"
+                    data-tour="project-save"
                     aria-keyshortcuts={mode === 'create' ? 'Control+Enter Meta+Enter' : undefined}
                     disabled={!isValid || !isChanged || saveStatus === 'saving'}
                     className="inline-flex min-h-11 rounded-lg bg-indigo-600 px-5 text-sm font-medium text-white hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-50 items-center gap-2"

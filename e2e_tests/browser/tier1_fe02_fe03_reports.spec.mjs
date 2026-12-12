@@ -34,6 +34,8 @@ function attachErrorCollectors(page) {
 
 async function installAuthToken(page, accessToken) {
   await page.addInitScript((token) => {
+    window.localStorage.setItem('tql.onboarding.welcome', 'seen');
+    window.localStorage.setItem('tql.onboarding.autostart', 'off');
     window.sessionStorage.setItem('test-quality-lab:access-token', token);
   }, accessToken);
 }
@@ -48,37 +50,6 @@ async function gotoResultsReady(page, url) {
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 45_000 });
   }
   await expect(root).toBeVisible({ timeout: 45_000 });
-}
-
-function parseComparisonCsvTable(csvText) {
-  const cleaned = csvText.replace(/^\uFEFF/, '');
-  const lines = cleaned.split(/\r?\n/);
-  const metadata = {};
-  const tableLines = [];
-  let inTable = false;
-  for (const line of lines) {
-    const unquoted = line.replace(/^"|"$/g, '').replace(/""/g, '"');
-    if (unquoted.startsWith('# ')) {
-      const idx = unquoted.indexOf(':');
-      if (idx > 2) {
-        metadata[unquoted.slice(2, idx).trim()] = unquoted.slice(idx + 1).trim();
-      }
-    }
-    if (unquoted.startsWith('# Comparability Audit Checks')) {
-      break;
-    }
-    if (!inTable) {
-      if (/^"?Strategy Key"?,/.test(line)) {
-        inTable = true;
-        tableLines.push(line);
-      }
-      continue;
-    }
-    if (line.trim() === '') break;
-    tableLines.push(line);
-  }
-  const parsed = parseCsv(tableLines.join('\r\n'));
-  return { metadata, ...parsed };
 }
 
 test.use({ reducedMotion: 'reduce' });
@@ -331,15 +302,19 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
       `/projects/${sharedProject.id}/results?experiment=${sharedExp.id}&tab=comparison`,
     );
 
-    const badge = page.getByTestId('comparability-status-badge');
-    await expect(badge).toBeVisible();
-    await expect(badge).toHaveText('Fully Comparable Benchmark');
-    await expect(badge).not.toContainText(/Incomparable|Incompatible|Inadvisable|Insufficient/i);
+    const notice = page.getByTestId('comparability-notice');
+    await expect(notice).toBeVisible();
+    await expect(notice).toHaveAttribute('data-status', 'COMPARABLE');
 
-    await page.getByTestId('comparability-toggle-audit-btn').click();
-    await expect(page.getByTestId('comparability-audit-panel')).toBeVisible();
-    await expect(page.getByTestId('audit-check-dataset_consistency')).toContainText(/Pass/i);
-    await expect(page.getByTestId('audit-check-source_consistency')).toContainText(/Pass/i);
+    const badge = page.getByTestId('comparability-status');
+    await expect(badge).toBeVisible();
+    await expect(badge).toHaveText('COMPARABLE');
+    await expect(badge).not.toContainText(/INCOMPARABLE|INSUFFICIENT/i);
+
+    await expect(page.getByTestId('comparability-reasons')).toHaveCount(0);
+    await expect(notice).toContainText('Strategies with valid samples: L1, L2, L3');
+    await expect(notice).toContainText('Measurement condition sets: 1');
+    await expect(page.getByTestId('strategy-comparison-charts')).toBeVisible();
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -355,11 +330,11 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
       `/projects/${sharedProject.id}/results?experiment=${sharedExp.id}&tab=comparison`,
     );
 
-    await expect(page.getByTestId('comparability-notice-banner')).toBeVisible();
+    await expect(page.getByTestId('comparability-notice')).toBeVisible();
     await expect(page.getByTestId('strategy-comparison-matrix')).toBeVisible();
 
     for (const key of ['L1', 'L2', 'L3']) {
-      const row = page.getByTestId(`comparison-row-${key}`);
+      const row = page.getByTestId(`strategy-row-${key}`);
       await expect(row).toBeVisible();
       await expect(row).toContainText(/\d+\.\d%/);
     }
@@ -378,7 +353,8 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
       (res) =>
         res.request().method() === 'GET' &&
         res.url().includes(`/api/v1/projects/${multiSnapProject.id}/reports/strategy-summary`) &&
-        res.url().includes(`experiment_id=${multiSnapExp.id}`),
+        res.url().includes(`experiment_id=${multiSnapExp.id}`) &&
+        res.url().includes('snapshot_ids='),
     );
 
     await page.goto(
@@ -390,13 +366,17 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
     const summaryData = await summaryRes.json();
     expect(summaryData.provenance_conditions.length).toBe(2);
 
-    const badge = page.getByTestId('comparability-status-badge');
+    await expect(page.getByTestId('strategy-snapshot-select')).toBeVisible();
+    const badge = page.getByTestId('comparability-status');
     await expect(badge).toBeVisible();
-    await expect(badge).not.toHaveText('Fully Comparable Benchmark');
-    await expect(badge).toContainText(/Inadvisable|Incomparable/i);
+    await expect(badge).not.toHaveText('COMPARABLE');
+    await expect(badge).toHaveText('INCOMPARABLE');
 
-    await page.getByTestId('comparability-toggle-audit-btn').click();
-    await expect(page.getByTestId('audit-check-source_consistency')).toContainText(/Divergent/i);
+    await expect(page.getByTestId('comparability-reasons')).toContainText(
+      /2 different measurement conditions/i,
+    );
+    await expect(page.getByTestId('strategy-chart-withheld')).toContainText('INCOMPARABLE');
+    await expect(page.getByTestId('summary-cell-value').first()).toHaveText('Not pooled');
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -412,15 +392,29 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
       `/projects/${multiModelProject.id}/results?experiment=${multiModelExp.id}&tab=comparison`,
     );
 
-    const badge = page.getByTestId('comparability-status-badge');
-    await expect(badge).toContainText(/Caution|Confounded|Confounding/i);
-    await page.getByTestId('comparability-toggle-audit-btn').click();
-    await expect(page.getByTestId('audit-check-model_consistency')).toContainText(/Warning/i);
+    const groups = page.getByTestId('strategy-group');
+    await expect(groups).toHaveCount(2);
+
+    const allModelsDl = page.waitForEvent('download');
+    await page.getByTestId('export-comparison-csv-btn').click();
+    const allModelsCsv = parseCsv(await readDownloadText(await allModelsDl));
+    expect(allModelsCsv.rows[0].comparability_status).toBe('CAUTION');
+    expect(allModelsCsv.rows[0].comparability_reasons).toMatch(/Multiple LLM models/i);
 
     await page.getByTestId('strategy-model-filter').selectOption('llama-3.3-70b-versatile');
-    await expect(page.getByTestId('audit-check-model_consistency')).toContainText(/Pass/i);
-    await expect(badge).toHaveText('Fully Comparable Benchmark');
-    await expect(badge).not.toContainText(/Incomparable|Incompatible|Inadvisable|Insufficient/i);
+    await expect(groups).toHaveCount(1);
+    await expect(groups.first()).toContainText('llama-3.3-70b-versatile');
+    await expect(groups.first()).not.toContainText('llama-3.1-8b-instant');
+    await expect(page.getByTestId('comparability-status')).toHaveText('COMPARABLE');
+
+    const singleModelDl = page.waitForEvent('download');
+    await page.getByTestId('export-comparison-csv-btn').click();
+    const singleModelCsv = parseCsv(await readDownloadText(await singleModelDl));
+    expect(singleModelCsv.rows.length).toBeGreaterThanOrEqual(2);
+    for (const row of singleModelCsv.rows) {
+      expect(row.model).toBe('llama-3.3-70b-versatile');
+      expect(row.comparability_status).toBe('COMPATIBLE');
+    }
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -442,18 +436,18 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
 
     await expect(page.getByTestId('strategy-comparison-matrix')).toBeVisible();
     const visibleStrategyKeys = await page
-      .locator('[data-testid^="comparison-row-"]')
+      .locator('[data-testid^="strategy-row-"]')
       .evaluateAll((els) =>
-        els.map((el) => el.getAttribute('data-testid').replace('comparison-row-', '')),
+        els.map((el) => el.getAttribute('data-testid').replace('strategy-row-', '')),
       );
     expect(visibleStrategyKeys).toEqual(expect.arrayContaining(['L1', 'L2', 'L3']));
 
     const dlPromise = page.waitForEvent('download');
     await page.getByTestId('export-comparison-csv-btn').click();
     const csvText = await readDownloadText(await dlPromise);
-    const parsed = parseComparisonCsvTable(csvText);
+    const parsed = parseCsv(csvText);
 
-    expect(parsed.rows.map((r) => r['Strategy Key'])).toEqual(visibleStrategyKeys);
+    expect(parsed.rows.map((r) => r.strategy)).toEqual(visibleStrategyKeys);
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
@@ -472,15 +466,14 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
     await page.getByTestId('strategy-model-filter').selectOption(targetModel);
 
     const dlPromise = page.waitForEvent('download');
-    await page.getByTestId('export-comparison-csv-top-btn').click();
+    await page.getByTestId('export-comparison-csv-btn').click();
     const csvText = await readDownloadText(await dlPromise);
-    const parsed = parseComparisonCsvTable(csvText);
+    const parsed = parseCsv(csvText);
 
-    expect(parsed.metadata['Model Filter']).toBe(targetModel);
-    const activeRows = parsed.rows.filter((r) => Number(r['Run Count']) > 0);
-    expect(activeRows.length).toBeGreaterThanOrEqual(2);
-    for (const row of activeRows) {
-      expect(row['Selected Models']).toBe(targetModel);
+    expect(parsed.rows.length).toBeGreaterThanOrEqual(2);
+    for (const row of parsed.rows) {
+      expect(Number(row.total_runs)).toBeGreaterThan(0);
+      expect(row.model).toBe(targetModel);
     }
 
     expect(consoleErrors).toEqual([]);
@@ -499,16 +492,27 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
 
     await page.getByTestId('strategy-baseline-select').selectOption('L2');
 
+    const reqPromise = page.waitForRequest(
+      (req) =>
+        req.method() === 'GET' &&
+        req.url().includes(`/api/v1/projects/${sharedProject.id}/reports/exports/strategy-comparison.csv`),
+    );
     const dlPromise = page.waitForEvent('download');
     await page.getByTestId('export-comparison-csv-btn').click();
-    const csvText = await readDownloadText(await dlPromise);
-    const parsed = parseComparisonCsvTable(csvText);
+    const exportReq = await reqPromise;
+    expect(new URL(exportReq.url()).searchParams.get('baseline_strategy')).toBe('L2');
 
-    expect(parsed.metadata['Baseline Strategy']).toContain('L2');
-    const l2Row = parsed.rows.find((r) => r['Strategy Key'] === 'L2');
+    const csvText = await readDownloadText(await dlPromise);
+    const parsed = parseCsv(csvText);
+
+    const l2Row = parsed.rows.find((r) => r.strategy === 'L2');
+    const l1Row = parsed.rows.find((r) => r.strategy === 'L1');
     expect(l2Row).toBeTruthy();
-    expect(l2Row['Is Baseline']).toBe('YES');
-    expect(l2Row['Pass Rate Delta vs Baseline (pp)']).toBe('0.0 pp');
+    expect(l1Row).toBeTruthy();
+    expect(l2Row.baseline_coverage_delta).toBe('0.0');
+    expect(l2Row.baseline_mutation_delta).toBe('0.0');
+    const expectedL1CovDelta = Number((Number(l1Row.avg_coverage) - Number(l2Row.avg_coverage)).toFixed(2));
+    expect(Number(l1Row.baseline_coverage_delta)).toBe(expectedL1CovDelta);
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -529,17 +533,17 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
     await page.getByTestId('strategy-toggle-L4').click();
     await page.getByTestId('strategy-toggle-L5').click();
 
-    await expect(page.getByTestId('comparison-row-L1')).toBeVisible();
-    await expect(page.getByTestId('comparison-row-L2')).toBeVisible();
-    await expect(page.getByTestId('comparison-row-L3')).toHaveCount(0);
-    await expect(page.getByTestId('comparison-row-L4')).toHaveCount(0);
-    await expect(page.getByTestId('comparison-row-L5')).toHaveCount(0);
+    await expect(page.getByTestId('strategy-row-L1')).toBeVisible();
+    await expect(page.getByTestId('strategy-row-L2')).toBeVisible();
+    await expect(page.getByTestId('strategy-row-L3')).toHaveCount(0);
+    await expect(page.getByTestId('strategy-row-L4')).toHaveCount(0);
+    await expect(page.getByTestId('strategy-row-L5')).toHaveCount(0);
 
     const dlPromise = page.waitForEvent('download');
-    await page.getByTestId('export-comparison-csv-top-btn').click();
-    const parsed = parseComparisonCsvTable(await readDownloadText(await dlPromise));
+    await page.getByTestId('export-comparison-csv-btn').click();
+    const parsed = parseCsv(await readDownloadText(await dlPromise));
 
-    expect(parsed.rows.map((r) => r['Strategy Key'])).toEqual(['L1', 'L2']);
+    expect(parsed.rows.map((r) => r.strategy)).toEqual(['L1', 'L2']);
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
@@ -554,6 +558,7 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
     await expect(page.getByTestId('results-history-table')).toBeVisible();
     const exportBtn = page.getByTestId('export-csv-btn');
     await expect(exportBtn).toBeVisible();
+    await expect(page.getByTestId('export-filter-note')).toBeVisible();
     const titleAttr = (await exportBtn.getAttribute('title')) || '';
     const btnText = (await exportBtn.innerText()) || '';
     expect(`${btnText} ${titleAttr}`).toMatch(/filtered|history|results/i);
@@ -568,7 +573,7 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
     const dlPromise = page.waitForEvent('download');
     await exportBtn.click();
     const parsed = parseCsv(await readDownloadText(await dlPromise));
-    expect(parsed.rows.map((r) => r['Run ID'])).toEqual(visibleRunIds);
+    expect(parsed.rows.map((r) => r.run_id)).toEqual(visibleRunIds);
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

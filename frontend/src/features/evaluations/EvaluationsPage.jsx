@@ -1,0 +1,403 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertCircle, ShieldAlert } from 'lucide-react'
+import { Link, useOutletContext, useParams } from 'react-router-dom'
+import { ListSkeleton } from '../../components/common/ListSkeleton'
+import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
+import {
+  ApiError,
+  computeSnapshotGenerationSuccess,
+  evaluateRun,
+  getGenerationProgress,
+  getRunEvaluation,
+  withSessionRefresh,
+} from '../../services/api'
+import { EvaluationDetail } from './EvaluationDetail'
+import { METRIC_COLUMNS, countStates, indexMetrics, runEligibility } from './evaluation-metrics'
+import { MetricStateBadge } from './MetricStateBadge'
+import { MetricStateLegend } from './MetricStateLegend'
+
+export const EVALUATION_PAGE_SIZE = 10
+
+const buttonClass = 'inline-flex min-h-9 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-50'
+const evaluationKey = (projectId, runId) => ['private', 'evaluations', projectId, 'run', runId]
+
+/** User-facing message chosen by status + code (never by message text). */
+export function evaluationErrorMessage(error) {
+  if (!(error instanceof ApiError)) return 'Could not load evaluations. Check your connection and try again.'
+  if (error.status === 401) return 'Your session expired. Sign in again to see evaluations.'
+  if (error.status === 404) return 'This project or run was not found, or you do not have access to it.'
+  if (error.status === 422) return 'The evaluation request was not valid for this run.'
+  if (error.status === 409) return 'The run changed while it was being evaluated. Refresh and try again.'
+  if (error.status === 429) return 'Too many requests. Wait a moment and try again.'
+  return 'The evaluation service is not available right now. Try again later.'
+}
+
+function SandboxNotice() {
+  return (
+    <div role="note" className="flex items-start gap-3 rounded-xl border border-amber-800/60 bg-amber-950/30 p-4 text-sm text-amber-100">
+      <ShieldAlert size={18} aria-hidden="true" className="mt-0.5 shrink-0 text-amber-300" />
+      <div className="space-y-1">
+        <p className="font-medium">Coverage and mutation score need test execution, which is disabled.</p>
+        <p className="text-amber-100/80">
+          Statement coverage, branch coverage and mutation score can only be measured by running the generated tests.
+          Running untrusted Python code stays disabled until the sandbox security review passes, so these metrics are
+          usually N/A. Validity and assertion quality come from static analysis of the generated code (nothing is executed).
+        </p>
+      </div>
+    </div>
+  )
+}
+
+function EvaluationSummary({ runs, pageEvaluations }) {
+  const finished = runs.filter((run) => run.status === 'COMPLETED').length
+  const counts = countStates(pageEvaluations)
+  const tiles = [
+    ['Generation runs', runs.length],
+    ['Finished runs (eligible)', finished],
+    ['Evaluated on this page', pageEvaluations.length],
+  ]
+  const states = [
+    ['Measured', counts.numeric],
+    ['Measured zero', counts.zero],
+    ['N/A', counts.na],
+    ['FAILED', counts.failed],
+    ['TIMEOUT', counts.timeout],
+  ]
+  return (
+    <section aria-labelledby="evaluation-summary-title" data-tour="evaluations-summary" className="space-y-3">
+      <h2 id="evaluation-summary-title" className="sr-only">Evaluation summary</h2>
+      <dl className="grid gap-3 sm:grid-cols-3">
+        {tiles.map(([label, value]) => (
+          <div key={label} className="rounded-xl border border-slate-800 bg-slate-900 p-4">
+            <dt className="text-xs text-slate-400">{label}</dt>
+            <dd className="pt-1 text-2xl font-semibold text-white">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {pageEvaluations.length > 0 && (
+        <dl aria-label="Metric states on this page" className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-400">
+          {states.map(([label, value]) => (
+            <div key={label} className="flex gap-1"><dt>{label}:</dt><dd className="font-mono text-slate-200">{value}</dd></div>
+          ))}
+        </dl>
+      )}
+    </section>
+  )
+}
+
+function SnapshotGenerationSuccess({ snapshotIds, projectId, requestAuthed }) {
+  const [results, setResults] = useState({})
+  const [busy, setBusy] = useState(null)
+
+  async function compute(snapshotId) {
+    setBusy(snapshotId)
+    try {
+      const data = await requestAuthed((token) => computeSnapshotGenerationSuccess(token, projectId, snapshotId))
+      setResults((current) => ({ ...current, [snapshotId]: { data } }))
+    } catch (error) {
+      setResults((current) => ({ ...current, [snapshotId]: { error: evaluationErrorMessage(error) } }))
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  if (!snapshotIds.length) return null
+  return (
+    <section aria-labelledby="generation-success-title" className="space-y-3 rounded-xl border border-slate-800 bg-slate-900 p-4 sm:p-5">
+      <div>
+        <h2 id="generation-success-title" className="text-sm font-semibold text-white">Generation success by snapshot</h2>
+        <p className="mt-1 text-xs text-slate-400">Valid runs divided by planned runs (FR-EVL-005). Computed from evaluated runs only.</p>
+      </div>
+      <ul className="divide-y divide-slate-800">
+        {snapshotIds.map((snapshotId) => {
+          const result = results[snapshotId]
+          return (
+            <li key={snapshotId} className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm">
+              <span className="font-mono text-xs text-slate-300 [overflow-wrap:anywhere]">Snapshot {snapshotId}</span>
+              <span className="flex flex-wrap items-center gap-3" aria-live="polite">
+                {result?.data && (
+                  <>
+                    <MetricStateBadge record={result.data.metric} label="Generation success" showReason />
+                    <span className="text-xs text-slate-400">{result.data.valid_runs} valid of {result.data.total_planned_runs} planned ({result.data.evaluated_runs} evaluated)</span>
+                  </>
+                )}
+                {result?.error && <span role="alert" className="text-xs text-rose-300">{result.error}</span>}
+                <button type="button" onClick={() => compute(snapshotId)} disabled={busy !== null}
+                  className={buttonClass + ' border border-slate-700 text-slate-200 hover:bg-slate-800'}>
+                  {busy === snapshotId ? 'Computing…' : 'Compute'}
+                </button>
+              </span>
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
+function RunsTable({ runs, evaluationQueries, selectedId, onSelect, onEvaluate, evaluatingId }) {
+  return (
+    <div data-tour="evaluations-table" className="overflow-x-auto rounded-xl border border-slate-800">
+      <table className="w-full min-w-[64rem] text-left text-sm">
+        <caption className="sr-only">Per-run evaluation metrics</caption>
+        <thead className="bg-slate-900 text-xs text-slate-400">
+          <tr>
+            <th scope="col" className="px-4 py-3 font-medium">Run</th>
+            <th scope="col" className="px-4 py-3 font-medium">Eligibility</th>
+            {METRIC_COLUMNS.map(({ name, label, short }) => (
+              <th key={name} scope="col" className="px-4 py-3 font-medium"><span title={short}>{label}</span></th>
+            ))}
+            <th scope="col" className="px-4 py-3 font-medium"><span className="sr-only">Actions</span></th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-800">
+          {runs.map((run, index) => {
+            const query = evaluationQueries[index]
+            const eligibility = runEligibility(run.status)
+            const metrics = indexMetrics(query?.data)
+            const evaluated = Boolean(query?.data)
+            return (
+              <tr key={run.id} data-run-id={run.id} className={selectedId === run.id ? 'bg-slate-900/80' : undefined}>
+                <th scope="row" className="px-4 py-3 align-top font-normal">
+                  <span className="block font-medium text-slate-100">{run.function_name}</span>
+                  <span className="block text-xs text-slate-400">{run.strategy} · {run.model} · repeat {run.repeat}</span>
+                </th>
+                <td className="px-4 py-3 align-top text-xs">
+                  <span className={eligibility.eligible ? 'text-emerald-300' : 'text-slate-300'}>{eligibility.text}</span>
+                  <span className="block text-slate-500">{eligibility.detail}</span>
+                </td>
+                {query?.isPending && <td colSpan={METRIC_COLUMNS.length} className="px-4 py-3 text-xs text-slate-400" role="status">Loading evaluation…</td>}
+                {query?.isError && <td colSpan={METRIC_COLUMNS.length} className="px-4 py-3 text-xs text-rose-300">{evaluationErrorMessage(query.error)}</td>}
+                {query?.isSuccess && !evaluated && (
+                  <td colSpan={METRIC_COLUMNS.length} className="px-4 py-3 text-xs text-slate-400">Not evaluated yet. No metric values exist for this run.</td>
+                )}
+                {evaluated && METRIC_COLUMNS.map(({ name, label }) => (
+                  <td key={name} className="px-4 py-3 align-top"><MetricStateBadge record={metrics[name]} label={label} /></td>
+                ))}
+                <td className="whitespace-nowrap px-4 py-3 align-top">
+                  {evaluated ? (
+                    <button type="button" onClick={() => onSelect(run.id)} aria-expanded={selectedId === run.id}
+                      aria-label={`${selectedId === run.id ? 'Hide' : 'View'} evaluation details for ${run.function_name} ${run.strategy} repeat ${run.repeat}`}
+                      className={buttonClass + ' text-indigo-300 hover:bg-slate-800'}>
+                      {selectedId === run.id ? 'Hide details' : 'View details'}
+                    </button>
+                  ) : query?.isSuccess && (
+                    <button type="button" onClick={() => onEvaluate(run)} disabled={evaluatingId !== null}
+                      aria-label={`Evaluate run ${run.function_name} ${run.strategy} repeat ${run.repeat}`}
+                      className={buttonClass + ' border border-slate-700 text-slate-200 hover:bg-slate-800'}>
+                      {evaluatingId === run.id ? 'Evaluating…' : 'Evaluate'}
+                    </button>
+                  )}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function EvaluationsDashboard({ projectId, session, onExpire, onRefresh }) {
+  const queryClient = useQueryClient()
+  const [page, setPage] = useState(0)
+  const [selectedId, setSelectedId] = useState(null)
+  const [evaluatingId, setEvaluatingId] = useState(null)
+  const [feedback, setFeedback] = useState(null)
+  const [expired, setExpired] = useState(false)
+  const evaluating = useRef(false)
+  const sessionRef = useRef(session)
+  const onRefreshRef = useRef(onRefresh)
+  const onExpireRef = useRef(onExpire)
+  const refreshInFlightRef = useRef(null)
+  const expiredSessionRef = useRef(null)
+  const hasExpiredRef = useRef(false)
+
+  useEffect(() => {
+    sessionRef.current = session
+    onRefreshRef.current = onRefresh
+    onExpireRef.current = onExpire
+  }, [session, onRefresh, onExpire])
+
+  useEffect(() => {
+    if (session?.accessToken && expiredSessionRef.current !== session) {
+      setExpired(false)
+      expiredSessionRef.current = null
+      hasExpiredRef.current = false
+    }
+  }, [session])
+
+  const enabled = Boolean(projectId && session?.accessToken) && !expired
+
+  const requestAuthed = useCallback(async (call, signal) => {
+    const currentSession = sessionRef.current
+    let attemptedSession = currentSession
+    const callWithToken = (token) => {
+      signal?.throwIfAborted?.()
+      return call(token)
+    }
+    const refreshHandler = onRefreshRef.current
+    const refreshSession = refreshHandler && (async (staleSession) => {
+      if (!staleSession?.accessToken || hasExpiredRef.current || expiredSessionRef.current) return null
+      if (sessionRef.current && sessionRef.current !== staleSession && sessionRef.current.accessToken) {
+        attemptedSession = sessionRef.current
+        return sessionRef.current
+      }
+      if (!refreshInFlightRef.current) {
+        const inFlight = Promise.resolve(refreshHandler(staleSession)).finally(() => {
+          Promise.resolve().then(() => {
+            if (refreshInFlightRef.current === inFlight) {
+              refreshInFlightRef.current = null
+            }
+          })
+        })
+        refreshInFlightRef.current = inFlight
+      }
+      const refreshed = await refreshInFlightRef.current
+      if (refreshed?.accessToken) {
+        sessionRef.current = refreshed
+        attemptedSession = refreshed
+      }
+      return refreshed
+    })
+    try {
+      return await withSessionRefresh(currentSession, refreshSession, callWithToken)
+    } catch (error) {
+      if (!signal?.aborted && error instanceof ApiError && error.status === 401) {
+        setExpired(true)
+        if (!hasExpiredRef.current && expiredSessionRef.current !== attemptedSession) {
+          hasExpiredRef.current = true
+          expiredSessionRef.current = attemptedSession
+          onExpireRef.current?.(attemptedSession)
+        }
+      }
+      throw error
+    }
+  }, [])
+
+  const runsQuery = useQuery({
+    queryKey: ['private', 'evaluations', projectId, 'runs'],
+    queryFn: ({ signal }) => requestAuthed((token) => getGenerationProgress(token, projectId, signal), signal),
+    enabled,
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
+  })
+  const runs = runsQuery.data?.runs ?? []
+  const pageCount = Math.max(1, Math.ceil(runs.length / EVALUATION_PAGE_SIZE))
+  const currentPage = Math.min(page, pageCount - 1)
+  const pageRuns = runs.slice(currentPage * EVALUATION_PAGE_SIZE, (currentPage + 1) * EVALUATION_PAGE_SIZE)
+
+  const evaluationQueries = useQueries({
+    queries: pageRuns.map((run) => ({
+      queryKey: evaluationKey(projectId, run.id),
+      queryFn: async ({ signal }) => {
+        try {
+          return await requestAuthed((token) => getRunEvaluation(token, projectId, run.id, signal), signal)
+        } catch (error) {
+          // 404 on an owned run means "not evaluated yet": shown as such, never as 0.
+          if (error instanceof ApiError && error.status === 404) return null
+          throw error
+        }
+      },
+      enabled,
+      retry: false,
+      gcTime: 0,
+      refetchOnWindowFocus: !expired,
+      refetchOnReconnect: !expired,
+    })),
+  })
+  const pageEvaluations = evaluationQueries.map((query) => query.data).filter(Boolean)
+  const snapshotIds = [...new Set(runs.map((run) => run.snapshot_id).filter(Boolean))]
+  const selectedIndex = pageRuns.findIndex((run) => run.id === selectedId)
+  const selectedEvaluation = selectedIndex >= 0 ? evaluationQueries[selectedIndex]?.data : null
+
+  async function evaluate(run) {
+    if (evaluating.current) return
+    evaluating.current = true
+    setEvaluatingId(run.id)
+    setFeedback(null)
+    try {
+      const data = await requestAuthed((token) => evaluateRun(token, projectId, run.id))
+      queryClient.setQueryData(evaluationKey(projectId, run.id), data)
+      setFeedback({ message: `Run ${run.function_name} (${run.strategy}, repeat ${run.repeat}) evaluated.` })
+    } catch (error) {
+      setFeedback({ error: true, message: evaluationErrorMessage(error) })
+    } finally {
+      evaluating.current = false
+      setEvaluatingId(null)
+    }
+  }
+
+  function changePage(next) {
+    setPage(next)
+    setSelectedId(null)
+  }
+
+  return (
+    <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
+      <ProjectPageHeader projectId={projectId} title="Evaluations"
+        description="Per-run quality metrics with their state, reason and tool provenance." />
+      <SandboxNotice />
+      <MetricStateLegend />
+
+      {runsQuery.isPending && <ListSkeleton label="Loading evaluations…" columns={6} className="rounded-xl border border-slate-800 bg-slate-900" />}
+      {runsQuery.isError && (
+        <p role="alert" className="flex items-start gap-2 rounded-lg border border-rose-800/70 bg-rose-950/40 p-3 text-sm text-rose-200">
+          <AlertCircle size={17} aria-hidden="true" className="mt-0.5 shrink-0" />
+          {evaluationErrorMessage(runsQuery.error)}
+        </p>
+      )}
+      {runsQuery.isSuccess && runs.length === 0 && (
+        <div className="rounded-xl border border-dashed border-slate-700 p-6 text-sm text-slate-300">
+          <p className="font-medium text-white">No generation runs yet.</p>
+          <p className="mt-1 text-slate-400">Evaluations are computed for generated test suites. Start a generation first.</p>
+          <Link to={`/projects/${encodeURIComponent(projectId)}/generation`} className="mt-3 inline-flex min-h-11 items-center text-indigo-300 hover:underline">
+            Go to generation
+          </Link>
+        </div>
+      )}
+      {runsQuery.isSuccess && runs.length > 0 && (
+        <>
+          <EvaluationSummary runs={runs} pageEvaluations={pageEvaluations} />
+          <p aria-live="polite" role={feedback?.error ? 'alert' : 'status'}
+            className={`text-sm ${feedback?.error ? 'text-rose-300' : 'text-emerald-300'}`}>{feedback?.message ?? ''}</p>
+          <RunsTable runs={pageRuns} evaluationQueries={evaluationQueries} selectedId={selectedId}
+            onSelect={(id) => setSelectedId((current) => (current === id ? null : id))}
+            onEvaluate={evaluate} evaluatingId={evaluatingId} />
+          {pageCount > 1 && (
+            <nav aria-label="Evaluation pages" className="flex items-center justify-between gap-3 text-sm text-slate-300">
+              <button type="button" onClick={() => changePage(currentPage - 1)} disabled={currentPage === 0}
+                className={buttonClass + ' border border-slate-700 hover:bg-slate-800'}>Previous</button>
+              <span>Page {currentPage + 1} of {pageCount}</span>
+              <button type="button" onClick={() => changePage(currentPage + 1)} disabled={currentPage >= pageCount - 1}
+                className={buttonClass + ' border border-slate-700 hover:bg-slate-800'}>Next</button>
+            </nav>
+          )}
+          {selectedEvaluation && (
+            <EvaluationDetail run={pageRuns[selectedIndex]} evaluation={selectedEvaluation}
+              projectId={projectId} requestAuthed={requestAuthed} />
+          )}
+          <SnapshotGenerationSuccess snapshotIds={snapshotIds} projectId={projectId} requestAuthed={requestAuthed} />
+        </>
+      )}
+    </section>
+  )
+}
+
+export function EvaluationsPage({ session, onExpire, onRefresh, ...rest }) {
+  const { projectId } = useParams()
+  const auth = useOutletContext()
+  return (
+    <EvaluationsDashboard
+      key={projectId}
+      projectId={projectId}
+      session={session ?? auth?.session}
+      onExpire={onExpire ?? auth?.onExpire}
+      onRefresh={onRefresh ?? auth?.onRefresh}
+      {...rest}
+    />
+  )
+}

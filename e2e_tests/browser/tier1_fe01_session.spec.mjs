@@ -406,7 +406,8 @@ test.describe('FE-01 Tier 1: Transparent 401 Session Refresh Across Protected Ro
     await navigateProjectSection(page, 'Results & Reports');
     await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/results$`));
     await expect(page.getByTestId('results-dashboard-page')).toBeVisible();
-    await expect(page.getByText(/Showing 1 of 1 runs/)).toBeVisible();
+    await expect(page.getByTestId('history-page-range')).toHaveText('Showing 1–1 of 1');
+    await expect(page.getByTestId(`inspect-run-btn-${run.id}`)).toBeVisible();
 
     expect(refreshCount).toBe(1);
     expect(resultsAuthHeaders[0]).toBe(`Bearer ${initialToken}`);
@@ -452,7 +453,8 @@ test.describe('FE-01 Tier 1: Transparent 401 Session Refresh Across Protected Ro
     await spaNavigate(page, `/projects/${project.id}/reports`);
     await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/reports$`));
     await expect(page.getByTestId('results-dashboard-page')).toBeVisible();
-    await expect(page.getByText(/Showing 1 of 1 runs/)).toBeVisible();
+    await expect(page.getByTestId('history-page-range')).toHaveText('Showing 1–1 of 1');
+    await expect(page.getByTestId(`inspect-run-btn-${run.id}`)).toBeVisible();
 
     expect(refreshCount).toBe(1);
     expect(resultsAuthHeaders[0]).toBe(`Bearer ${initialToken}`);

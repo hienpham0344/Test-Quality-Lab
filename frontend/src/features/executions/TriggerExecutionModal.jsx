@@ -115,7 +115,9 @@ export function TriggerExecutionModal({
       <div className="mt-4 rounded-lg border border-amber-800/60 bg-amber-950/30 p-3 text-xs text-amber-300/90 flex items-start gap-2">
         <ShieldAlert size={16} className="shrink-0 mt-0.5 text-amber-400" />
         <span>
-          Untrusted Python execution is disabled. The sandbox runs in policy-enforced simulation mode with network disabled and a 60s timeout.
+          Untrusted Python execution is currently disabled: execution of generated tests is disabled until the sandbox
+          security review passes. This run will be recorded as BLOCKED, nothing will be executed, and coverage and
+          mutation metrics will show N/A.
         </span>
       </div>
 

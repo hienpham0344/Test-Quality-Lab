@@ -372,7 +372,7 @@ test.describe('FE-01 Tier 2: Session Refresh Coalescing, Retry Cap, ReturnTo, Po
       { timeout: 30_000 },
     );
     await expect(page.getByTestId('results-dashboard-page')).toBeVisible();
-    await expect(page.getByText(/Showing 1 of 1 runs/)).toBeVisible();
+    await expect(page.getByTestId('history-page-range')).toHaveText('Showing 1–1 of 1');
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });

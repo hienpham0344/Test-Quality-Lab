@@ -27,6 +27,7 @@ import { ExecutionCard } from './ExecutionCard'
 import { CancelExecutionModal } from './CancelExecutionModal'
 import { ExecutionDetailModal } from './ExecutionDetailModal'
 import { TriggerExecutionModal } from './TriggerExecutionModal'
+import { describeExecutionError } from './execution-errors'
 
 function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linkedRunId = null }) {
   const queryClient = useQueryClient()
@@ -215,7 +216,9 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
       } else if (filterTab === 'CANCELLED') {
         if (exec.status !== 'CANCELLED') return false
       } else if (filterTab === 'FAILED') {
-        if (!['FAILED', 'TIMEOUT', 'BLOCKED'].includes(exec.status)) return false
+        if (!['FAILED', 'TIMEOUT'].includes(exec.status)) return false
+      } else if (filterTab === 'BLOCKED') {
+        if (exec.status !== 'BLOCKED') return false
       }
 
       // Text search
@@ -308,10 +311,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
       })
     } catch (err) {
       if (err instanceof AuthApiError && err.status === 401) return
-      setFeedback({
-        type: 'error',
-        message: err.message || 'Failed to cancel execution run.',
-      })
+      setFeedback({ type: 'error', message: describeExecutionError(err, 'cancel the run') })
     } finally {
       cancellingRef.current = false
       setIsCancelling(false)
@@ -332,14 +332,17 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
       setPreselectedRunId(null)
       setFeedback({
         type: 'success',
-        message: `Execution run ${created.id} started successfully in the queue.`,
+        message: `Execution run ${created.id} was recorded. While the sandbox is disabled it will end as BLOCKED and nothing is executed.`,
       })
     } catch (err) {
       if (err instanceof AuthApiError && err.status === 401) return
-      setFeedback({
-        type: 'error',
-        message: err.message || 'Failed to trigger execution run.',
-      })
+      // A 503 still records a FAILED run (BROKER_ENQUEUE_FAILED): refresh the list so it appears.
+      if (err instanceof AuthApiError && err.status === 503) {
+        setIsTriggerModalOpen(false)
+        setPreselectedRunId(null)
+        void queryClient.invalidateQueries({ queryKey: ['private', 'executions', projectId] })
+      }
+      setFeedback({ type: 'error', message: describeExecutionError(err, 'start the run') })
     } finally {
       triggeringRef.current = false
       setIsTriggering(false)
@@ -348,22 +351,25 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
 
   return (
     <div className="space-y-6">
-      {/* Sandbox Security Gate Notice */}
+      {/* Sandbox Security Gate Notice (NFR-SEC-002): execution is disabled, runs end BLOCKED */}
       <section
+        data-tour="executions-banner"
         aria-labelledby="sandbox-notice-title"
         className="rounded-xl border border-amber-800/80 bg-amber-950/40 p-4 sm:p-5"
       >
         <div className="flex items-start gap-3">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-900/50 border border-amber-700/60 text-amber-300">
-            <ShieldAlert size={20} />
+            <ShieldAlert size={20} aria-hidden="true" />
           </div>
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <h2 id="sandbox-notice-title" className="text-sm font-semibold text-amber-200">
-              Sandbox execution policy
+              Sandbox execution policy: Running generated tests is disabled
             </h2>
-            <p className="text-xs text-amber-300/90 leading-relaxed">
-              Untrusted code execution is currently <span className="font-semibold underline">DISABLED</span> pending sandbox security signoff. Execution runs are evaluated under fail-closed simulation with strict resource quotas (1 CPU, 1 GiB memory, 60s hard timeout, disabled networking, read-only rootfs). Eligible runs can be cancelled at any time before completion.
-            </p>
+            <ul className="list-disc pl-4 text-xs text-amber-300/90 leading-relaxed space-y-0.5">
+              <li>Execution of generated tests is disabled until the sandbox security review passes. Untrusted Python execution is currently disabled.</li>
+              <li>Runs you start are recorded with the status <span className="font-semibold">BLOCKED</span>. No code is executed.</li>
+              <li>Coverage and mutation metrics for these runs show <span className="font-mono">N/A</span>, not zero.</li>
+            </ul>
           </div>
         </div>
       </section>
@@ -424,6 +430,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
             <button
               type="button"
               data-testid="trigger-new-run-btn"
+              data-tour="executions-trigger"
               onClick={() => {
                 setPreselectedRunId(null)
                 setIsTriggerModalOpen(true)
@@ -446,6 +453,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
               { id: 'COMPLETED', label: 'Completed' },
               { id: 'CANCELLED', label: 'Cancelled' },
               { id: 'FAILED', label: 'Failed / Timeout' },
+              { id: 'BLOCKED', label: 'Blocked' },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -514,7 +522,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
           <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
             {searchQuery || filterTab !== 'ALL'
               ? 'No execution runs match your active filter or search query.'
-              : 'Launch your first test suite execution run to observe sandbox evaluation metrics.'}
+              : 'No runs yet. You can start one, but while the sandbox is disabled it is recorded as BLOCKED and nothing is executed.'}
           </p>
           {searchQuery && (
             <button
@@ -532,7 +540,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
       )}
 
       {/* Executions List */}
-      <div className="space-y-4">
+      <div data-tour="executions-list" className="space-y-4">
         {filteredExecutions.map((exec) => (
           <ExecutionCard
             key={exec.id}
@@ -562,6 +570,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
           onRefresh={onRefresh}
           onExpire={onExpire}
           detailLoading={detailLoading}
+          detailStatus={detailLoading ? 'loading' : detailError ? 'error' : 'success'}
           detailError={detailError}
           onRetryDetail={() => selectedForInspect && void handleInspectClick(selectedForInspect)}
           siblingExecutionCount={siblingExecutionCount}
