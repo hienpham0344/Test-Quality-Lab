@@ -84,8 +84,6 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
   const queryClient = useQueryClient()
   const secretInput = useRef(null)
   const activeAction = useRef(null)
-  const latestSession = useRef(session)
-  latestSession.current = session
   const [provider, setProvider] = useState('')
   const [model, setModel] = useState('')
   const [params, setParams] = useState(defaultParams)
@@ -96,25 +94,65 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
   const [deletedProviders, setDeletedProviders] = useState([])
   const [actionVaultError, setActionVaultError] = useState(false)
   const [message, setMessage] = useState(null)
+  const [expired, setExpired] = useState(false)
+  const refreshInFlightRef = useRef(null)
+  const expiredSessionRef = useRef(null)
+  const hasExpiredRef = useRef(false)
 
-  const enabled = Boolean(projectId && session?.accessToken)
+  useEffect(() => {
+    if (session?.accessToken) {
+      setExpired(false)
+      expiredSessionRef.current = null
+      hasExpiredRef.current = false
+      setMessage((current) => (current?.text === 'Your session has expired. Sign in again.' ? null : current))
+    }
+  }, [session?.accessToken])
+
+  const enabled = Boolean(projectId && session?.accessToken) && !expired
   const configsKey = ['private', 'ai-configs', projectId]
-  const queryOptions = { enabled, retry: false, gcTime: 0 }
+  const queryOptions = {
+    enabled,
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
+  }
 
-  function request(call, signal, onAttemptedSession) {
+  async function request(call, signal) {
+    let attemptedSession = session
     const callWithToken = (token) => {
       signal.throwIfAborted()
       return call(token)
     }
     const refreshSession = onRefresh && (async (staleSession) => {
-      const refreshed = await onRefresh(staleSession)
-      if (refreshed?.accessToken) {
-        latestSession.current = refreshed
-        onAttemptedSession?.(refreshed)
+      if (!staleSession?.accessToken || hasExpiredRef.current || expiredSessionRef.current) return null
+      if (!refreshInFlightRef.current) {
+        const inFlight = Promise.resolve(onRefresh(staleSession)).finally(() => {
+          Promise.resolve().then(() => {
+            if (refreshInFlightRef.current === inFlight) {
+              refreshInFlightRef.current = null
+            }
+          })
+        })
+        refreshInFlightRef.current = inFlight
       }
+      const refreshed = await refreshInFlightRef.current
+      if (refreshed?.accessToken) attemptedSession = refreshed
       return refreshed
     })
-    return refreshSession ? withSessionRefresh(session, refreshSession, callWithToken) : callWithToken(session.accessToken)
+    try {
+      return await withSessionRefresh(session, refreshSession, callWithToken)
+    } catch (error) {
+      if (!signal?.aborted && isApiError(error, 401)) {
+        setExpired(true)
+        if (!hasExpiredRef.current && expiredSessionRef.current !== attemptedSession) {
+          hasExpiredRef.current = true
+          expiredSessionRef.current = attemptedSession
+          onExpire?.(attemptedSession)
+        }
+      }
+      throw error
+    }
   }
 
   const providersQuery = useQuery({
@@ -131,14 +169,12 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
   const configs = configsQuery.data ?? []
   const listVaultError = isVaultUnavailable(configsQuery.error)
   const vaultUnavailable = listVaultError || actionVaultError
-  const expired = isApiError(providersQuery.error, 401) || isApiError(configsQuery.error, 401)
 
   useEffect(() => {
     if (!expired) return
-    secretInput.current.value = ''
+    if (secretInput.current) secretInput.current.value = ''
     setShowSecret(false)
-    onExpire?.(latestSession.current)
-  }, [expired, onExpire, session])
+  }, [expired])
 
   useLayoutEffect(() => {
     const input = secretInput.current
@@ -179,9 +215,8 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
     setPending(true)
     setMessage(null)
 
-    let attemptedSession = session
     try {
-      const result = await request((token) => call(token, signal), signal, (refreshed) => { attemptedSession = refreshed })
+      const result = await request((token) => call(token, signal), signal)
       if (signal.aborted) return
       onSuccess?.()
       await queryClient.cancelQueries({ queryKey: configsKey, exact: true })
@@ -193,8 +228,6 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
       if (signal.aborted) return
       if (isApiError(error, 401)) {
         clearSecret()
-        onExpire?.(attemptedSession)
-        setMessage({ error: true, text: 'Your session has expired. Sign in again.' })
       } else if (action !== 'delete' && isVaultUnavailable(error)) {
         setActionVaultError(true)
       } else if (action === 'save' && isApiError(error, 422)) {

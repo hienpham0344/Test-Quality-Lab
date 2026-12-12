@@ -148,7 +148,7 @@ def test_password_lab3(
 
 
 def test_dataset_json_surrogate_is_rejected_before_serialization() -> None:
-    """AUD-CSV-01: verify strict row JSON rejection and lone surrogate UTF-8 serialization boundary."""
+    """AUD-CSV-01: verify strict row JSON rejects lone surrogates cleanly before serialization."""
     invalid_rows = validate_rows(
         [
             {
@@ -171,12 +171,41 @@ def test_dataset_json_surrogate_is_rejected_before_serialization() -> None:
                 "python_source": "def f(): return 0",
                 "expected_output": r'"\ud800"',
                 "input_data": r'"\ud800"',
-            }
+            },
+            {
+                "row_number": 3,
+                "function_name": "g",
+                "python_source": "def g(): return 1",
+                "expected_output": r'{"nested": ["ok", {"\udfff": 1}]}',
+                "input_data": r'["ok", "\udc00"]',
+            },
+            {
+                "row_number": 4,
+                "function_name": "h",
+                "task_title": "Kiểm tra Tiếng Việt 😀",
+                "description": "Hàm hỗ trợ Unicode hợp lệ",
+                "python_source": "def h():\n    # Tiếng Việt 🚀\n    return '😀'\n",
+                "expected_output": r'"Xin chào \ud83d\ude00"',
+                "input_data": '{"khóa": "Tiếng Việt 👨‍👩‍👧"}',
+            },
         ]
     )
-    assert surrogate_rows[0]["status"] == "valid"
-    with pytest.raises(UnicodeEncodeError):
-        JSONResponse(content=surrogate_rows)
+    assert surrogate_rows[0]["status"] == "invalid"
+    assert surrogate_rows[0]["expected_output"] is None
+    assert surrogate_rows[0]["input_data"] is None
+    assert "expected_output must be valid JSON" in surrogate_rows[0]["reasons"]
+    assert "input_data must be valid JSON" in surrogate_rows[0]["reasons"]
+
+    assert surrogate_rows[1]["status"] == "invalid"
+    assert surrogate_rows[1]["expected_output"] is None
+    assert surrogate_rows[1]["input_data"] is None
+    assert "expected_output must be valid JSON" in surrogate_rows[1]["reasons"]
+    assert "input_data must be valid JSON" in surrogate_rows[1]["reasons"]
+
+    assert surrogate_rows[2]["status"] == "valid"
+    assert surrogate_rows[2]["expected_output"] == "Xin chào 😀"
+    assert surrogate_rows[2]["input_data"] == {"khóa": "Tiếng Việt 👨‍👩‍👧"}
+    assert JSONResponse(content=surrogate_rows).status_code == 200
 
 
 @pytest.mark.parametrize(

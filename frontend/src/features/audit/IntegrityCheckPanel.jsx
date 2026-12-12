@@ -32,14 +32,17 @@ function IntegrityResult({ result }) {
 }
 
 /** NFR-DAT: recompute the SHA-256 digests of one owned project's records and artifacts. */
-export function IntegrityCheckPanel({ requestAuthed }) {
+export function IntegrityCheckPanel({ requestAuthed, enabled = true, expired = false }) {
   const [projectId, setProjectId] = useState('')
   const [state, setState] = useState({ status: 'idle' })
   const projects = useQuery({
     queryKey: ['private', 'audit', 'projects'],
-    queryFn: ({ signal }) => requestAuthed((token) => listAllProjects(token, {}, signal)),
+    queryFn: ({ signal }) => requestAuthed((token) => listAllProjects(token, {}, signal), signal),
+    enabled,
     retry: false,
     gcTime: 0,
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
   })
 
   async function verify(event) {

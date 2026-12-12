@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Loader2, RotateCcw } from 'lucide-react'
-import { ApiError, linkDatasetReference, listPythonSources } from '../../services/api'
+import { ApiError, linkDatasetReference, listPythonSources, withSessionRefresh } from '../../services/api'
 import { storedFilename } from '../sources/UploadedFiles'
 import { describeDatasetError } from './dataset-errors'
 
@@ -13,14 +13,20 @@ export function sourceOptionLabel(projectId, source) {
   return `${sourceName(projectId, source)} · latest revision ${source.current_revision}`
 }
 
-function usePythonSources(session, projectId, onExpire) {
+function usePythonSources(session, projectId, onExpire, onRefresh) {
   const [state, setState] = useState({ status: 'loading', sources: [], error: null })
   const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
+    let attemptedSession = session
+    const refreshSession = onRefresh && (async (staleSession) => {
+      const refreshed = await onRefresh(staleSession)
+      if (refreshed?.accessToken) attemptedSession = refreshed
+      return refreshed
+    })
     setState({ status: 'loading', sources: [], error: null })
-    listPythonSources(session?.accessToken, projectId, controller.signal)
+    withSessionRefresh(session, refreshSession, (token) => listPythonSources(token, projectId, controller.signal))
       .then((data) => {
         if (controller.signal.aborted) return
         setState({ status: 'success', sources: Array.isArray(data) ? data : [], error: null })
@@ -28,13 +34,13 @@ function usePythonSources(session, projectId, onExpire) {
       .catch((error) => {
         if (controller.signal.aborted) return
         if (error instanceof ApiError && error.status === 401) {
-          onExpire?.(session)
+          onExpire?.(attemptedSession)
           return
         }
         setState({ status: 'error', sources: [], error: describeDatasetError(error).message })
       })
     return () => controller.abort()
-  }, [session, projectId, onExpire, attempt])
+  }, [session, projectId, onExpire, onRefresh, attempt])
 
   return { ...state, retry: () => setAttempt((value) => value + 1) }
 }
@@ -43,13 +49,14 @@ function usePythonSources(session, projectId, onExpire) {
  * FR-CSV-004 reference link: choose one of the project's Python sources (shown by name and revision)
  * instead of typing its UUID. The request still sends `source_id` (UUID) and `revision`.
  */
-export function ReferenceSourceForm({ dataset, projectId, session, onExpire, onLinked }) {
-  const sources = usePythonSources(session, projectId, onExpire)
+export function ReferenceSourceForm({ dataset, projectId, session, onExpire, onRefresh, onLinked }) {
+  const sources = usePythonSources(session, projectId, onExpire, onRefresh)
   const [sourceId, setSourceId] = useState(dataset.reference_source_id || '')
   const [revision, setRevision] = useState(dataset.reference_revision || '')
   const [linking, setLinking] = useState(false)
   const [error, setError] = useState(null)
   const [success, setSuccess] = useState(null)
+  const linkingRef = useRef(false)
 
   const selected = sources.sources.find((source) => source.id === sourceId) ?? null
   const revisions = selected ? Array.from({ length: selected.current_revision }, (_, index) => selected.current_revision - index) : []
@@ -64,23 +71,33 @@ export function ReferenceSourceForm({ dataset, projectId, session, onExpire, onL
 
   async function handleSubmit(event) {
     event.preventDefault()
-    if (!selected || !revision || linking) return
+    if (!selected || !revision || linking || linkingRef.current) return
+    linkingRef.current = true
     setLinking(true)
     setError(null)
     setSuccess(null)
+    let attemptedSession = session
+    const refreshSession = onRefresh && (async (staleSession) => {
+      const refreshed = await onRefresh(staleSession)
+      if (refreshed?.accessToken) attemptedSession = refreshed
+      return refreshed
+    })
     try {
-      const updated = await linkDatasetReference(session?.accessToken, projectId, dataset.dataset_id, selected.id, Number(revision))
+      const updated = await withSessionRefresh(session, refreshSession, (token) =>
+        linkDatasetReference(token, projectId, dataset.dataset_id, selected.id, Number(revision)),
+      )
       onLinked?.(updated)
       setSuccess(`Linked ${sourceName(projectId, selected)} revision ${revision}. Rows were checked again; dataset revision ${updated.revision} was created.`)
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        onExpire?.(session)
+        onExpire?.(attemptedSession)
         return
       }
       setError(err instanceof ApiError && err.status === 404
         ? 'This Python source revision was not found, or you no longer have access to it.'
         : describeDatasetError(err).message)
     } finally {
+      linkingRef.current = false
       setLinking(false)
     }
   }

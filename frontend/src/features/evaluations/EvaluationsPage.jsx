@@ -1,7 +1,7 @@
-import { useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertCircle, ShieldAlert } from 'lucide-react'
-import { Link, useParams } from 'react-router-dom'
+import { Link, useOutletContext, useParams } from 'react-router-dom'
 import { ListSkeleton } from '../../components/common/ListSkeleton'
 import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
 import {
@@ -205,28 +205,85 @@ function EvaluationsDashboard({ projectId, session, onExpire, onRefresh }) {
   const [selectedId, setSelectedId] = useState(null)
   const [evaluatingId, setEvaluatingId] = useState(null)
   const [feedback, setFeedback] = useState(null)
+  const [expired, setExpired] = useState(false)
   const evaluating = useRef(false)
+  const sessionRef = useRef(session)
+  const onRefreshRef = useRef(onRefresh)
+  const onExpireRef = useRef(onExpire)
+  const refreshInFlightRef = useRef(null)
+  const expiredSessionRef = useRef(null)
+  const hasExpiredRef = useRef(false)
 
-  async function requestAuthed(call) {
-    let attemptedSession = session
-    const refreshSession = onRefresh && (async (staleSession) => {
-      const refreshed = await onRefresh(staleSession)
-      if (refreshed?.accessToken) attemptedSession = refreshed
+  useEffect(() => {
+    sessionRef.current = session
+    onRefreshRef.current = onRefresh
+    onExpireRef.current = onExpire
+  }, [session, onRefresh, onExpire])
+
+  useEffect(() => {
+    if (session?.accessToken && expiredSessionRef.current !== session) {
+      setExpired(false)
+      expiredSessionRef.current = null
+      hasExpiredRef.current = false
+    }
+  }, [session])
+
+  const enabled = Boolean(projectId && session?.accessToken) && !expired
+
+  const requestAuthed = useCallback(async (call, signal) => {
+    const currentSession = sessionRef.current
+    let attemptedSession = currentSession
+    const callWithToken = (token) => {
+      signal?.throwIfAborted?.()
+      return call(token)
+    }
+    const refreshHandler = onRefreshRef.current
+    const refreshSession = refreshHandler && (async (staleSession) => {
+      if (!staleSession?.accessToken || hasExpiredRef.current || expiredSessionRef.current) return null
+      if (sessionRef.current && sessionRef.current !== staleSession && sessionRef.current.accessToken) {
+        attemptedSession = sessionRef.current
+        return sessionRef.current
+      }
+      if (!refreshInFlightRef.current) {
+        const inFlight = Promise.resolve(refreshHandler(staleSession)).finally(() => {
+          Promise.resolve().then(() => {
+            if (refreshInFlightRef.current === inFlight) {
+              refreshInFlightRef.current = null
+            }
+          })
+        })
+        refreshInFlightRef.current = inFlight
+      }
+      const refreshed = await refreshInFlightRef.current
+      if (refreshed?.accessToken) {
+        sessionRef.current = refreshed
+        attemptedSession = refreshed
+      }
       return refreshed
     })
     try {
-      return await withSessionRefresh(session, refreshSession, call)
+      return await withSessionRefresh(currentSession, refreshSession, callWithToken)
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) onExpire?.(attemptedSession)
+      if (!signal?.aborted && error instanceof ApiError && error.status === 401) {
+        setExpired(true)
+        if (!hasExpiredRef.current && expiredSessionRef.current !== attemptedSession) {
+          hasExpiredRef.current = true
+          expiredSessionRef.current = attemptedSession
+          onExpireRef.current?.(attemptedSession)
+        }
+      }
       throw error
     }
-  }
+  }, [])
 
   const runsQuery = useQuery({
     queryKey: ['private', 'evaluations', projectId, 'runs'],
-    queryFn: ({ signal }) => requestAuthed((token) => getGenerationProgress(token, projectId, signal)),
+    queryFn: ({ signal }) => requestAuthed((token) => getGenerationProgress(token, projectId, signal), signal),
+    enabled,
     retry: false,
     gcTime: 0,
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
   })
   const runs = runsQuery.data?.runs ?? []
   const pageCount = Math.max(1, Math.ceil(runs.length / EVALUATION_PAGE_SIZE))
@@ -238,15 +295,18 @@ function EvaluationsDashboard({ projectId, session, onExpire, onRefresh }) {
       queryKey: evaluationKey(projectId, run.id),
       queryFn: async ({ signal }) => {
         try {
-          return await requestAuthed((token) => getRunEvaluation(token, projectId, run.id, signal))
+          return await requestAuthed((token) => getRunEvaluation(token, projectId, run.id, signal), signal)
         } catch (error) {
           // 404 on an owned run means "not evaluated yet": shown as such, never as 0.
           if (error instanceof ApiError && error.status === 404) return null
           throw error
         }
       },
+      enabled,
       retry: false,
       gcTime: 0,
+      refetchOnWindowFocus: !expired,
+      refetchOnReconnect: !expired,
     })),
   })
   const pageEvaluations = evaluationQueries.map((query) => query.data).filter(Boolean)
@@ -327,7 +387,17 @@ function EvaluationsDashboard({ projectId, session, onExpire, onRefresh }) {
   )
 }
 
-export function EvaluationsPage(props) {
+export function EvaluationsPage({ session, onExpire, onRefresh, ...rest }) {
   const { projectId } = useParams()
-  return <EvaluationsDashboard key={projectId} projectId={projectId} {...props} />
+  const auth = useOutletContext()
+  return (
+    <EvaluationsDashboard
+      key={projectId}
+      projectId={projectId}
+      session={session ?? auth?.session}
+      onExpire={onExpire ?? auth?.onExpire}
+      onRefresh={onRefresh ?? auth?.onRefresh}
+      {...rest}
+    />
+  )
 }

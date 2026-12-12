@@ -4,11 +4,15 @@ import {
   createDataset,
   createProject,
   cancelExecution,
+  downloadStrategyComparisonCsv,
+  getAssertionReviews,
   getDataset,
   getDatasetVersion,
   getExecution,
   getProject,
   getProjectHistory,
+  getRunEvaluation,
+  getStrategySummary,
   linkDatasetReference,
   listDatasets,
   listExecutions,
@@ -16,6 +20,7 @@ import {
   selectDatasetRows,
   triggerExecution,
   updateProject,
+  upsertAssertionReviews,
   getCurrentUser,
   getHealth,
   login,
@@ -325,7 +330,31 @@ describe('project API calls', () => {
             expect(fetchMock.mock.calls[0][0]).toMatch(/\/api\/v1\/projects\/proj-123\/executions\/exec-456$/);
         });
 
-        it('triggers an execution run', async () => {
+        it('triggers an execution run with explicit generationRunId and default frozen snapshot nulls', async () => {
+            const mockCreated = { id: executionId, status: 'QUEUED', generation_run_id: 'run-older' };
+            const fetchMock = vi.fn().mockResolvedValue({
+                ok: true,
+                json: async () => mockCreated,
+            });
+            vi.stubGlobal('fetch', fetchMock);
+
+            const result = await triggerExecution(accessToken, 'proj 123', {
+                generationRunId: 'run-older',
+                suiteName: 'Regression Suite',
+            });
+            expect(result).toEqual(mockCreated);
+            const [url, options] = fetchMock.mock.calls[0];
+            expect(url).toMatch(/\/api\/v1\/projects\/proj%20123\/executions$/);
+            expect(options.method).toBe('POST');
+            expect(JSON.parse(options.body)).toEqual({
+                generation_run_id: 'run-older',
+                dataset_id: null,
+                source_id: null,
+                suite_name: 'Regression Suite',
+            });
+        });
+
+        it('triggers an execution run with explicit override ids and null generation_run_id when omitted', async () => {
             const mockCreated = { id: executionId, status: 'QUEUED' };
             const fetchMock = vi.fn().mockResolvedValue({
                 ok: true,
@@ -343,6 +372,7 @@ describe('project API calls', () => {
             expect(url).toMatch(/\/api\/v1\/projects\/proj-123\/executions$/);
             expect(options.method).toBe('POST');
             expect(JSON.parse(options.body)).toEqual({
+                generation_run_id: null,
                 dataset_id: 'ds-1',
                 source_id: 'src-1',
                 suite_name: 'Regression Suite',
@@ -367,6 +397,216 @@ describe('project API calls', () => {
             expect(JSON.parse(options.body)).toEqual({
                 reason: 'User cancelled',
             });
+        });
+    });
+
+    describe('Evaluation & Assertion Review API helpers (FE-06)', () => {
+        const projectId = 'proj 123';
+        const runId = 'run/456';
+        const accessToken = 'test-token';
+
+        it('fetches run evaluation with optional execution_id query param', async () => {
+            const mockEval = { project_id: projectId, run_id: runId, execution_id: 'exec-1', evaluation_scope: 'execution', metric_records: [] };
+            const fetchMock = vi.fn().mockResolvedValue({
+                ok: true,
+                json: async () => mockEval,
+            });
+            vi.stubGlobal('fetch', fetchMock);
+
+            const withExec = await getRunEvaluation(accessToken, projectId, runId, { executionId: 'exec-1' });
+            expect(withExec).toEqual(mockEval);
+            expect(fetchMock.mock.calls[0][0]).toMatch(
+                /\/api\/v1\/projects\/proj%20123\/evaluations\/runs\/run%2F456\?execution_id=exec-1$/,
+            );
+
+            await getRunEvaluation(accessToken, projectId, runId);
+            expect(fetchMock.mock.calls[1][0]).toMatch(
+                /\/api\/v1\/projects\/proj%20123\/evaluations\/runs\/run%2F456$/,
+            );
+        });
+
+        it('fetches assertion reviews for a run', async () => {
+            const mockReviews = { project_id: projectId, run_id: runId, reviews: [] };
+            const fetchMock = vi.fn().mockResolvedValue({
+                ok: true,
+                json: async () => mockReviews,
+            });
+            vi.stubGlobal('fetch', fetchMock);
+
+            const result = await getAssertionReviews(accessToken, projectId, runId);
+            expect(result).toEqual(mockReviews);
+            expect(fetchMock.mock.calls[0][0]).toMatch(
+                /\/api\/v1\/projects\/proj%20123\/evaluations\/runs\/run%2F456\/assertion-reviews$/,
+            );
+        });
+
+        it('upserts assertion reviews via PUT', async () => {
+            const reviewsPayload = [{ assertion_id: 'AST-01', rubric_label: 'EFFECTIVE', notes: 'Solid check' }];
+            const mockResponse = { project_id: projectId, run_id: runId, reviews: reviewsPayload };
+            const fetchMock = vi.fn().mockResolvedValue({
+                ok: true,
+                json: async () => mockResponse,
+            });
+            vi.stubGlobal('fetch', fetchMock);
+
+            const result = await upsertAssertionReviews(accessToken, projectId, runId, reviewsPayload);
+            expect(result).toEqual(mockResponse);
+            const [url, options] = fetchMock.mock.calls[0];
+            expect(url).toMatch(
+                /\/api\/v1\/projects\/proj%20123\/evaluations\/runs\/run%2F456\/assertion-reviews$/,
+            );
+            expect(options.method).toBe('PUT');
+            expect(JSON.parse(options.body)).toEqual({ reviews: reviewsPayload });
+        });
+    });
+
+    describe('Strategy Summary API helper (FE-02)', () => {
+        const projectId = 'proj 123';
+        const accessToken = 'test-token';
+
+        it('fetches strategy summary with encoded projectId and optional scalar/array params', async () => {
+            const mockSummary = {
+                project_id: projectId,
+                snapshot_id: null,
+                experiment_id: 'exp-1',
+                snapshot_ids: ['snap-1', 'snap-2'],
+                total_runs: 4,
+                provenance_conditions: [],
+                missing_provenance_fields: [],
+                groups: [],
+            };
+            const fetchMock = vi.fn().mockResolvedValue({
+                ok: true,
+                json: async () => mockSummary,
+            });
+            vi.stubGlobal('fetch', fetchMock);
+
+            const baseResult = await getStrategySummary(accessToken, projectId);
+            expect(baseResult).toEqual(mockSummary);
+            expect(fetchMock.mock.calls[0][0]).toMatch(
+                /\/api\/v1\/projects\/proj%20123\/reports\/strategy-summary$/,
+            );
+
+            await getStrategySummary(accessToken, projectId, {
+                snapshotId: 'snap-0',
+                experimentId: 'exp-1',
+                snapshotIds: ['snap-1', 'snap-2'],
+            });
+            expect(fetchMock.mock.calls[1][0]).toMatch(
+                /\/api\/v1\/projects\/proj%20123\/reports\/strategy-summary\?snapshot_id=snap-0&experiment_id=exp-1&snapshot_ids=snap-1&snapshot_ids=snap-2$/,
+            );
+        });
+
+        it('omits snapshot_ids completely when empty or containing only blank/nullish values', async () => {
+            const mockSummary = { project_id: projectId, groups: [] };
+            const fetchMock = vi.fn().mockResolvedValue({
+                ok: true,
+                json: async () => mockSummary,
+            });
+            vi.stubGlobal('fetch', fetchMock);
+
+            await getStrategySummary(accessToken, projectId, {
+                experimentId: 'exp-1',
+                snapshotIds: [],
+            });
+            expect(fetchMock.mock.calls[0][0]).toMatch(
+                /\/api\/v1\/projects\/proj%20123\/reports\/strategy-summary\?experiment_id=exp-1$/,
+            );
+
+            await getStrategySummary(accessToken, projectId, {
+                snapshotIds: ['', '   ', null, undefined],
+            });
+            expect(fetchMock.mock.calls[1][0]).toMatch(
+                /\/api\/v1\/projects\/proj%20123\/reports\/strategy-summary$/,
+            );
+        });
+
+        it('omits nullish scalar params while preserving snapshotIds and strips ALL sentinels', async () => {
+            const mockSummary = { project_id: projectId, groups: [] };
+            const fetchMock = vi.fn().mockResolvedValue({
+                ok: true,
+                json: async () => mockSummary,
+            });
+            vi.stubGlobal('fetch', fetchMock);
+
+            await getStrategySummary(accessToken, projectId, {
+                snapshotId: null,
+                experimentId: undefined,
+                snapshotIds: ['snap-1', 'snap-2'],
+            });
+            expect(fetchMock.mock.calls[0][0]).toMatch(
+                /\/api\/v1\/projects\/proj%20123\/reports\/strategy-summary\?snapshot_ids=snap-1&snapshot_ids=snap-2$/,
+            );
+
+            await getStrategySummary(accessToken, projectId, {
+                snapshotId: 'ALL',
+                experimentId: ' ALL ',
+            });
+            expect(fetchMock.mock.calls[1][0]).toMatch(
+                /\/api\/v1\/projects\/proj%20123\/reports\/strategy-summary$/,
+            );
+        });
+
+        it('rejects invalid strategy summary payloads missing groups array', async () => {
+            const fetchMock = vi.fn().mockResolvedValue({
+                ok: true,
+                json: async () => ({ project_id: projectId }),
+            });
+            vi.stubGlobal('fetch', fetchMock);
+
+            await expect(getStrategySummary(accessToken, projectId)).rejects.toThrow(
+                'Invalid strategy summary response',
+            );
+        });
+
+        it('supports string snapshotId and AbortSignal overloads on getStrategySummary, downloadStrategyComparisonCsv, and getRunEvaluation', async () => {
+            const controller = new AbortController();
+            const fetchMock = vi.fn().mockImplementation(async (url) => {
+                if (url.includes('/strategy-comparison.csv')) {
+                    return new Response('Strategy Key\r\n', {
+                        status: 200,
+                        headers: {
+                            'Content-Type': 'text/csv; charset=utf-8',
+                            'Content-Disposition': 'attachment; filename="comp.csv"',
+                        },
+                    });
+                }
+                if (url.includes('/evaluations/runs/')) {
+                    return Response.json({ run_id: 'run-1', metric_records: [] });
+                }
+                return Response.json({ project_id: projectId, groups: [] });
+            });
+            vi.stubGlobal('fetch', fetchMock);
+
+            await getStrategySummary(accessToken, projectId, 'snap-str-1', controller.signal);
+            expect(fetchMock.mock.calls[0][0]).toMatch(/\/reports\/strategy-summary\?snapshot_id=snap-str-1$/);
+            expect(fetchMock.mock.calls[0][1].signal).toBe(controller.signal);
+
+            const file3Arg = await downloadStrategyComparisonCsv(accessToken, projectId, controller.signal);
+            expect(file3Arg.filename).toBe('comp.csv');
+            expect(fetchMock.mock.calls[1][0]).toMatch(/\/reports\/exports\/strategy-comparison\.csv$/);
+            expect(fetchMock.mock.calls[1][1].signal).toBe(controller.signal);
+
+            await downloadStrategyComparisonCsv(
+                accessToken,
+                projectId,
+                {
+                    snapshotId: 'snap-1',
+                    experimentId: 'exp-1',
+                    snapshotIds: ['s-a', 's-b'],
+                    model: 'llama-3',
+                    baselineStrategy: 'L1',
+                    strategies: ['L1', 'L2'],
+                },
+                controller.signal,
+            );
+            expect(fetchMock.mock.calls[2][0]).toMatch(
+                /\/reports\/exports\/strategy-comparison\.csv\?snapshot_id=snap-1&experiment_id=exp-1&snapshot_ids=s-a&snapshot_ids=s-b&model=llama-3&baseline_strategy=L1&strategies=L1&strategies=L2$/,
+            );
+
+            await getRunEvaluation(accessToken, projectId, 'run-1', controller.signal);
+            expect(fetchMock.mock.calls[3][0]).toMatch(/\/evaluations\/runs\/run-1$/);
+            expect(fetchMock.mock.calls[3][1].signal).toBe(controller.signal);
         });
     });
 });

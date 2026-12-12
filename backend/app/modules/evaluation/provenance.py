@@ -56,6 +56,7 @@ def build_provenance(
     evaluated_at: datetime,
     runtime_tool_version: str | None = None,
     parameters: dict[str, Any] | None = None,
+    execution_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
     return {
         "evaluator_version": EVALUATOR_VERSION,
@@ -65,6 +66,7 @@ def build_provenance(
         "inputs": {
             "run_id": str(run_id),
             "snapshot_id": str(snapshot_id) if snapshot_id else None,
+            "execution_id": str(execution_id) if execution_id else None,
             "source_sha256": source_sha256,
             "generated_code_sha256": sha256_text(generated_code),
         },

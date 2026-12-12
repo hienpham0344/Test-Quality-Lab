@@ -125,9 +125,12 @@ async def import_csv(
     data = await _request_bytes(
         request, {"text/csv", "application/octet-stream"}, "Use raw CSV file bytes"
     )
-    version = DatasetService(db).import_csv(
-        user.id, project_id, data, decode_mapping(mapping), delimiter
-    )
+    try:
+        version = DatasetService(db).import_csv(
+            user.id, project_id, data, decode_mapping(mapping), delimiter
+        )
+    except (TypeError, ValueError) as exc:
+        raise AppError(ErrorCode.CSV_SCHEMA, str(exc)) from exc
     if version is None:
         raise AppError(ErrorCode.NOT_FOUND, "Project not found")
     return version
@@ -214,9 +217,12 @@ def link_reference(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
-    version = DatasetService(db).link_reference(
-        user.id, project_id, dataset_id, payload.source_id, payload.revision
-    )
+    try:
+        version = DatasetService(db).link_reference(
+            user.id, project_id, dataset_id, payload.source_id, payload.revision
+        )
+    except ValueError as exc:
+        raise AppError(ErrorCode.CSV_ROW_INVALID, str(exc)) from exc
     if version is None:
         raise AppError(ErrorCode.NOT_FOUND, "Dataset or source version not found")
     return version

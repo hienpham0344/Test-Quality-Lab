@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AssertionQualityCard } from '../../src/features/executions/AssertionQualityCard'
@@ -402,5 +402,374 @@ describe('AssertionQualityCard component (UC-10 DoD)', () => {
     })
 
     expect(onInspect).toHaveBeenCalledWith('test_add')
+  })
+
+  it('supports backend AssertionType aliases (TYPE, IDENTITY, TRIVIAL) in table and filter', async () => {
+    const backendTypedDetails = {
+      score: 66.7,
+      summary: { total: 3, verified: 2, failed: 0, ineffective: 1 },
+      assertions: [
+        { id: 'A-1', test_case: 'test_t', statement: 'assert isinstance(x, int)', type: 'TYPE', line: 4, status: 'VERIFIED', strength: 'MEDIUM' },
+        { id: 'A-2', test_case: 'test_i', statement: 'assert x is not None', type: 'IDENTITY', line: 5, status: 'VERIFIED', strength: 'MEDIUM' },
+        { id: 'A-3', test_case: 'test_triv', statement: 'assert True', type: 'TRIVIAL', line: 6, status: 'INEFFECTIVE', strength: 'LOW' },
+      ],
+    }
+
+    await act(async () => {
+      root.render(
+        <AssertionQualityCard
+          assertionScore={66.7}
+          assertionDetails={backendTypedDetails}
+          testCases={[{ id: 'c1', name: 'test_t' }, { id: 'c2', name: 'test_i' }, { id: 'c3', name: 'test_triv' }]}
+        />,
+      )
+    })
+
+    expect(container.textContent).toContain('Type & Instance')
+    expect(container.textContent).toContain('Identity & Truthiness')
+    expect(container.textContent).toContain('Trivial / Tautology')
+
+    const select = container.querySelector('select[aria-label="Filter assertions by type"]')
+    await act(async () => {
+      setInputValue(select, 'TYPE_INSTANCE')
+    })
+
+    expect(container.textContent).toContain('assert isinstance(x, int)')
+    expect(container.textContent).not.toContain('assert x is not None')
+
+    await act(async () => {
+      setInputValue(select, 'TRIVIAL')
+    })
+    expect(container.textContent).toContain('assert True')
+    expect(container.textContent).not.toContain('assert isinstance(x, int)')
+  })
+
+  describe('Assertion reviews API wiring (FE-06)', () => {
+    let fetchMock
+
+    beforeEach(() => {
+      fetchMock = vi.fn()
+      vi.stubGlobal('fetch', fetchMock)
+    })
+
+    afterEach(() => {
+      vi.unstubAllGlobals()
+    })
+
+    it('loads existing reviews, validates notes <= 4000 chars, and saves review via PUT', async () => {
+      fetchMock.mockImplementation(async (url, opts) => {
+        if (url.endsWith('/assertion-reviews') && (!opts?.method || opts.method === 'GET')) {
+          return Response.json({
+            project_id: 'proj-1',
+            run_id: 'run-1',
+            reviews: [
+              { assertion_id: 'AST-01', rubric_label: 'EFFECTIVE', notes: 'Initial review' },
+            ],
+          })
+        }
+        if (url.endsWith('/assertion-reviews') && opts?.method === 'PUT') {
+          const payload = JSON.parse(opts.body)
+          return Response.json({
+            project_id: 'proj-1',
+            run_id: 'run-1',
+            reviews: payload.reviews,
+          })
+        }
+        return Response.json({})
+      })
+
+      await act(async () => {
+        root.render(
+          <AssertionQualityCard
+            assertionScore={83.3}
+            assertionDetails={mockCompleteDetails}
+            testCases={mockTestCases}
+            projectId="proj-1"
+            runId="run-1"
+            session={{ accessToken: 'tok-1' }}
+          />,
+        )
+      })
+
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-testid="review-rubric-AST-01"]')?.value).toBe('EFFECTIVE')
+      })
+      expect(container.querySelector('[data-testid="review-notes-AST-01"]').value).toBe('Initial review')
+
+      // Client-side 4000-char validation blocks PUT
+      const notesInput = container.querySelector('[data-testid="review-notes-AST-01"]')
+      await act(async () => {
+        setInputValue(notesInput, 'a'.repeat(4001))
+      })
+      expect(container.querySelector('[data-testid="review-notes-limit-error-AST-01"]')).not.toBeNull()
+
+      const saveBtn = container.querySelector('[data-testid="save-review-btn-AST-01"]')
+      await act(async () => {
+        saveBtn.click()
+      })
+      expect(fetchMock.mock.calls.filter(([, o]) => o?.method === 'PUT')).toHaveLength(0)
+      expect(container.querySelector('[data-testid="review-status-AST-01"]').textContent).toContain('4000 characters or fewer')
+
+      // Valid update sends PUT and shows saved status
+      await act(async () => {
+        setInputValue(container.querySelector('[data-testid="review-rubric-AST-01"]'), 'WEAK')
+        setInputValue(notesInput, 'Needs stronger bound')
+      })
+      await act(async () => {
+        saveBtn.click()
+      })
+
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-testid="review-status-AST-01"]')?.textContent).toContain('Review saved')
+      })
+      const putCalls = fetchMock.mock.calls.filter(([, o]) => o?.method === 'PUT')
+      expect(putCalls).toHaveLength(1)
+      expect(JSON.parse(putCalls[0][1].body)).toEqual({
+        reviews: [{ assertion_id: 'AST-01', rubric_label: 'WEAK', notes: 'Needs stronger bound' }],
+      })
+    })
+
+    it('refreshes 401 and calls onExpire with attemptedSession on assertion review failure', async () => {
+      const s1 = { accessToken: 's1' }
+      const s2 = { accessToken: 's2' }
+      const onRefresh = vi.fn(async () => s2)
+      const onExpire = vi.fn()
+      fetchMock.mockResolvedValue(Response.json({ detail: { message: 'Expired' } }, { status: 401 }))
+
+      await act(async () => {
+        root.render(
+          <AssertionQualityCard
+            assertionScore={83.3}
+            assertionDetails={mockCompleteDetails}
+            testCases={mockTestCases}
+            projectId="proj-1"
+            runId="run-1"
+            session={s1}
+            onRefresh={onRefresh}
+            onExpire={onExpire}
+          />,
+        )
+      })
+
+      await vi.waitFor(() => {
+        expect(onRefresh).toHaveBeenCalledExactlyOnceWith(s1)
+        expect(onExpire).toHaveBeenCalledExactlyOnceWith(s2)
+      })
+    })
+
+    it('calls onRefresh once and onExpire(S2) once on S1 -> S2 -> 401 with App-style setSession(S2)', async () => {
+      const s1 = { accessToken: 's1' }
+      const s2 = { accessToken: 's2' }
+      const refreshSpy = vi.fn()
+      const expireSpy = vi.fn()
+      fetchMock.mockResolvedValue(Response.json({ detail: { message: 'Expired' } }, { status: 401 }))
+
+      function Harness() {
+        const [session, setSession] = useState(s1)
+        const handleRefresh = async (stale) => {
+          refreshSpy(stale)
+          setSession(s2)
+          return s2
+        }
+        const handleExpire = (attempted) => {
+          expireSpy(attempted)
+          setSession(null)
+        }
+        return (
+          <AssertionQualityCard
+            assertionScore={83.3}
+            assertionDetails={mockCompleteDetails}
+            testCases={mockTestCases}
+            projectId="proj-1"
+            runId="run-1"
+            session={session}
+            onRefresh={handleRefresh}
+            onExpire={handleExpire}
+          />
+        )
+      }
+
+      await act(async () => {
+        root.render(<Harness />)
+      })
+
+      await vi.waitFor(() => {
+        expect(refreshSpy).toHaveBeenCalledExactlyOnceWith(s1)
+        expect(expireSpy).toHaveBeenCalledExactlyOnceWith(s2)
+      })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('resets drafts and rowStatusById with zero cross-run leakage when switching runId on mounted card', async () => {
+      let resolveRun2Get
+      fetchMock.mockImplementation(async (url, opts) => {
+        if (url.includes('/runs/run-1/assertion-reviews') && (!opts?.method || opts.method === 'GET')) {
+          return Response.json({
+            project_id: 'proj-1',
+            run_id: 'run-1',
+            reviews: [{ assertion_id: 'AST-01', rubric_label: 'WEAK', notes: 'Run 1 note' }],
+          })
+        }
+        if (url.includes('/runs/run-1/assertion-reviews') && opts?.method === 'PUT') {
+          const payload = JSON.parse(opts.body)
+          return Response.json({ project_id: 'proj-1', run_id: 'run-1', reviews: payload.reviews })
+        }
+        if (url.includes('/runs/run-2/assertion-reviews')) {
+          return new Promise((resolve) => {
+            resolveRun2Get = resolve
+          })
+        }
+        return Response.json({})
+      })
+
+      await act(async () => {
+        root.render(
+          <AssertionQualityCard
+            assertionScore={83.3}
+            assertionDetails={mockCompleteDetails}
+            testCases={mockTestCases}
+            projectId="proj-1"
+            runId="run-1"
+            session={{ accessToken: 'tok-1' }}
+          />,
+        )
+      })
+
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-testid="review-rubric-AST-01"]')?.value).toBe('WEAK')
+      })
+
+      await act(async () => {
+        container.querySelector('[data-testid="save-review-btn-AST-01"]').click()
+      })
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-testid="review-status-AST-01"]')?.textContent).toContain(
+          'Review saved',
+        )
+      })
+
+      // Also create an unsaved draft on AST-02 in run-1
+      await act(async () => {
+        setInputValue(container.querySelector('[data-testid="review-rubric-AST-02"]'), 'TRIVIAL')
+        setInputValue(container.querySelector('[data-testid="review-notes-AST-02"]'), 'Run 1 draft')
+      })
+
+      // Re-render mounted card with run-2 while run-2 GET is still pending
+      await act(async () => {
+        root.render(
+          <AssertionQualityCard
+            assertionScore={83.3}
+            assertionDetails={mockCompleteDetails}
+            testCases={mockTestCases}
+            projectId="proj-1"
+            runId="run-2"
+            session={{ accessToken: 'tok-1' }}
+          />,
+        )
+      })
+
+      // Immediately cleared before run-2 GET resolves
+      expect(container.querySelector('[data-testid="review-rubric-AST-01"]').value).toBe('')
+      expect(container.querySelector('[data-testid="review-notes-AST-01"]').value).toBe('')
+      expect(container.querySelector('[data-testid="review-status-AST-01"]')).toBeNull()
+      expect(container.querySelector('[data-testid="review-rubric-AST-02"]').value).toBe('')
+      expect(container.querySelector('[data-testid="review-notes-AST-02"]').value).toBe('')
+
+      await act(async () => {
+        resolveRun2Get(
+          Response.json({
+            project_id: 'proj-1',
+            run_id: 'run-2',
+            reviews: [{ assertion_id: 'AST-01', rubric_label: 'EFFECTIVE', notes: 'Run 2 note' }],
+          }),
+        )
+      })
+
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-testid="review-rubric-AST-01"]')?.value).toBe(
+          'EFFECTIVE',
+        )
+      })
+      expect(container.querySelector('[data-testid="review-notes-AST-01"]').value).toBe('Run 2 note')
+      expect(container.querySelector('[data-testid="review-status-AST-01"]')).toBeNull()
+      expect(container.querySelector('[data-testid="review-rubric-AST-02"]').value).toBe('')
+      expect(container.querySelector('[data-testid="review-notes-AST-02"]').value).toBe('')
+    })
+
+    it('preserves both saved reviews when saving AST-01 and AST-02 concurrently', async () => {
+      const pendingPuts = {}
+      fetchMock.mockImplementation(async (url, opts) => {
+        if (url.endsWith('/assertion-reviews') && (!opts?.method || opts.method === 'GET')) {
+          return Response.json({ project_id: 'proj-1', run_id: 'run-1', reviews: [] })
+        }
+        if (url.endsWith('/assertion-reviews') && opts?.method === 'PUT') {
+          const payload = JSON.parse(opts.body)
+          const id = payload.reviews[0].assertion_id
+          return new Promise((resolve) => {
+            pendingPuts[id] = () =>
+              resolve(
+                Response.json({
+                  project_id: 'proj-1',
+                  run_id: 'run-1',
+                  reviews: payload.reviews,
+                }),
+              )
+          })
+        }
+        return Response.json({})
+      })
+
+      await act(async () => {
+        root.render(
+          <AssertionQualityCard
+            assertionScore={83.3}
+            assertionDetails={mockCompleteDetails}
+            testCases={mockTestCases}
+            projectId="proj-1"
+            runId="run-1"
+            session={{ accessToken: 'tok-1' }}
+          />,
+        )
+      })
+
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-testid="assertion-reviews-loading"]')).toBeNull()
+      })
+
+      await act(async () => {
+        setInputValue(container.querySelector('[data-testid="review-rubric-AST-01"]'), 'EFFECTIVE')
+        setInputValue(container.querySelector('[data-testid="review-notes-AST-01"]'), 'First note')
+        setInputValue(container.querySelector('[data-testid="review-rubric-AST-02"]'), 'WEAK')
+        setInputValue(container.querySelector('[data-testid="review-notes-AST-02"]'), 'Second note')
+      })
+
+      await act(async () => {
+        container.querySelector('[data-testid="save-review-btn-AST-01"]').click()
+        container.querySelector('[data-testid="save-review-btn-AST-02"]').click()
+      })
+
+      expect(pendingPuts['AST-01']).toBeDefined()
+      expect(pendingPuts['AST-02']).toBeDefined()
+      expect(container.querySelector('[data-testid="save-review-btn-AST-01"]').disabled).toBe(true)
+      expect(container.querySelector('[data-testid="save-review-btn-AST-02"]').disabled).toBe(true)
+
+      await act(async () => {
+        pendingPuts['AST-01']()
+        pendingPuts['AST-02']()
+      })
+
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-testid="review-status-AST-01"]')?.textContent).toContain(
+          'Review saved',
+        )
+        expect(container.querySelector('[data-testid="review-status-AST-02"]')?.textContent).toContain(
+          'Review saved',
+        )
+      })
+      expect(container.querySelector('[data-testid="review-rubric-AST-01"]').value).toBe('EFFECTIVE')
+      expect(container.querySelector('[data-testid="review-notes-AST-01"]').value).toBe('First note')
+      expect(container.querySelector('[data-testid="review-rubric-AST-02"]').value).toBe('WEAK')
+      expect(container.querySelector('[data-testid="review-notes-AST-02"]').value).toBe('Second note')
+    })
   })
 })

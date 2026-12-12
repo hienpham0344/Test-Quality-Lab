@@ -2,8 +2,8 @@ import { Link } from 'react-router-dom'
 import { formatDate } from '../../lib/format-date'
 import { ListSkeleton } from '../../components/common/ListSkeleton'
 import { FileCheck } from 'lucide-react'
-import { useEffect, useState } from 'react'
-import { AuthApiError } from '../../services/api'
+import { useEffect, useRef, useState } from 'react'
+import { AuthApiError, withSessionRefresh } from '../../services/api'
 
 function filenameKey(projectId, id) {
   return `test-quality-lab:input:${projectId}:${id}`
@@ -17,15 +17,37 @@ export function storedFilename(projectId, id) {
   }
 }
 
-export function useUploadedFiles(listFiles, session, projectId, onExpire) {
+export function useUploadedFiles(listFiles, session, projectId, onExpire, onRefresh) {
   const [files, setFiles] = useState([])
   const [listError, setListError] = useState('')
   const [loadingFiles, setLoadingFiles] = useState(true)
   const [attempt, setAttempt] = useState(0)
+  const hasSession = Boolean(session?.accessToken)
+  const sessionRef = useRef(session)
+  const onExpireRef = useRef(onExpire)
+  const onRefreshRef = useRef(onRefresh)
 
   useEffect(() => {
+    sessionRef.current = session
+    onExpireRef.current = onExpire
+    onRefreshRef.current = onRefresh
+  })
+
+  useEffect(() => {
+    if (!hasSession) {
+      setLoadingFiles(false)
+      return
+    }
     const controller = new AbortController()
-    listFiles(session.accessToken, projectId, controller.signal)
+    const initialSession = sessionRef.current
+    let attemptedSession = initialSession
+    const refreshHandler = onRefreshRef.current
+    const refreshSession = refreshHandler && (async (staleSession) => {
+      const refreshed = await refreshHandler(staleSession)
+      if (refreshed?.accessToken) attemptedSession = refreshed
+      return refreshed
+    })
+    withSessionRefresh(initialSession, refreshSession, (token) => listFiles(token, projectId, controller.signal))
       .then((result) => {
         if (controller.signal.aborted) return
         const listed = result.map((file) => ({ ...file, filename: file.filename || storedFilename(projectId, file.id) }))
@@ -36,14 +58,14 @@ export function useUploadedFiles(listFiles, session, projectId, onExpire) {
       })
       .catch((error) => {
         if (controller.signal.aborted) return
-        if (error instanceof AuthApiError && error.status === 401) onExpire(session)
+        if (error instanceof AuthApiError && error.status === 401) onExpireRef.current?.(attemptedSession)
         else setListError(error.message)
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoadingFiles(false)
       })
     return () => controller.abort()
-  }, [listFiles, session, projectId, onExpire, attempt])
+  }, [listFiles, projectId, attempt, hasSession])
 
   return {
     files, listError, loadingFiles,

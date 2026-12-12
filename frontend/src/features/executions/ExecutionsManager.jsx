@@ -1,6 +1,7 @@
 import { ListSkeleton } from '../../components/common/ListSkeleton'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useInRouterContext, useSearchParams } from 'react-router-dom'
 import {
   AlertCircle,
   Ban,
@@ -15,19 +16,20 @@ import {
   AuthApiError,
   cancelExecution,
   getExecution,
+  getGenerationProgress,
   listDatasets,
   listExecutions,
   listPythonSources,
   triggerExecution,
+  withSessionRefresh,
 } from '../../services/api'
 import { ExecutionCard } from './ExecutionCard'
 import { CancelExecutionModal } from './CancelExecutionModal'
 import { ExecutionDetailModal } from './ExecutionDetailModal'
 import { TriggerExecutionModal } from './TriggerExecutionModal'
-import { isCancellable } from './execution-status'
 import { describeExecutionError } from './execution-errors'
 
-export function ExecutionsManager({ session, projectId, onExpire }) {
+function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linkedRunId = null }) {
   const queryClient = useQueryClient()
 
   // State
@@ -35,58 +37,171 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
   const [searchQuery, setSearchQuery] = useState('')
   const [selectedForCancel, setSelectedForCancel] = useState(null)
   const [selectedForInspect, setSelectedForInspect] = useState(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+  const [detailError, setDetailError] = useState(null)
   const [isTriggerModalOpen, setIsTriggerModalOpen] = useState(false)
+  const [preselectedRunId, setPreselectedRunId] = useState(null)
   const [isCancelling, setIsCancelling] = useState(false)
   const [isTriggering, setIsTriggering] = useState(false)
   const [feedback, setFeedback] = useState(null) // { type: 'success' | 'error', message: string }
+  const [expired, setExpired] = useState(false)
+  const refreshInFlightRef = useRef(null)
+  const expiredSessionRef = useRef(null)
+  const hasExpiredRef = useRef(false)
+  const cancellingRef = useRef(false)
+  const triggeringRef = useRef(false)
+  const handledRunIdRef = useRef(null)
+  const inspectAbortRef = useRef(null)
+  const inspectReqIdRef = useRef(0)
+
+  useEffect(() => {
+    if (session?.accessToken) {
+      setExpired(false)
+      expiredSessionRef.current = null
+      hasExpiredRef.current = false
+    }
+  }, [session?.accessToken])
+
+  useEffect(() => {
+    return () => {
+      inspectAbortRef.current?.abort()
+    }
+  }, [])
+
+  async function requestAuthed(call) {
+    let attemptedSession = session
+    const refreshSession = onRefresh && (async (staleSession) => {
+      if (!staleSession?.accessToken || hasExpiredRef.current || expiredSessionRef.current) return null
+      if (!refreshInFlightRef.current) {
+        const inFlight = Promise.resolve(onRefresh(staleSession)).finally(() => {
+          Promise.resolve().then(() => {
+            if (refreshInFlightRef.current === inFlight) {
+              refreshInFlightRef.current = null
+            }
+          })
+        })
+        refreshInFlightRef.current = inFlight
+      }
+      const refreshed = await refreshInFlightRef.current
+      if (refreshed?.accessToken) attemptedSession = refreshed
+      return refreshed
+    })
+    try {
+      return await withSessionRefresh(session, refreshSession, call)
+    } catch (error) {
+      if (error instanceof AuthApiError && error.status === 401) {
+        setExpired(true)
+        if (!hasExpiredRef.current && expiredSessionRef.current !== attemptedSession) {
+          hasExpiredRef.current = true
+          expiredSessionRef.current = attemptedSession
+          onExpire?.(attemptedSession)
+        }
+      }
+      throw error
+    }
+  }
 
   // Query executions
   const executionsQuery = useQuery({
     queryKey: ['private', 'executions', projectId],
-    queryFn: ({ signal }) => listExecutions(session.accessToken, projectId, signal),
-    enabled: Boolean(session?.accessToken && projectId),
+    queryFn: ({ signal }) => requestAuthed((token) => listExecutions(token, projectId, signal)),
+    enabled: Boolean(session?.accessToken && projectId) && !expired,
     retry: false,
     gcTime: 0,
-    refetchInterval: 10000, // Background poll every 10s for active runs
+    refetchInterval: ({ state }) =>
+      expired || [401, 403, 404, 501].includes(state.error?.status) ? false : 10000, // Background poll every 10s for active runs
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
   })
 
   // Query datasets & sources for trigger modal
   const datasetsQuery = useQuery({
     queryKey: ['private', 'datasets', projectId],
-    queryFn: ({ signal }) => listDatasets(session.accessToken, projectId, signal),
-    enabled: Boolean(session?.accessToken && projectId),
+    queryFn: ({ signal }) => requestAuthed((token) => listDatasets(token, projectId, signal)),
+    enabled: Boolean(session?.accessToken && projectId) && !expired,
     retry: false,
     gcTime: 0,
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
   })
 
   const sourcesQuery = useQuery({
     queryKey: ['private', 'sources', projectId],
-    queryFn: ({ signal }) => listPythonSources(session.accessToken, projectId, signal),
-    enabled: Boolean(session?.accessToken && projectId),
+    queryFn: ({ signal }) => requestAuthed((token) => listPythonSources(token, projectId, signal)),
+    enabled: Boolean(session?.accessToken && projectId) && !expired,
     retry: false,
     gcTime: 0,
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
   })
 
-  // Full execution detail (cases, logs, error) for the inspect dialog. List items carry no cases or logs.
-  const inspectId = selectedForInspect?.id ?? null
-  const detailQuery = useQuery({
-    queryKey: ['private', 'executions', projectId, 'detail', inspectId],
-    queryFn: ({ signal }) => getExecution(session.accessToken, projectId, inspectId, signal),
-    enabled: Boolean(session?.accessToken && projectId && inspectId),
+  const generationQuery = useQuery({
+    queryKey: ['private', 'generation', projectId],
+    queryFn: ({ signal }) => requestAuthed((token) => getGenerationProgress(token, projectId, signal)),
+    enabled:
+      Boolean(session?.accessToken && projectId) &&
+      !expired &&
+      (isTriggerModalOpen || Boolean(linkedRunId)),
     retry: false,
     gcTime: 0,
-    refetchInterval: (query) => (isCancellable(query.state.data?.status) ? 10000 : false),
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
   })
 
-  // Session expiry check
   useEffect(() => {
-    const expired = [executionsQuery.error, detailQuery.error].some(
-      (error) => error instanceof AuthApiError && error.status === 401,
-    )
-    if (expired) onExpire(session)
-  }, [executionsQuery.error, detailQuery.error, onExpire, session])
+    if (!linkedRunId) {
+      handledRunIdRef.current = null
+      return
+    }
+    if (handledRunIdRef.current === linkedRunId) return
 
-  const executions = executionsQuery.data || []
+    if (generationQuery.isError) {
+      if (generationQuery.error instanceof AuthApiError && generationQuery.error.status === 401) {
+        return
+      }
+      handledRunIdRef.current = linkedRunId
+      setFeedback({
+        type: 'error',
+        message: generationQuery.error?.message || 'Failed to load generation runs for the selected artifact.',
+      })
+      return
+    }
+
+    if (generationQuery.isSuccess) {
+      handledRunIdRef.current = linkedRunId
+      const target = (generationQuery.data?.runs || []).find((r) => r.id === linkedRunId)
+      if (target?.status === 'COMPLETED' && target?.artifact_eligible === true) {
+        setPreselectedRunId(linkedRunId)
+        setIsTriggerModalOpen(true)
+      } else if (target) {
+        setFeedback({
+          type: 'error',
+          message: `Generation run ${linkedRunId} is not eligible for execution (status: ${target.status}).`,
+        })
+      } else {
+        setFeedback({
+          type: 'error',
+          message: `Generation run ${linkedRunId} was not found in this project.`,
+        })
+      }
+    }
+  }, [
+    linkedRunId,
+    generationQuery.isSuccess,
+    generationQuery.isError,
+    generationQuery.data,
+    generationQuery.error,
+  ])
+
+  const executions = useMemo(() => executionsQuery.data || [], [executionsQuery.data])
+
+  const siblingExecutionCount = useMemo(() => {
+    if (!selectedForInspect?.generation_run_id) return 1
+    const count = executions.filter(
+      (e) => e.generation_run_id === selectedForInspect.generation_run_id,
+    ).length
+    return count > 0 ? count : 1
+  }, [executions, selectedForInspect?.generation_run_id])
 
   // Filtered list
   const filteredExecutions = useMemo(() => {
@@ -119,24 +234,75 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
     })
   }, [executions, filterTab, searchQuery])
 
+  // Inspect handler (FE-06: fetch full ExecutionOutput detail=True)
+  async function handleInspectClick(target) {
+    if (!target) return
+    inspectAbortRef.current?.abort()
+    const controller = new AbortController()
+    inspectAbortRef.current = controller
+    const reqId = ++inspectReqIdRef.current
+
+    setSelectedForInspect(target)
+    setDetailError(null)
+    setDetailLoading(true)
+
+    try {
+      const detail = await requestAuthed((token) =>
+        getExecution(token, projectId, target.id, controller.signal),
+      )
+      if (reqId !== inspectReqIdRef.current || controller.signal.aborted) return
+      if (detail && !Array.isArray(detail) && detail.id) {
+        setSelectedForInspect(detail)
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError' || reqId !== inspectReqIdRef.current) return
+      if (err instanceof AuthApiError && err.status === 401) return
+      setDetailError(err)
+    } finally {
+      if (reqId === inspectReqIdRef.current) {
+        setDetailLoading(false)
+      }
+    }
+  }
+
+  function handleCloseInspect() {
+    inspectAbortRef.current?.abort()
+    inspectReqIdRef.current += 1
+    setSelectedForInspect(null)
+    setDetailLoading(false)
+    setDetailError(null)
+  }
+
   // Cancellation handler
   async function handleConfirmCancel(reason) {
-    if (!selectedForCancel) return
+    if (!selectedForCancel || cancellingRef.current) return
+    cancellingRef.current = true
     setIsCancelling(true)
     try {
-      const updated = await cancelExecution(
-        session.accessToken,
-        projectId,
-        selectedForCancel.id,
-        { reason }
+      const updated = await requestAuthed((token) =>
+        cancelExecution(
+          token,
+          projectId,
+          selectedForCancel.id,
+          { reason }
+        )
       )
       // Invalidate queries to refresh list
       await queryClient.invalidateQueries({
         queryKey: ['private', 'executions', projectId],
       })
-      // If inspect modal was open on this execution, update it
+      // If inspect modal was open on this execution, preserve cases/logs if omitted
       if (selectedForInspect?.id === selectedForCancel.id) {
-        setSelectedForInspect(updated)
+        setSelectedForInspect((prev) =>
+          prev
+            ? {
+                ...prev,
+                ...updated,
+                cases: updated?.cases?.length ? updated.cases : prev.cases,
+                logs: updated?.logs?.length ? updated.logs : prev.logs,
+              }
+            : updated,
+        )
       }
       setSelectedForCancel(null)
       setFeedback({
@@ -144,41 +310,41 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
         message: `Execution run ${selectedForCancel.id} was cancelled successfully.`,
       })
     } catch (err) {
-      if (err instanceof AuthApiError && err.status === 401) {
-        onExpire(session)
-        return
-      }
+      if (err instanceof AuthApiError && err.status === 401) return
       setFeedback({ type: 'error', message: describeExecutionError(err, 'cancel the run') })
     } finally {
+      cancellingRef.current = false
       setIsCancelling(false)
     }
   }
 
   // Trigger handler
   async function handleConfirmTrigger(formData) {
+    if (triggeringRef.current) return
+    triggeringRef.current = true
     setIsTriggering(true)
     try {
-      const created = await triggerExecution(session.accessToken, projectId, formData)
+      const created = await requestAuthed((token) => triggerExecution(token, projectId, formData))
       await queryClient.invalidateQueries({
         queryKey: ['private', 'executions', projectId],
       })
       setIsTriggerModalOpen(false)
+      setPreselectedRunId(null)
       setFeedback({
         type: 'success',
         message: `Execution run ${created.id} was recorded. While the sandbox is disabled it will end as BLOCKED and nothing is executed.`,
       })
     } catch (err) {
-      if (err instanceof AuthApiError && err.status === 401) {
-        onExpire(session)
-        return
-      }
+      if (err instanceof AuthApiError && err.status === 401) return
       // A 503 still records a FAILED run (BROKER_ENQUEUE_FAILED): refresh the list so it appears.
       if (err instanceof AuthApiError && err.status === 503) {
         setIsTriggerModalOpen(false)
+        setPreselectedRunId(null)
         void queryClient.invalidateQueries({ queryKey: ['private', 'executions', projectId] })
       }
       setFeedback({ type: 'error', message: describeExecutionError(err, 'start the run') })
     } finally {
+      triggeringRef.current = false
       setIsTriggering(false)
     }
   }
@@ -197,10 +363,10 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
           </div>
           <div className="space-y-1.5">
             <h2 id="sandbox-notice-title" className="text-sm font-semibold text-amber-200">
-              Running generated tests is disabled
+              Sandbox execution policy: Running generated tests is disabled
             </h2>
             <ul className="list-disc pl-4 text-xs text-amber-300/90 leading-relaxed space-y-0.5">
-              <li>Execution of generated tests is disabled until the sandbox security review passes.</li>
+              <li>Execution of generated tests is disabled until the sandbox security review passes. Untrusted Python execution is currently disabled.</li>
               <li>Runs you start are recorded with the status <span className="font-semibold">BLOCKED</span>. No code is executed.</li>
               <li>Coverage and mutation metrics for these runs show <span className="font-mono">N/A</span>, not zero.</li>
             </ul>
@@ -265,7 +431,10 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
               type="button"
               data-testid="trigger-new-run-btn"
               data-tour="executions-trigger"
-              onClick={() => setIsTriggerModalOpen(true)}
+              onClick={() => {
+                setPreselectedRunId(null)
+                setIsTriggerModalOpen(true)
+              }}
               className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 text-xs font-medium text-white hover:bg-indigo-500 transition cursor-pointer shadow-sm"
             >
               <Play size={13} />
@@ -330,12 +499,12 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
       </div>
 
       {/* Loading state */}
-      {executionsQuery.isPending && (
+      {(executionsQuery.isPending || expired) && (
         <ListSkeleton label="Loading execution runs…" columns={4} className="rounded-xl border border-slate-800 bg-slate-900" />
       )}
 
       {/* Error state */}
-      {executionsQuery.isError && (
+      {executionsQuery.isError && !expired && (
         <div className="rounded-xl border border-rose-900/60 bg-rose-950/40 p-6 text-center text-xs text-rose-300">
           <AlertCircle size={24} className="mx-auto text-rose-400 mb-2" />
           <p className="font-semibold">Failed to load execution runs.</p>
@@ -346,7 +515,7 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
       )}
 
       {/* Empty State */}
-      {!executionsQuery.isPending && !executionsQuery.isError && filteredExecutions.length === 0 && (
+      {!executionsQuery.isPending && !executionsQuery.isError && !expired && filteredExecutions.length === 0 && (
         <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-12 text-center">
           <Ban size={28} className="mx-auto text-slate-500 mb-2" />
           <h4 className="text-sm font-semibold text-white">No execution runs found</h4>
@@ -377,7 +546,7 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
             key={exec.id}
             execution={exec}
             onCancelClick={(target) => setSelectedForCancel(target)}
-            onInspectClick={(target) => setSelectedForInspect(target)}
+            onInspectClick={(target) => void handleInspectClick(target)}
           />
         ))}
       </div>
@@ -395,11 +564,17 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
       {/* Inspection Modal */}
       {selectedForInspect && (
         <ExecutionDetailModal
-          execution={detailQuery.data ?? selectedForInspect}
-          detailStatus={detailQuery.isPending ? 'loading' : detailQuery.isError ? 'error' : 'success'}
-          detailError={detailQuery.error}
-          onRetryDetail={() => { void detailQuery.refetch() }}
-          onClose={() => setSelectedForInspect(null)}
+          execution={selectedForInspect}
+          projectId={projectId}
+          session={session}
+          onRefresh={onRefresh}
+          onExpire={onExpire}
+          detailLoading={detailLoading}
+          detailStatus={detailLoading ? 'loading' : detailError ? 'error' : 'success'}
+          detailError={detailError}
+          onRetryDetail={() => selectedForInspect && void handleInspectClick(selectedForInspect)}
+          siblingExecutionCount={siblingExecutionCount}
+          onClose={handleCloseInspect}
           onCancelClick={setSelectedForCancel}
         />
       )}
@@ -407,13 +582,33 @@ export function ExecutionsManager({ session, projectId, onExpire }) {
       {/* Trigger Modal */}
       {isTriggerModalOpen && (
         <TriggerExecutionModal
+          runs={generationQuery.data?.runs || []}
+          snapshots={generationQuery.data?.approved_snapshots || []}
           datasets={datasetsQuery.data || []}
           sources={sourcesQuery.data || []}
+          initialRunId={preselectedRunId}
+          isLoadingRuns={generationQuery.isPending || generationQuery.isFetching}
+          runsError={generationQuery.isError ? generationQuery.error : null}
+          onRetryRuns={() => void generationQuery.refetch()}
           onConfirm={handleConfirmTrigger}
-          onClose={() => setIsTriggerModalOpen(false)}
+          onClose={() => {
+            setIsTriggerModalOpen(false)
+            setPreselectedRunId(null)
+          }}
           isSubmitting={isTriggering}
         />
       )}
     </div>
   )
+}
+
+function ExecutionsManagerWithRouter(props) {
+  const [searchParams] = useSearchParams()
+  return <ExecutionsManagerInner {...props} linkedRunId={searchParams.get('runId')} />
+}
+
+export function ExecutionsManager(props) {
+  return useInRouterContext()
+    ? <ExecutionsManagerWithRouter {...props} />
+    : <ExecutionsManagerInner {...props} linkedRunId={null} />
 }

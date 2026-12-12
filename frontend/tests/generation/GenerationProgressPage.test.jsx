@@ -336,4 +336,58 @@ describe('Generation progress (#42)', () => {
     await vi.waitFor(() => expect(get('#generation-snapshot')?.value).toBe(approved.id))
     expect(get('button[type=submit]').disabled).toBe(false)
   })
+
+  it('stops 5s polling cleanly after startGeneration mutation fails with 401', async () => {
+    vi.useFakeTimers()
+    try {
+      const refreshed = { accessToken: 'fresh-token' }
+      const onRefresh = vi.fn(async () => refreshed)
+      fetchMock.mockImplementation(async (_url, options) => {
+        if (options?.method === 'POST') return new Response(null, { status: 401 })
+        return progress([], [approved])
+      })
+      await renderPage('', onRefresh)
+      await selectApproved(approved.id)
+      await act(async () => {
+        submit()
+      })
+
+      await vi.waitFor(() => {
+        expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+        expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+      })
+      const callsAfterExpiry = fetchMock.mock.calls.length
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000)
+      })
+      expect(fetchMock.mock.calls.length).toBe(callsAfterExpiry)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('renders Run execution link only for COMPLETED and artifact_eligible runs (FE-05)', async () => {
+    fetchMock.mockResolvedValueOnce(
+      progress([
+        { ...run, id: 'run-eligible', status: 'COMPLETED', artifact_eligible: true },
+        { ...run, id: 'run-ineligible', status: 'COMPLETED', artifact_eligible: false },
+        { ...run, id: 'run-failed', status: 'FAILED', artifact_eligible: false },
+        { ...run, id: 'run-running', status: 'RUNNING', artifact_eligible: false },
+      ]),
+    )
+
+    await renderPage()
+
+    await vi.waitFor(() => {
+      expect(get('a[aria-label="Run execution for run run-eligible"]')).not.toBeNull()
+    })
+
+    expect(get('a[aria-label="Run execution for run run-eligible"]').getAttribute('href')).toBe(
+      '/projects/demo-project/executions?runId=run-eligible',
+    )
+    expect(get('a[aria-label="Run execution for run run-ineligible"]')).toBeNull()
+    expect(get('a[aria-label="Run execution for run run-failed"]')).toBeNull()
+    expect(get('a[aria-label="Run execution for run run-running"]')).toBeNull()
+  })
 })

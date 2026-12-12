@@ -31,9 +31,14 @@ export function ProvenanceAuditCard({ execution }) {
   if (!execution) return null
 
   const sourceName = reported(execution.source_name, execution.source_id)
-  const sourceHash = reported(execution.source_sha256)
+  const sourceHash = reported(execution.source_sha256, execution.evaluation?.source_sha256)
   const datasetName = reported(execution.dataset_name, execution.dataset_id)
-  const datasetHash = reported(execution.dataset_sha256, execution.dataset_snapshot_id)
+  const datasetHash = reported(
+    execution.dataset_sha256,
+    execution.dataset_snapshot_id,
+    execution.evaluation?.snapshot_id,
+    execution.snapshot_id,
+  )
   const policy = execution.sandbox_policy && typeof execution.sandbox_policy === 'object' ? execution.sandbox_policy : null
   const timeout = Number.isFinite(policy?.timeout_seconds) ? `${policy.timeout_seconds} seconds` : NOT_REPORTED
   const complete = [sourceHash, datasetHash].every((value) => value !== null)

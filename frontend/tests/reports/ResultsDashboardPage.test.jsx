@@ -47,7 +47,7 @@ const strategySummary = {
 
 let historyPages
 
-function routes({ history, deleteResponse, results } = {}) {
+function routes({ history, deleteResponse, results, snapshots, evaluation } = {}) {
   return async (url, init = {}) => {
     const { pathname, searchParams } = new URL(url)
     const method = init.method ?? 'GET'
@@ -65,6 +65,11 @@ function routes({ history, deleteResponse, results } = {}) {
       return new Response('id\r\n', { headers: { 'Content-Type': 'text/csv', 'Content-Disposition': 'attachment; filename="project-proj-1-runs.csv"' } })
     }
     if (pathname.endsWith('/reports/exports/strategy-comparison.csv')) return new Response('strategy\r\n', { headers: { 'Content-Type': 'text/csv' } })
+    if (pathname.endsWith('/snapshots') && snapshots) return snapshots()
+    if (pathname.includes('/evaluations/runs/') && pathname.endsWith('/assertion-reviews')) {
+      return Response.json({ project_id: 'proj-1', run_id: 'run-1', reviews: [] })
+    }
+    if (pathname.includes('/evaluations/runs/') && evaluation) return evaluation()
     if (method === 'DELETE' && pathname.includes('/reports/runs/')) return deleteResponse ? deleteResponse() : Response.json({ total_runs: 1 })
     return Response.json({ id: 'proj-1', name: 'Project One' })
   }
@@ -89,13 +94,16 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
-async function renderPage(path = '/projects/proj-1/results') {
+async function renderPage(path = '/projects/proj-1/results', extraProps = {}) {
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
         <MemoryRouter initialEntries={[path]}>
           <Routes>
-            <Route path="/projects/:projectId/results" element={<ResultsDashboardPage session={session} onExpire={onExpire} />} />
+            <Route
+              path="/projects/:projectId/results"
+              element={<ResultsDashboardPage session={session} onExpire={onExpire} {...extraProps} />}
+            />
           </Routes>
         </MemoryRouter>
       </QueryClientProvider>,
@@ -107,11 +115,12 @@ const get = (selector) => document.body.querySelector(selector)
 const calls = (fragment) => fetchMock.mock.calls.filter(([url]) => url.includes(fragment))
 
 function change(element, value) {
-  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(element, value)
-  element.dispatchEvent(new Event('change', { bubbles: true }))
+  const proto = element instanceof HTMLSelectElement ? HTMLSelectElement.prototype : HTMLInputElement.prototype
+  Object.getOwnPropertyDescriptor(proto, 'value').set.call(element, value)
+  element.dispatchEvent(new Event(element instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }))
 }
 
-describe('ResultsDashboardPage (UC-11, UC-13)', () => {
+describe('ResultsDashboardPage (UC-11, UC-13, FE-01, FE-02, FE-03, FE-06)', () => {
   it('loads progress, history and metric states from the reports endpoints', async () => {
     historyPages = [[historyItem('run-1', 'COMPLETED'), historyItem('run-2', 'RUNNING')]]
     fetchMock.mockImplementation(routes())
@@ -164,7 +173,23 @@ describe('ResultsDashboardPage (UC-11, UC-13)', () => {
     await vi.waitFor(() => expect(onExpire).toHaveBeenCalledWith(session))
   })
 
-  it('downloads the server-built CSV as a blob (no client-built CSV)', async () => {
+  it('coalesces concurrent 401s across reports endpoints into 1 onRefresh call and retries (FE-01)', async () => {
+    const refreshed = { accessToken: 'fresh-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    historyPages = [[historyItem('run-1', 'COMPLETED')]]
+    fetchMock.mockImplementation(async (url, init = {}) => {
+      if (init.headers?.Authorization !== 'Bearer fresh-token') {
+        return new Response(null, { status: 401 })
+      }
+      return routes()(url, init)
+    })
+    await renderPage('/projects/proj-1/results', { onRefresh })
+    await vi.waitFor(() => expect(get('[data-testid="result-row-run-1"]')).not.toBeNull())
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+    expect(onExpire).not.toHaveBeenCalled()
+  })
+
+  it('downloads the server-built CSV as a blob with explicit filtered scope label (FE-03)', async () => {
     const page = () => Response.json([historyItem('run-1', 'COMPLETED')], { headers: { 'X-Total-Count': '1' } })
     fetchMock.mockImplementation(routes({ history: page }))
     const original = { create: URL.createObjectURL, revoke: URL.revokeObjectURL }
@@ -175,11 +200,14 @@ describe('ResultsDashboardPage (UC-11, UC-13)', () => {
     try {
       await renderPage()
       await vi.waitFor(() => expect(get('[data-testid="result-row-run-1"]')).not.toBeNull())
+      expect(get('[data-testid="export-csv-btn"]').textContent).toContain('Export filtered runs CSV')
       await act(async () => change(get('[data-testid="filter-status-select"]'), 'COMPLETED'))
-      await act(async () => get('[data-testid="export-runs-csv-btn"]').click())
+      await act(async () => change(get('[data-testid="search-results-input"]'), 'add'))
+      await act(async () => get('[data-testid="export-csv-btn"]').click())
       await vi.waitFor(() => expect(get('[data-testid="dashboard-feedback"]').textContent).toContain('project-proj-1-runs.csv'))
       const exportUrl = new URL(calls('/reports/exports/runs.csv')[0][0])
       expect(exportUrl.searchParams.get('status')).toBe('COMPLETED')
+      expect(exportUrl.searchParams.get('search')).toBe('add')
       const blob = createObjectURL.mock.calls[0][0]
       expect(await blob.text()).toBe('id\r\n')
       expect(clickSpy).toHaveBeenCalled()
@@ -197,7 +225,7 @@ describe('ResultsDashboardPage (UC-11, UC-13)', () => {
     })
     await renderPage()
     await vi.waitFor(() => expect(get('[data-testid="result-row-run-1"]')).not.toBeNull())
-    await act(async () => get('[data-testid="export-runs-csv-btn"]').click())
+    await act(async () => get('[data-testid="export-csv-btn"]').click())
     await vi.waitFor(() => expect(get('[data-testid="dashboard-feedback"]').textContent).toContain('not found'))
   })
 
@@ -226,35 +254,92 @@ describe('ResultsDashboardPage (UC-11, UC-13)', () => {
     expect(confirmSpy).not.toHaveBeenCalled()
   })
 
-  it('keeps the dialog open with a mapped error when deletion fails', async () => {
+  it('keeps the dialog open with a mapped error when deletion fails (including 409 RUN_INVALID_STATE)', async () => {
     historyPages = [[historyItem('run-1', 'COMPLETED')]]
     fetchMock.mockImplementation(routes({
-      deleteResponse: () => Response.json({ detail: { code: 'ACCESS_DENIED', message: 'x' } }, { status: 403 }),
+      deleteResponse: () => Response.json({ detail: { code: 'RUN_INVALID_STATE', message: 'x' } }, { status: 409 }),
     }))
     await renderPage()
     await vi.waitFor(() => expect(get('[data-testid="result-row-run-1"]')).not.toBeNull())
     await act(async () => get('[data-testid="delete-run-btn-run-1"]').click())
     await act(async () => get('[data-testid="confirm-delete-run-btn"]').click())
-    await vi.waitFor(() => expect(get('[data-testid="delete-run-error"]').textContent).toContain('refused'))
+    await vi.waitFor(() => expect(get('[data-testid="delete-run-error"]').textContent).toContain('still active'))
     expect(get('[data-testid="delete-run-dialog"]')).not.toBeNull()
   })
 
-  it('shows the server strategy summary on the comparison tab without ranking', async () => {
-    fetchMock.mockImplementation(routes())
-    await renderPage('/projects/proj-1/results?tab=comparison')
-    await vi.waitFor(() => expect(get('[data-testid="comparability-status"]')?.textContent).toBe('INSUFFICIENT_EVIDENCE'))
-    expect(get('[data-tour="reports-comparison"]')).not.toBeNull()
-    expect(calls('/reports/history')).toHaveLength(0)
-    expect(container.textContent).not.toMatch(/\bbest\b|winner/i)
-    expect(get('[data-testid="summary-cell-value"]').textContent).toBe('0.0%')
+  it('shows the server strategy summary on the comparison tab without ranking and preserves multi-snapshot experiments (FE-02/FE-03)', async () => {
+    fetchMock.mockImplementation(routes({
+      snapshots: () => Response.json([
+        { id: 'snap-1', snapshot_number: 1 },
+        { id: 'snap-2', snapshot_number: 2 },
+      ]),
+    }))
+    const original = { create: URL.createObjectURL, revoke: URL.revokeObjectURL }
+    URL.createObjectURL = vi.fn(() => 'blob:mock')
+    URL.revokeObjectURL = vi.fn()
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    try {
+      await renderPage('/projects/proj-1/results?experiment=exp-multi&tab=comparison')
+      await vi.waitFor(() => {
+        expect(get('[data-testid="comparability-status"]')?.textContent).toBe('INSUFFICIENT_EVIDENCE')
+        expect(get('[data-testid="strategy-snapshot-select"]')).not.toBeNull()
+      })
+      expect(get('[data-tour="reports-comparison"]')).not.toBeNull()
+      expect(calls('/reports/history')).toHaveLength(0)
+      expect(container.textContent).not.toMatch(/\bbest\b|winner/i)
+      expect(get('[data-testid="summary-cell-value"]').textContent).toBe('0.0%')
+
+      // Multi-snapshot experiment must NOT collapse to 1 snapshot
+      const latestSummaryUrl = new URL(calls('/reports/strategy-summary').at(-1)[0])
+      expect(latestSummaryUrl.searchParams.get('experiment_id')).toBe('exp-multi')
+      expect(latestSummaryUrl.searchParams.get('snapshot_id')).toBeNull()
+      expect(latestSummaryUrl.searchParams.getAll('snapshot_ids')).toEqual(['snap-1', 'snap-2'])
+
+      // Forward FE-03 neutral comparison filters + multi-snapshot scope to strategy-comparison.csv
+      await act(async () => change(get('[data-testid="strategy-baseline-select"]'), 'L2'))
+      await act(async () => get('[data-testid="strategy-toggle-L5"]').click())
+      await act(async () => get('[data-testid="export-comparison-csv-btn"]').click())
+      await vi.waitFor(() => expect(calls('/reports/exports/strategy-comparison.csv')).toHaveLength(1))
+      const csvParams = new URL(calls('/reports/exports/strategy-comparison.csv')[0][0]).searchParams
+      expect(csvParams.get('experiment_id')).toBe('exp-multi')
+      expect(csvParams.getAll('snapshot_ids')).toEqual(['snap-1', 'snap-2'])
+      expect(csvParams.get('baseline_strategy')).toBe('L2')
+      expect(csvParams.getAll('strategies')).toEqual(['L1', 'L2', 'L3', 'L4'])
+
+      // Selecting a specific snapshot scopes strategy-summary by snapshot_id
+      await act(async () => change(get('[data-testid="strategy-snapshot-select"]'), 'snap-2'))
+      await vi.waitFor(() => {
+        const snapSummaryUrl = new URL(calls('/reports/strategy-summary').at(-1)[0])
+        expect(snapSummaryUrl.searchParams.get('snapshot_id')).toBe('snap-2')
+      })
+    } finally {
+      URL.createObjectURL = original.create
+      URL.revokeObjectURL = original.revoke
+    }
   })
 
-  it('opens the drilldown for a run that has results', async () => {
+  it('loads FE-06 run evaluation metrics when drilling down into a History row', async () => {
     historyPages = [[historyItem('run-1', 'COMPLETED')]]
-    fetchMock.mockImplementation(routes())
+    fetchMock.mockImplementation(routes({
+      evaluation: () => Response.json({
+        project_id: 'proj-1',
+        run_id: 'run-1',
+        execution_id: null,
+        evaluation_scope: 'run',
+        snapshot_id: 'snap-1',
+        source_sha256: 'a'.repeat(64),
+        metric_records: [
+          { metric_name: 'line_coverage', state: 'MEASURED', numeric_value: 87.5 },
+          { metric_name: 'mutation_score', state: 'MEASURED', numeric_value: 0 },
+        ],
+      }),
+    }))
     await renderPage()
     await vi.waitFor(() => expect(get('[data-testid="inspect-run-btn-run-1"]')).not.toBeNull())
     await act(async () => get('[data-testid="inspect-run-btn-run-1"]').click())
-    expect(get('[role="dialog"]').textContent).toContain('Suite run-1')
+    await vi.waitFor(() => {
+      expect(get('[data-testid="metric-line-coverage"]')?.textContent).toBe('87.5%')
+      expect(get('[data-testid="metric-mutation-score"]')?.textContent).toContain('0.0%')
+    })
   })
 })

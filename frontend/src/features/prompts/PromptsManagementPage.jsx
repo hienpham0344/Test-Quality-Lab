@@ -376,20 +376,51 @@ function PromptRegistry({ projectId, session, onExpire, onRefresh }) {
   const [selected, setSelected] = useState('L1')
   const [drafts, setDrafts] = useState({})
   const [writing, setWriting] = useState(null)
+  const [expired, setExpired] = useState(false)
   const writeLock = useRef(false)
+  const refreshInFlightRef = useRef(null)
+  const expiredSessionRef = useRef(null)
+  const hasExpiredRef = useRef(false)
   const queryClient = useQueryClient()
   const queryKey = ['private', 'prompts', projectId]
+
+  useEffect(() => {
+    if (session?.accessToken) {
+      setExpired(false)
+      expiredSessionRef.current = null
+      hasExpiredRef.current = false
+    }
+  }, [session?.accessToken])
+
   async function request(call) {
     let attemptedSession = session
     const refreshSession = onRefresh && (async (staleSession) => {
-      const refreshed = await onRefresh(staleSession)
+      if (!staleSession?.accessToken || hasExpiredRef.current || expiredSessionRef.current) return null
+      if (!refreshInFlightRef.current) {
+        const inFlight = Promise.resolve(onRefresh(staleSession)).finally(() => {
+          Promise.resolve().then(() => {
+            if (refreshInFlightRef.current === inFlight) {
+              refreshInFlightRef.current = null
+            }
+          })
+        })
+        refreshInFlightRef.current = inFlight
+      }
+      const refreshed = await refreshInFlightRef.current
       if (refreshed?.accessToken) attemptedSession = refreshed
       return refreshed
     })
     try {
       return await withSessionRefresh(session, refreshSession, call)
     } catch (error) {
-      if (isExpired(error)) onExpire?.(attemptedSession)
+      if (isExpired(error)) {
+        setExpired(true)
+        if (!hasExpiredRef.current && expiredSessionRef.current !== attemptedSession) {
+          hasExpiredRef.current = true
+          expiredSessionRef.current = attemptedSession
+          onExpire?.(attemptedSession)
+        }
+      }
       throw error
     }
   }
@@ -397,6 +428,9 @@ function PromptRegistry({ projectId, session, onExpire, onRefresh }) {
   const registry = useQuery({
     ...queryOptions,
     queryKey,
+    enabled: Boolean(session?.accessToken && projectId) && !expired,
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
     queryFn: ({ signal }) => request(async (token) => {
       const [slots, readiness] = await Promise.all([
         listPrompts(token, projectId, signal), getPromptReadiness(token, projectId, signal),
@@ -407,16 +441,17 @@ function PromptRegistry({ projectId, session, onExpire, onRefresh }) {
   const history = useQuery({
     ...queryOptions,
     queryKey: [...queryKey, 'versions', selected],
-    enabled: registry.isSuccess,
+    enabled: Boolean(session?.accessToken && projectId) && !expired && registry.isSuccess,
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
     queryFn: ({ signal }) => request((token) => listPromptVersions(token, projectId, selected, signal)),
   })
-  const expired = isExpired(registry.error) || isExpired(history.error)
   function refresh() {
     return queryClient.invalidateQueries({ queryKey })
   }
 
   async function runWrite(action, call, onSuccess, setError) {
-    if (writeLock.current) return
+    if (writeLock.current || expired) return
     writeLock.current = true
     setWriting(action)
     setError(null)
@@ -442,7 +477,7 @@ function PromptRegistry({ projectId, session, onExpire, onRefresh }) {
         Official TBD-04 templates are not bundled. Authorized project owners author, version, review, and approve project-scoped templates here.
       </p>
       {registry.isPending && <p role="status" className="text-sm text-slate-400">Loading prompt registry…</p>}
-      <PromptError error={registry.error || (expired && history.error)} />
+      <PromptError error={registry.error || (expired && (history.error || new ApiError(401, 'AUTH_SESSION_INVALID', 'Your session has expired. Sign in again.')))} />
       {registry.data && !expired && registry.error?.status !== 404 && <>
         <ReadinessBanner readiness={registry.data.readiness} />
         <div data-tour="prompts-placeholders" className={panelClass}>

@@ -19,7 +19,7 @@ function WorkspaceLink({ to, end, icon: Icon, tour, children, ...rest }) {
   )
 }
 
-export default function WorkspaceLayout({ session, signingOut, onSignOut, onRefresh }) {
+export default function WorkspaceLayout({ session, signingOut, onSignOut, onRefresh, onExpire }) {
   const projectMatch = useMatch('/projects/:projectId/*')
   const projectId = projectMatch?.params.projectId
   const projectPath = projectId && projectId !== 'new'
@@ -70,9 +70,9 @@ export default function WorkspaceLayout({ session, signingOut, onSignOut, onRefr
         </div>
       </aside>
       <div className="min-w-0">
-        <WorkspaceHeader session={session} signingOut={signingOut} onSignOut={onSignOut} />
+        <WorkspaceHeader session={session} signingOut={signingOut} onSignOut={onSignOut} onRefresh={onRefresh} onExpire={onExpire} />
         <main>
-          <Outlet context={{ session, onRefresh }} />
+          <Outlet context={{ session, onRefresh, onExpire }} />
         </main>
       </div>
     </div>

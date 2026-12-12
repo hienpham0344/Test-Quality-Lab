@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.experiments.models import Experiment, ExperimentSnapshot, ExperimentSnapshotRun
 from app.modules.reporting.models import ReportRunRecord
+from app.modules.reporting.strategy_summary import condition_key as compute_condition_key
 
 
 @dataclass
@@ -55,6 +56,11 @@ class UnifiedRunView:
     artifact_sha256: str | None
     error_message: str | None
     created_at: datetime
+    generation_run_id: uuid.UUID | None = None
+    dataset_revision: int | None = None
+    frozen_selected_rows: list[int] | None = None
+    frozen_parameters: dict[str, Any] | None = None
+    condition_key: str | None = None
     experiment_id: uuid.UUID | None = None
 
 
@@ -110,6 +116,31 @@ class ReportingRepository:
     def add_run(self, record: ReportRunRecord) -> None:
         self.db.add(record)
 
+    def experiment_exists(self, project_id: uuid.UUID, experiment_id: uuid.UUID) -> bool:
+        return (
+            self.db.scalar(
+                select(Experiment.id).where(
+                    Experiment.project_id == project_id,
+                    Experiment.id == experiment_id,
+                )
+            )
+            is not None
+        )
+
+    def snapshots_exist(self, project_id: uuid.UUID, snapshot_ids: list[uuid.UUID]) -> bool:
+        if not snapshot_ids:
+            return True
+        unique_ids = list(dict.fromkeys(snapshot_ids))
+        found_ids = set(
+            self.db.scalars(
+                select(ExperimentSnapshot.id).where(
+                    ExperimentSnapshot.project_id == project_id,
+                    ExperimentSnapshot.id.in_(unique_ids),
+                )
+            )
+        )
+        return len(found_ids) == len(unique_ids)
+
     def get_report_run(self, project_id: uuid.UUID, run_id: uuid.UUID) -> ReportRunRecord | None:
         return self.db.scalar(
             select(ReportRunRecord).where(
@@ -127,7 +158,9 @@ class ReportingRepository:
         return list(self.db.scalars(stmt))
 
     @staticmethod
-    def _from_report_record(row: ReportRunRecord) -> UnifiedRunView:
+    def _from_report_record(
+        row: ReportRunRecord, *, snap: ExperimentSnapshot | None = None
+    ) -> UnifiedRunView:
         return UnifiedRunView(
             id=row.id,
             project_id=row.project_id,
@@ -166,6 +199,32 @@ class ReportingRepository:
             artifact_sha256=row.artifact_sha256,
             error_message=row.error_message,
             created_at=row.created_at,
+            generation_run_id=None,
+            dataset_revision=(
+                snap.dataset_revision
+                if snap is not None and snap.dataset_sha256 == row.dataset_sha256
+                else None
+            ),
+            frozen_selected_rows=(
+                list(snap.frozen_selected_rows)
+                if snap is not None and snap.frozen_selected_rows is not None and snap.dataset_sha256 == row.dataset_sha256
+                else None
+            ),
+            frozen_parameters=(
+                dict(snap.frozen_parameters)
+                if snap is not None and snap.frozen_parameters is not None
+                else None
+            ),
+            condition_key=(
+                compute_condition_key(snap)
+                if (
+                    snap is not None
+                    and snap.source_sha256 == row.source_sha256
+                    and snap.dataset_sha256 == row.dataset_sha256
+                )
+                else None
+            ),
+            experiment_id=snap.experiment_id if snap is not None else None,
         )
 
     def _load_generation_views(self, project_id: uuid.UUID) -> list[UnifiedRunView]:
@@ -332,7 +391,28 @@ class ReportingRepository:
                     artifact_sha256=row.get("artifact_sha256"),
                     error_message=err_msg,
                     created_at=_coerce_dt(row.get("created_at")),
-                    experiment_id=matched_exp.id if matched_exp is not None else None,
+                    generation_run_id=run_id,
+                    dataset_revision=(
+                        matched_snap.dataset_revision if matched_snap is not None else None
+                    ),
+                    frozen_selected_rows=(
+                        list(matched_snap.frozen_selected_rows)
+                        if matched_snap is not None and matched_snap.frozen_selected_rows is not None
+                        else None
+                    ),
+                    frozen_parameters=(
+                        dict(matched_snap.frozen_parameters)
+                        if matched_snap is not None and matched_snap.frozen_parameters is not None
+                        else None
+                    ),
+                    condition_key=(
+                        compute_condition_key(matched_snap) if matched_snap is not None else None
+                    ),
+                    experiment_id=(
+                        matched_exp.id
+                        if matched_exp is not None
+                        else (matched_snap.experiment_id if matched_snap is not None else None)
+                    ),
                 )
             )
         return views
@@ -341,8 +421,22 @@ class ReportingRepository:
         by_id: dict[uuid.UUID, UnifiedRunView] = {}
         for gen_view in self._load_generation_views(project_id):
             by_id[gen_view.id] = gen_view
-        for rep_row in self.list_report_runs(project_id):
-            by_id[rep_row.id] = self._from_report_record(rep_row)
+        rep_rows = self.list_report_runs(project_id)
+        snap_ids = {r.snapshot_id for r in rep_rows if r.snapshot_id is not None}
+        snapshots: dict[uuid.UUID, ExperimentSnapshot] = {}
+        if snap_ids:
+            snapshots = {
+                s.id: s
+                for s in self.db.scalars(
+                    select(ExperimentSnapshot).where(
+                        ExperimentSnapshot.project_id == project_id,
+                        ExperimentSnapshot.id.in_(snap_ids),
+                    )
+                )
+            }
+        for rep_row in rep_rows:
+            snap = snapshots.get(rep_row.snapshot_id) if rep_row.snapshot_id is not None else None
+            by_id[rep_row.id] = self._from_report_record(rep_row, snap=snap)
         return sorted(by_id.values(), key=lambda r: (r.created_at, str(r.id)), reverse=True)
 
     def find_run_artifacts_and_exists(

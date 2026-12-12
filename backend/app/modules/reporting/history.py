@@ -134,8 +134,8 @@ class RunFilter:
     def matches(self, run: RunFields) -> bool:
         checks = (
             (self.experiment_id, run.experiment_id), (self.snapshot_id, run.snapshot_id),
-            (self.status, run.status.upper()), (self.strategy, run.strategy),
-            (self.provider, run.provider.lower()), (self.model, run.model.lower()),
+            (self.status, run.status.strip().upper()), (self.strategy, run.strategy),
+            (self.provider, run.provider.strip().lower()), (self.model, run.model.strip().lower()),
             (self.function_name, run.function_name),
         )
         if any(wanted is not None and wanted != actual for wanted, actual in checks):
@@ -269,9 +269,9 @@ class ReportHistoryService:
         if n.strategy:
             query = query.where(GenerationRun.strategy == n.strategy)
         if n.provider:
-            query = query.where(GenerationRun.provider == n.provider)
+            query = query.where(func.lower(func.trim(GenerationRun.provider)) == n.provider)
         if n.model:
-            query = query.where(func.lower(GenerationRun.model) == n.model)
+            query = query.where(func.lower(func.trim(GenerationRun.model)) == n.model)
         if n.function_name:
             query = query.where(GenerationRun.function_name == n.function_name)
         if n.start:

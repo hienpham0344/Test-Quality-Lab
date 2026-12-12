@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  AuthApiError,
   createProject,
   getProject,
   getProjectHistory,
@@ -21,20 +22,33 @@ export const projectKeys = {
   historyAll: (projectId) => ['private', 'project-history', projectId],
 }
 
-/** `auth` = { session, onRefresh }. A 401 refreshes the session once and retries the call. */
-function authed(auth, call) {
-  return withSessionRefresh(auth.session, auth.onRefresh, call)
+/** `auth` = { session, onRefresh, onExpire }. A 401 refreshes the session once and retries the call. */
+async function authed(auth, call) {
+  let attemptedSession = auth.session
+  const refreshSession = auth.onRefresh && (async (staleSession) => {
+    const refreshed = await auth.onRefresh(staleSession)
+    if (refreshed?.accessToken) attemptedSession = refreshed
+    return refreshed
+  })
+  try {
+    return await withSessionRefresh(auth.session, refreshSession, call)
+  } catch (error) {
+    if (error instanceof AuthApiError && error.status === 401) auth.onExpire?.(attemptedSession)
+    throw error
+  }
 }
 
 const privateQuery = { retry: false, gcTime: 0 }
 
 /** Every owned project (pages of 100), for the dashboard and its summary tiles. */
 export function useAllProjects(auth, options = {}) {
+  const { enabled = true, ...queryOptions } = options
   return useQuery({
     queryKey: projectKeys.all(),
     queryFn: ({ signal }) => authed(auth, (token) => listAllProjects(token, {}, signal)),
     ...privateQuery,
-    ...options,
+    ...queryOptions,
+    enabled: Boolean(auth.session?.accessToken) && enabled,
   })
 }
 

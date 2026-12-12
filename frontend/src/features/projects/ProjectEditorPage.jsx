@@ -53,7 +53,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
   const navigate = useNavigate()
   const { pathname, search, hash, state } = useLocation()
   const showCreatedNotice = Boolean(projectId && state?.createdProjectId === projectId)
-  const auth = { session, onRefresh }
+  const auth = { session, onRefresh, onExpire }
 
   useEffect(() => {
     if (!showCreatedNotice) return
@@ -71,6 +71,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
   const [nameTouched, setNameTouched] = useState(false)
   const [saveStatus, setSaveStatus] = useState('idle') // 'idle' | 'saving' | 'saved' | 'error'
   const [saveErrorMessage, setSaveErrorMessage] = useState(null)
+  const savingInProgress = useRef(false)
 
   // Queries for edit mode
   const projectQuery = useProject(auth, projectId, { enabled: mode === 'edit' && Boolean(projectId) })
@@ -85,10 +86,6 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
   const expired =
     (projectQuery.error instanceof AuthApiError && projectQuery.error.status === 401) ||
     (historyQuery.error instanceof AuthApiError && historyQuery.error.status === 401)
-
-  useEffect(() => {
-    if (expired) onExpire(session)
-  }, [expired, onExpire, session])
 
   const [hydratedProjectId, setHydratedProjectId] = useState(null)
   const descriptionInput = useRef(null)
@@ -173,48 +170,51 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
     const submittedName = String(formData.get('name') ?? name).trim()
     const submittedDesc = String(formData.get('description') ?? description).trim()
 
-    if (!submittedName || submittedName.length > 120 || submittedDesc.length > 2000 || saveStatus === 'saving') return
+    if (!submittedName || submittedName.length > 120 || submittedDesc.length > 2000 || savingInProgress.current || saveStatus === 'saving') return
 
+    savingInProgress.current = true
     setSaveStatus('saving')
     setSaveErrorMessage(null)
     setSaveFieldErrors({})
 
-    if (mode === 'create') {
-      try {
-        const created = await createMutation.mutateAsync({
-          name: submittedName,
-          description: submittedDesc || null,
-        })
-        const path = `/projects/${encodeURIComponent(created.id)}`
-        navigate(formData.has('open-source') ? path + '/sources/new' : path, {
-          replace: true,
-          state: { createdProjectId: created.id },
-        })
-      } catch (error) {
-        if (error instanceof AuthApiError && error.status === 401) {
-          onExpire(session)
-          return
+    try {
+      if (mode === 'create') {
+        try {
+          const created = await createMutation.mutateAsync({
+            name: submittedName,
+            description: submittedDesc || null,
+          })
+          const path = `/projects/${encodeURIComponent(created.id)}`
+          navigate(formData.has('open-source') ? path + '/sources/new' : path, {
+            replace: true,
+            state: { createdProjectId: created.id },
+          })
+        } catch (error) {
+          if (error instanceof AuthApiError && error.status === 401) {
+            return
+          }
+          setSaveStatus('error')
+          setSaveFieldErrors(projectFieldErrors(error))
+          setSaveErrorMessage(saveErrorText(error, 'Failed to create project.'))
         }
-        setSaveStatus('error')
-        setSaveFieldErrors(projectFieldErrors(error))
-        setSaveErrorMessage(saveErrorText(error, 'Failed to create project.'))
-      }
-    } else {
-      try {
-        await updateMutation.mutateAsync({
-          name: submittedName,
-          description: submittedDesc || null,
-        })
-        setSaveStatus('saved')
-      } catch (error) {
-        if (error instanceof AuthApiError && error.status === 401) {
-          onExpire(session)
-          return
+      } else {
+        try {
+          await updateMutation.mutateAsync({
+            name: submittedName,
+            description: submittedDesc || null,
+          })
+          setSaveStatus('saved')
+        } catch (error) {
+          if (error instanceof AuthApiError && error.status === 401) {
+            return
+          }
+          setSaveStatus('error')
+          setSaveFieldErrors(projectFieldErrors(error))
+          setSaveErrorMessage(saveErrorText(error, 'Failed to update project.'))
         }
-        setSaveStatus('error')
-        setSaveFieldErrors(projectFieldErrors(error))
-        setSaveErrorMessage(saveErrorText(error, 'Failed to update project.'))
       }
+    } finally {
+      savingInProgress.current = false
     }
   }
 
@@ -537,7 +537,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
             </div>
           </section>
 
-          {project && <ProjectSummary project={project} session={session} onRefresh={onRefresh} />}
+          {project && <ProjectSummary project={project} session={session} onRefresh={onRefresh} onExpire={onExpire} />}
         </div>
       )}
     </section>

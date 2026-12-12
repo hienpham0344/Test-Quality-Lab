@@ -1,9 +1,76 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ExecutionsManager } from '../../src/features/executions/ExecutionsManager'
+
+const mockGenerationDashboard = {
+  launch_enabled: true,
+  approved_snapshots: [
+    { id: 'snap-1', experiment_id: 'exp-1', name: 'Baseline #1', snapshot_number: 1, run_count: 3, can_start: true },
+  ],
+  jobs: [],
+  runs: [
+    {
+      id: 'run-newer',
+      job_id: 'job-1',
+      snapshot_id: 'snap-1',
+      function_name: 'add',
+      provider: 'groq',
+      model: 'llama-3',
+      strategy: 'L1',
+      repeat: 2,
+      status: 'COMPLETED',
+      attempt_count: 1,
+      artifact_sha256: 'sha-newer-1234',
+      artifact_eligible: true,
+    },
+    {
+      id: 'run-older',
+      job_id: 'job-1',
+      snapshot_id: 'snap-1',
+      function_name: 'add',
+      provider: 'groq',
+      model: 'llama-3',
+      strategy: 'L1',
+      repeat: 1,
+      status: 'COMPLETED',
+      attempt_count: 1,
+      artifact_sha256: 'sha-older-5678',
+      artifact_eligible: true,
+    },
+    {
+      id: 'run-ineligible',
+      job_id: 'job-1',
+      snapshot_id: 'snap-1',
+      function_name: 'add',
+      provider: 'groq',
+      model: 'llama-3',
+      strategy: 'L1',
+      repeat: 3,
+      status: 'COMPLETED',
+      attempt_count: 1,
+      artifact_sha256: 'sha-bad',
+      artifact_eligible: false,
+    },
+    {
+      id: 'run-failed',
+      job_id: 'job-1',
+      snapshot_id: 'snap-1',
+      function_name: 'add',
+      provider: 'groq',
+      model: 'llama-3',
+      strategy: 'L1',
+      repeat: 4,
+      status: 'FAILED',
+      attempt_count: 1,
+      artifact_sha256: null,
+      artifact_eligible: false,
+    },
+  ],
+}
 
 let container
 let root
@@ -151,6 +218,12 @@ afterEach(async () => {
 })
 
 function setInputValue(element, value) {
+  if (element instanceof HTMLSelectElement) {
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set
+    setter.call(element, value)
+    element.dispatchEvent(new Event('change', { bubbles: true }))
+    return
+  }
   const isTextArea = element instanceof HTMLTextAreaElement
   const prototype = isTextArea ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
   const setter = Object.getOwnPropertyDescriptor(prototype, 'value').set
@@ -175,22 +248,36 @@ async function renderExecutionsManager(projectId = 'proj-123') {
 describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
   beforeEach(() => {
     fetchMock.mockImplementation(async (url) => {
-      if (url.includes('/api/v1/projects/proj-123/executions')) {
+      if (url.endsWith('/api/v1/projects/proj-123/executions')) {
         return {
           ok: true,
           json: async () => mockExecutions,
         }
       }
+      if (url.includes('/api/v1/projects/proj-123/executions/')) {
+        const execId = url.split('/executions/')[1]
+        const found = mockExecutions.find((e) => e.id === execId) || mockExecutions[0]
+        return {
+          ok: true,
+          json: async () => found,
+        }
+      }
+      if (url.endsWith('/api/v1/projects/proj-123/generation')) {
+        return {
+          ok: true,
+          json: async () => mockGenerationDashboard,
+        }
+      }
       if (url.includes('/api/v1/projects/proj-123/datasets')) {
         return {
           ok: true,
-          json: async () => [{ id: 'ds-1', current_revision: 1 }],
+          json: async () => [{ id: 'ds-1', current_revision: 2 }],
         }
       }
       if (url.includes('/api/v1/projects/proj-123/sources')) {
         return {
           ok: true,
-          json: async () => [{ id: 'src-1' }],
+          json: async () => [{ id: 'src-1', current_revision: 3 }],
         }
       }
       return { ok: true, json: async () => ({}) }
@@ -429,9 +516,12 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
     })
 
     expect(container.textContent).toContain('Launch Execution Run')
+    await vi.waitFor(() => {
+      expect(container.querySelector('#generation-run-select')).not.toBeNull()
+    })
 
     fetchMock.mockImplementation(async (url, options) => {
-      if (url.includes('/api/v1/projects/proj-123/executions') && options.method === 'POST') {
+      if (url.endsWith('/api/v1/projects/proj-123/executions') && options?.method === 'POST') {
         return {
           ok: true,
           status: 201,
@@ -442,12 +532,16 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
           }),
         }
       }
+      if (url.endsWith('/api/v1/projects/proj-123/generation')) {
+        return { ok: true, json: async () => mockGenerationDashboard }
+      }
       return { ok: true, json: async () => mockExecutions }
     })
 
     const startBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent.includes('Start Execution')
     )
+    expect(startBtn.disabled).toBe(false)
 
     await act(async () => {
       startBtn.click()
@@ -455,6 +549,16 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
 
     await vi.waitFor(() => {
       expect(container.textContent).toContain('Execution run exec-new-999 was recorded. While the sandbox is disabled it will end as BLOCKED')
+    })
+
+    const postCall = fetchMock.mock.calls.find(
+      ([url, opts]) => url.endsWith('/executions') && opts?.method === 'POST',
+    )
+    expect(JSON.parse(postCall[1].body)).toEqual({
+      generation_run_id: 'run-newer',
+      dataset_id: null,
+      source_id: null,
+      suite_name: 'Benchmark Suite Run',
     })
   })
 
@@ -475,6 +579,632 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
 
     await vi.waitFor(() => {
       expect(onExpire).toHaveBeenCalledWith(session)
+    })
+  })
+
+  it('coalesces concurrent 401s on listExecutions, listDatasets, and listPythonSources into 1 onRefresh call and retries each once', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    let resolveRefresh
+    const onRefresh = vi.fn(() => new Promise((resolve) => {
+      resolveRefresh = () => resolve(refreshed)
+    }))
+    const counts = { executions: 0, datasets: 0, sources: 0 }
+
+    fetchMock.mockImplementation(async (url, opts) => {
+      const authed = opts?.headers?.Authorization === 'Bearer refreshed-token'
+      if (url.endsWith('/executions')) {
+        counts.executions += 1
+        return authed ? { ok: true, json: async () => mockExecutions } : { ok: false, status: 401 }
+      }
+      if (url.endsWith('/datasets')) {
+        counts.datasets += 1
+        return authed ? { ok: true, json: async () => [] } : { ok: false, status: 401 }
+      }
+      if (url.endsWith('/sources')) {
+        counts.sources += 1
+        return authed ? { ok: true, json: async () => [] } : { ok: false, status: 401 }
+      }
+      return { ok: true, json: async () => ({}) }
+    })
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <ExecutionsManager session={session} projectId="proj-123" onExpire={onExpire} onRefresh={onRefresh} />
+        </QueryClientProvider>
+      )
+    })
+
+    await vi.waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1))
+    await act(async () => resolveRefresh())
+
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="execution-card-exec-1"]')).not.toBeNull()
+    })
+    expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+    expect(counts).toEqual({ executions: 2, datasets: 2, sources: 2 })
+    expect(onExpire).not.toHaveBeenCalled()
+  })
+
+  it('stops 10s polling cleanly after 401 and calls onExpire with refreshed session once', async () => {
+    vi.useFakeTimers()
+    try {
+      const refreshed = { accessToken: 'refreshed-token' }
+      const onRefresh = vi.fn(async () => refreshed)
+      fetchMock.mockResolvedValue({
+        ok: false,
+        status: 401,
+        json: async () => ({ detail: { code: 'SESSION_EXPIRED', message: 'Session expired' } }),
+      })
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client}>
+            <ExecutionsManager session={session} projectId="proj-123" onExpire={onExpire} onRefresh={onRefresh} />
+          </QueryClientProvider>
+        )
+      })
+
+      await vi.waitFor(() => {
+        expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+        expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+      })
+
+      const callsAfterExpiry = fetchMock.mock.calls.length
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(35000)
+      })
+      expect(fetchMock.mock.calls.length).toBe(callsAfterExpiry)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('refreshes/expires with refreshed session on cancelExecution and triggerExecution and guards double-submit', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    let finishCancel
+    let finishTrigger
+
+    fetchMock.mockImplementation(async (url, _opts) => {
+      if (url.endsWith('/executions')) return { ok: true, json: async () => mockExecutions }
+      if (url.endsWith('/datasets')) return { ok: true, json: async () => [] }
+      if (url.endsWith('/sources')) return { ok: true, json: async () => [] }
+      return { ok: true, json: async () => [] }
+    })
+
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <ExecutionsManager session={session} projectId="proj-123" onExpire={onExpire} onRefresh={onRefresh} />
+        </QueryClientProvider>
+      )
+    })
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="execution-card-exec-1"]')).not.toBeNull())
+
+    // 1. cancelExecution synchronous double-submit + 401 refresh/expire(refreshed)
+    await act(async () => {
+      container.querySelector('[data-testid="cancel-run-btn-exec-1"]').click()
+    })
+    fetchMock.mockImplementation(async (url, opts) => {
+      if (url.includes('/cancel') && opts?.method === 'POST') {
+        if (opts?.headers?.Authorization === 'Bearer refreshed-token') {
+          return { ok: false, status: 401 }
+        }
+        return new Promise((resolve) => {
+          finishCancel = () => resolve({ ok: false, status: 401 })
+        })
+      }
+      return { ok: true, json: async () => mockExecutions }
+    })
+    const confirmCancelBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent.includes('Confirm Cancellation')
+    )
+    await act(async () => {
+      confirmCancelBtn.click()
+      confirmCancelBtn.click()
+    })
+    expect(fetchMock.mock.calls.filter(([url]) => url.includes('/cancel'))).toHaveLength(1)
+    await act(async () => finishCancel())
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+    })
+
+    // 2. triggerExecution synchronous double-submit + 401 refresh/expire(refreshed)
+    onRefresh.mockClear()
+    onExpire.mockClear()
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    client.clear()
+    fetchMock.mockImplementation(async (url, opts) => {
+      if (url.endsWith('/executions') && opts?.method === 'POST') {
+        if (opts?.headers?.Authorization === 'Bearer refreshed-token') {
+          return { ok: false, status: 401 }
+        }
+        return new Promise((resolve) => {
+          finishTrigger = () => resolve({ ok: false, status: 401 })
+        })
+      }
+      if (url.endsWith('/executions')) return { ok: true, json: async () => mockExecutions }
+      if (url.endsWith('/generation')) return { ok: true, json: async () => mockGenerationDashboard }
+      return { ok: true, json: async () => [] }
+    })
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={client}>
+          <ExecutionsManager session={session} projectId="proj-123" onExpire={onExpire} onRefresh={onRefresh} />
+        </QueryClientProvider>
+      )
+    })
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="trigger-new-run-btn"]')).not.toBeNull())
+    await act(async () => {
+      container.querySelector('[data-testid="trigger-new-run-btn"]').click()
+    })
+    await vi.waitFor(() => {
+      const btn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Start Execution')
+      )
+      expect(btn).toBeDefined()
+      expect(btn.disabled).toBe(false)
+    })
+    const startBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent.includes('Start Execution')
+    )
+    await act(async () => {
+      startBtn.click()
+      startBtn.click()
+    })
+    expect(fetchMock.mock.calls.filter(([url, opts]) => url.endsWith('/executions') && opts?.method === 'POST')).toHaveLength(1)
+    await act(async () => finishTrigger())
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+    })
+  })
+
+  it('does not re-trigger onRefresh or onExpire on late sibling 401s when onExpire sets session to null, and recovers on a new session', async () => {
+    const s1 = { accessToken: 'access-1' }
+    const s3 = { accessToken: 'access-3' }
+    const onRefresh = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      return null
+    })
+    const expireSpy = vi.fn()
+    let updateSession
+
+    fetchMock.mockImplementation(async (url, opts) => {
+      if (opts?.headers?.Authorization === 'Bearer access-3') {
+        if (url.endsWith('/executions')) return { ok: true, json: async () => mockExecutions }
+        return { ok: true, json: async () => [] }
+      }
+      if (url.endsWith('/executions')) return { ok: false, status: 401 }
+      await new Promise((resolve) => setTimeout(resolve, url.endsWith('/datasets') ? 25 : 35))
+      return { ok: false, status: 401 }
+    })
+
+    function Harness() {
+      const [currentSession, setCurrentSession] = useState(s1)
+      updateSession = setCurrentSession
+      return (
+        <QueryClientProvider client={client}>
+          <ExecutionsManager
+            session={currentSession}
+            projectId="proj-123"
+            onRefresh={onRefresh}
+            onExpire={(attempted) => {
+              expireSpy(attempted)
+              setCurrentSession(null)
+            }}
+          />
+        </QueryClientProvider>
+      )
+    }
+
+    await act(async () => {
+      root.render(<Harness />)
+    })
+
+    await vi.waitFor(() => {
+      expect(expireSpy).toHaveBeenCalledTimes(1)
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60))
+    })
+
+    expect(onRefresh).toHaveBeenCalledExactlyOnceWith(s1)
+    expect(expireSpy).toHaveBeenCalledExactlyOnceWith(s1)
+
+    await act(async () => {
+      updateSession(s3)
+    })
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="execution-card-exec-1"]')).not.toBeNull()
+    })
+  })
+
+  it('does not call onExpire a second time with stale S1 when S1->S2->401 expires before slower siblings resolve', async () => {
+    const s1 = { accessToken: 'access-1' }
+    const s2 = { accessToken: 'access-2' }
+    const onRefresh = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      return s2
+    })
+    const expireSpy = vi.fn()
+
+    fetchMock.mockImplementation(async (url) => {
+      if (url.endsWith('/executions')) return { ok: false, status: 401 }
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      return { ok: false, status: 401 }
+    })
+
+    function Harness() {
+      const [currentSession, setCurrentSession] = useState(s1)
+      return (
+        <QueryClientProvider client={client}>
+          <ExecutionsManager
+            session={currentSession}
+            projectId="proj-123"
+            onRefresh={onRefresh}
+            onExpire={(attempted) => {
+              expireSpy(attempted)
+              setCurrentSession(null)
+            }}
+          />
+        </QueryClientProvider>
+      )
+    }
+
+    await act(async () => {
+      root.render(<Harness />)
+    })
+
+    await vi.waitFor(() => {
+      expect(expireSpy).toHaveBeenCalledTimes(1)
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 60))
+    })
+
+    expect(onRefresh).toHaveBeenCalledExactlyOnceWith(s1)
+    expect(expireSpy).toHaveBeenCalledExactlyOnceWith(s2)
+  })
+
+  describe('FE-05 & FE-06 Execution Trigger & Evaluation Inspection', () => {
+    it('excludes ineligible/failed runs, allows selecting an older eligible run, and defaults dataset/source to frozen snapshot (null)', async () => {
+      await renderExecutionsManager()
+
+      await act(async () => {
+        container.querySelector('[data-testid="trigger-new-run-btn"]').click()
+      })
+
+      await vi.waitFor(() => {
+        expect(container.querySelector('#generation-run-select')).not.toBeNull()
+      })
+
+      const runSelect = container.querySelector('#generation-run-select')
+      const optionValues = Array.from(runSelect.options).map((o) => o.value)
+      expect(optionValues).toEqual(['run-newer', 'run-older'])
+      expect(optionValues).not.toContain('run-ineligible')
+      expect(optionValues).not.toContain('run-failed')
+
+      expect(container.querySelector('[data-testid="frozen-snapshot-default-notice"]')).not.toBeNull()
+      expect(container.querySelector('#dataset-select')).toBeNull()
+      expect(container.querySelector('#source-select')).toBeNull()
+
+      await act(async () => {
+        setInputValue(runSelect, 'run-older')
+      })
+
+      expect(container.querySelector('[data-testid="selected-artifact-summary"]').textContent).toContain('sha-older-5678')
+
+      fetchMock.mockImplementation(async (url, opts) => {
+        if (url.endsWith('/executions') && opts?.method === 'POST') {
+          return {
+            ok: true,
+            status: 201,
+            json: async () => ({ id: 'exec-older-1', status: 'BLOCKED' }),
+          }
+        }
+        if (url.endsWith('/generation')) return { ok: true, json: async () => mockGenerationDashboard }
+        return { ok: true, json: async () => mockExecutions }
+      })
+
+      const startBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Start Execution'),
+      )
+      await act(async () => {
+        startBtn.click()
+      })
+
+      await vi.waitFor(() => {
+        expect(container.textContent).toContain('exec-older-1')
+      })
+
+      const postCall = fetchMock.mock.calls.find(
+        ([url, opts]) => url.endsWith('/executions') && opts?.method === 'POST',
+      )
+      expect(JSON.parse(postCall[1].body)).toEqual({
+        generation_run_id: 'run-older',
+        dataset_id: null,
+        source_id: null,
+        suite_name: 'Benchmark Suite Run',
+      })
+    })
+
+    it('supports explicit snapshot override toggle with revision summary and resets to null when unchecked', async () => {
+      await renderExecutionsManager()
+
+      await act(async () => {
+        container.querySelector('[data-testid="trigger-new-run-btn"]').click()
+      })
+      await vi.waitFor(() => {
+        expect(container.querySelector('#generation-run-select')).not.toBeNull()
+      })
+
+      const toggle = container.querySelector('#override-snapshot-toggle')
+      await act(async () => {
+        toggle.click()
+      })
+
+      expect(container.querySelector('[data-testid="override-warning-banner"]')).not.toBeNull()
+      const dsSelect = container.querySelector('#dataset-select')
+      const srcSelect = container.querySelector('#source-select')
+      expect(dsSelect.textContent).toContain('current rev 2')
+      expect(srcSelect.textContent).toContain('current rev 3')
+
+      await act(async () => {
+        setInputValue(dsSelect, 'ds-1')
+        setInputValue(srcSelect, 'src-1')
+      })
+
+      const summary = container.querySelector('[data-testid="override-revision-summary"]')
+      expect(summary.textContent).toContain('ds-1 (rev 2)')
+      expect(summary.textContent).toContain('src-1 (rev 3)')
+
+      // Uncheck resets to null
+      await act(async () => {
+        toggle.click()
+      })
+      expect(container.querySelector('#dataset-select')).toBeNull()
+
+      // Re-check and verify selects were reset to ''
+      await act(async () => {
+        toggle.click()
+      })
+      expect(container.querySelector('#dataset-select').value).toBe('')
+      expect(container.querySelector('#source-select').value).toBe('')
+
+      await act(async () => {
+        setInputValue(container.querySelector('#dataset-select'), 'ds-1')
+      })
+
+      fetchMock.mockImplementation(async (url, opts) => {
+        if (url.endsWith('/executions') && opts?.method === 'POST') {
+          return { ok: true, status: 201, json: async () => ({ id: 'exec-override-1', status: 'BLOCKED' }) }
+        }
+        return { ok: true, json: async () => mockExecutions }
+      })
+
+      const startBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Start Execution'),
+      )
+      await act(async () => {
+        startBtn.click()
+      })
+
+      await vi.waitFor(() => {
+        expect(container.textContent).toContain('exec-override-1')
+      })
+      const postCall = fetchMock.mock.calls.find(
+        ([url, opts]) => url.endsWith('/executions') && opts?.method === 'POST',
+      )
+      expect(JSON.parse(postCall[1].body)).toEqual({
+        generation_run_id: 'run-newer',
+        dataset_id: 'ds-1',
+        source_id: null,
+        suite_name: 'Benchmark Suite Run',
+      })
+    })
+
+    it('disables Start Execution when zero eligible runs exist and retries when generation fetch fails', async () => {
+      let failGeneration = true
+      fetchMock.mockImplementation(async (url) => {
+        if (url.endsWith('/executions')) return { ok: true, json: async () => mockExecutions }
+        if (url.endsWith('/datasets')) return { ok: true, json: async () => [] }
+        if (url.endsWith('/sources')) return { ok: true, json: async () => [] }
+        if (url.endsWith('/generation')) {
+          if (failGeneration) {
+            return { ok: false, status: 500, json: async () => ({ detail: { message: 'Gen down' } }) }
+          }
+          return {
+            ok: true,
+            json: async () => ({
+              launch_enabled: true,
+              approved_snapshots: [],
+              jobs: [],
+              runs: [{ id: 'run-bad', status: 'COMPLETED', artifact_eligible: false }],
+            }),
+          }
+        }
+        return { ok: true, json: async () => ({}) }
+      })
+
+      await renderExecutionsManager()
+      await act(async () => {
+        container.querySelector('[data-testid="trigger-new-run-btn"]').click()
+      })
+
+      await vi.waitFor(() => {
+        expect(container.textContent).toContain('Gen down')
+      })
+
+      failGeneration = false
+      const retryBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Retry loading runs'),
+      )
+      await act(async () => {
+        retryBtn.click()
+      })
+
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-testid="no-eligible-runs-notice"]')).not.toBeNull()
+      })
+      const startBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Start Execution'),
+      )
+      expect(startBtn.disabled).toBe(true)
+    })
+
+    it('auto-opens modal from ?runId= deep link for eligible run and stays closed after submit', async () => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client}>
+            <MemoryRouter initialEntries={['/projects/proj-123/executions?runId=run-older']}>
+              <ExecutionsManager session={session} projectId="proj-123" onExpire={onExpire} />
+            </MemoryRouter>
+          </QueryClientProvider>,
+        )
+      })
+
+      await vi.waitFor(() => {
+        expect(container.querySelector('#generation-run-select')?.value).toBe('run-older')
+      })
+
+      fetchMock.mockImplementation(async (url, opts) => {
+        if (url.endsWith('/executions') && opts?.method === 'POST') {
+          return { ok: true, status: 201, json: async () => ({ id: 'exec-deep-1', status: 'BLOCKED' }) }
+        }
+        if (url.endsWith('/generation')) return { ok: true, json: async () => mockGenerationDashboard }
+        return { ok: true, json: async () => mockExecutions }
+      })
+
+      const startBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Start Execution'),
+      )
+      await act(async () => {
+        startBtn.click()
+      })
+
+      await vi.waitFor(() => {
+        expect(container.textContent).toContain('Execution run exec-deep-1 was recorded.')
+      })
+      expect(container.querySelector('#generation-run-select')).toBeNull()
+    })
+
+    it('shows error feedback without opening modal when ?runId= points to an ineligible or missing run', async () => {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client}>
+            <MemoryRouter initialEntries={['/projects/proj-123/executions?runId=run-ineligible']}>
+              <ExecutionsManager session={session} projectId="proj-123" onExpire={onExpire} />
+            </MemoryRouter>
+          </QueryClientProvider>,
+        )
+      })
+
+      await vi.waitFor(() => {
+        expect(container.textContent).toContain('Generation run run-ineligible is not eligible for execution')
+      })
+      expect(container.querySelector('#generation-run-select')).toBeNull()
+    })
+
+    it('fetches getExecution and getRunEvaluation on inspect and displays evaluation results', async () => {
+      const execList = [
+        {
+          id: 'exec-eval-1',
+          project_id: 'proj-123',
+          suite_name: 'Evaluated Suite',
+          status: 'COMPLETED',
+          generation_run_id: 'run-newer',
+          can_cancel: false,
+          created_at: '2026-11-23T10:00:00Z',
+          total_cases: 1,
+          completed_cases: 1,
+          passed_cases: 1,
+          failed_cases: 0,
+          timeout_cases: 0,
+          metrics: null,
+          cases: [],
+          logs: [],
+        },
+      ]
+      const execDetail = {
+        ...execList[0],
+        source_name: 'math_utils.py',
+        source_sha256: 'abc123sha',
+        dataset_name: 'Core Math',
+        cases: [
+          { id: 'c1', name: 'test_add', status: 'PASSED', duration_ms: 10, coverage: 100, mutation_score: 50 },
+        ],
+        logs: ['[10:00:01] Detailed sandbox log entry'],
+      }
+      const evalOutput = {
+        project_id: 'proj-123',
+        run_id: 'run-newer',
+        execution_id: 'exec-eval-1',
+        evaluation_scope: 'execution',
+        snapshot_id: 'snap-1',
+        source_sha256: 'abc123sha',
+        evaluated_at: '2026-11-23T10:01:00Z',
+        metric_records: [
+          { metric_name: 'line_coverage', state: 'MEASURED', numeric_value: 82.5 },
+          { metric_name: 'mutation_score', state: 'MEASURED', numeric_value: 0 },
+          { metric_name: 'assertion_quality', state: 'MEASURED', numeric_value: 90.0 },
+          { metric_name: 'syntax_validity', state: 'MEASURED', numeric_value: 100.0 },
+        ],
+        coverage_details: { covered_lines: 33, total_lines: 40, covered_ranges: ['L1-L33'], missed_ranges: ['L34-L40'] },
+        mutation_details: { mutants: [], summary: { killed: 0, survived: 2, timeout: 0, error: 0 } },
+        assertion_details: {
+          score: 90.0,
+          summary: { total: 1, verified: 1, failed: 0, ineffective: 0 },
+          assertions: [
+            { id: 'AST-1', test_case: 'test_add', statement: 'assert add(1, 2) == 3', type: 'EQUALITY', line: 5, status: 'VERIFIED', strength: 'HIGH', explanation: 'Exact check' },
+          ],
+          unavailable_reason: null,
+        },
+      }
+
+      fetchMock.mockImplementation(async (url) => {
+        if (url.endsWith('/executions')) return { ok: true, json: async () => execList }
+        if (url.endsWith('/executions/exec-eval-1')) return { ok: true, json: async () => execDetail }
+        if (url.includes('/evaluations/runs/run-newer/assertion-reviews')) {
+          return { ok: true, json: async () => ({ project_id: 'proj-123', run_id: 'run-newer', reviews: [] }) }
+        }
+        if (url.includes('/evaluations/runs/run-newer?execution_id=exec-eval-1')) {
+          return { ok: true, json: async () => evalOutput }
+        }
+        if (url.endsWith('/datasets')) return { ok: true, json: async () => [] }
+        if (url.endsWith('/sources')) return { ok: true, json: async () => [] }
+        return { ok: true, json: async () => ({}) }
+      })
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client}>
+            <ExecutionsManager session={session} projectId="proj-123" onExpire={onExpire} />
+          </QueryClientProvider>,
+        )
+      })
+
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-testid="inspect-run-btn-exec-eval-1"]')).not.toBeNull()
+      })
+
+      await act(async () => {
+        container.querySelector('[data-testid="inspect-run-btn-exec-eval-1"]').click()
+      })
+
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-testid="evaluation-execution-scoped"]')).not.toBeNull()
+      })
+
+      expect(container.textContent).toContain('Detailed sandbox log entry')
+      expect(container.textContent).toContain('82.5%')
+      expect(container.textContent).toContain('0.0%')
+      expect(container.textContent).toContain('90.0%')
+      expect(container.textContent).toContain('PASSED')
+      expect(container.textContent).toContain('abc123sha')
     })
   })
 
@@ -556,6 +1286,9 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
         listCalls += 1
         return { ok: true, json: async () => (queueDown ? [mockExecutions[0], failedRun] : [mockExecutions[0]]) }
       }
+      if (url.includes('/generation')) {
+        return { ok: true, json: async () => mockGenerationDashboard }
+      }
       return { ok: true, json: async () => [] }
     })
     await renderExecutionsManager()
@@ -563,6 +1296,9 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
 
     await act(async () => {
       container.querySelector('[data-testid="trigger-new-run-btn"]').click()
+    })
+    await vi.waitFor(() => {
+      expect(container.querySelector('#generation-run-select')).not.toBeNull()
     })
     const startBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent.includes('Start Execution'))
     await act(async () => {

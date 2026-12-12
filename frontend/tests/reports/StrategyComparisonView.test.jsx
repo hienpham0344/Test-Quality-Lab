@@ -35,10 +35,19 @@ const incomparable = {
 const insufficient = {
   provider: 'openrouter', model: 'model-c', function_name: 'sub', status: 'INSUFFICIENT_EVIDENCE', reasons: [],
   condition_keys: ['k3'], strategies_with_valid_samples: ['L1'],
-  strategies: [{ strategy: 'L1', runs: 1, completed_runs: 1, metrics: [cell('line_coverage', 55.5)] }, { strategy: 'L4', runs: 1, completed_runs: 0, metrics: [cell('line_coverage', null, { excluded: { NOT_EVALUATED: 1 } })] }],
+  strategies: [
+    { strategy: 'L1', runs: 1, completed_runs: 1, metrics: [cell('line_coverage', 55.5)] },
+    { strategy: 'L4', runs: 1, completed_runs: 0, metrics: [cell('line_coverage', null, { excluded: { NOT_EVALUATED: 1 } })] },
+  ],
 }
 
-const summary = { project_id: 'p1', snapshot_id: null, methodology: 'Per-run metric values are pooled only within one model.', total_runs: 9, groups: [comparable, incomparable, insufficient] }
+const summary = {
+  project_id: 'p1',
+  snapshot_id: null,
+  methodology: 'Per-run metric values are pooled only within one model.',
+  total_runs: 9,
+  groups: [comparable, incomparable, insufficient],
+}
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -56,7 +65,12 @@ const render = (props) => act(async () => root.render(<StrategyComparisonView {.
 const get = (selector) => container.querySelector(selector)
 const getAll = (selector) => [...container.querySelectorAll(selector)]
 
-describe('StrategyComparisonView (FR-EVL-006, FR-RPT-004, BR-11)', () => {
+function changeSelect(element, value) {
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(element, value)
+  element.dispatchEvent(new Event('change', { bubbles: true }))
+}
+
+describe('StrategyComparisonView (FR-EVL-006, FR-RPT-004, FE-03, BR-11)', () => {
   it('shows loading, error and empty states', async () => {
     await render({ isLoading: true })
     expect(get('[data-testid="strategy-summary-loading"]')).not.toBeNull()
@@ -81,8 +95,9 @@ describe('StrategyComparisonView (FR-EVL-006, FR-RPT-004, BR-11)', () => {
     expect(get('[data-testid="strategy-methodology"]').textContent).toContain(summary.methodology)
   })
 
-  it('never ranks or highlights a strategy', async () => {
+  it('never ranks or highlights a strategy even when changing reference strategy', async () => {
     await render({ summary })
+    await act(async () => changeSelect(get('[data-testid="strategy-baseline-select"]'), 'L2'))
     const text = container.textContent
     expect(text).not.toMatch(/\bbest\b|winner|top performer|\bgold\b|award|rank/i)
     expect(get('[class*="amber-400"], [class*="yellow"], svg.lucide-award, svg.lucide-trophy, svg.lucide-crown')).toBeNull()
@@ -114,10 +129,41 @@ describe('StrategyComparisonView (FR-EVL-006, FR-RPT-004, BR-11)', () => {
     expect(third.querySelector('[data-testid="strategy-chart-withheld"]').textContent).toContain('INSUFFICIENT_EVIDENCE')
   })
 
-  it('exports the server strategy CSV', async () => {
+  it('filters displayed groups and strategies via neutral controls and forwards 1:1 options on CSV export (FE-03)', async () => {
     const onExportCsv = vi.fn()
     await render({ summary, onExportCsv })
+
+    // Default export forwards undefined model, L1 baseline, and all L1..L5 strategies
     await act(async () => get('[data-testid="export-comparison-csv-btn"]').click())
     expect(onExportCsv).toHaveBeenCalledOnce()
+    expect(onExportCsv).toHaveBeenLastCalledWith({
+      model: undefined,
+      baselineStrategy: 'L1',
+      strategies: ['L1', 'L2', 'L3', 'L4', 'L5'],
+    })
+
+    // Filter to model-a, switch reference strategy to L2, toggle off L2 (leaving only L1)
+    await act(async () => changeSelect(get('[data-testid="strategy-model-filter"]'), 'model-a'))
+    expect(getAll('[data-testid="strategy-group"]')).toHaveLength(1)
+
+    await act(async () => changeSelect(get('[data-testid="strategy-baseline-select"]'), 'L2'))
+    await act(async () => get('[data-testid="strategy-toggle-L2"]').click())
+
+    const visibleRows = getAll('[data-testid="strategy-group"]')[0].querySelectorAll('tbody tr')
+    expect([...visibleRows].map((tr) => tr.dataset.testid)).toEqual(['strategy-row-L1'])
+    expect(get('[data-testid="chart-value-line_coverage-L2"]')).toBeNull()
+    expect(get('[data-testid="chart-value-line_coverage-L1"]')).not.toBeNull()
+
+    await act(async () => get('[data-testid="export-comparison-csv-btn"]').click())
+    expect(onExportCsv).toHaveBeenLastCalledWith({
+      model: 'model-a',
+      baselineStrategy: 'L2',
+      strategies: ['L1', 'L3', 'L4', 'L5'],
+    })
+
+    // Toggle off L1 as well so 0 visible strategy rows remain in model-a -> disables export
+    await act(async () => get('[data-testid="strategy-toggle-L1"]').click())
+    expect(get('[data-testid="strategy-filter-empty"]')).not.toBeNull()
+    expect(get('[data-testid="export-comparison-csv-btn"]').disabled).toBe(true)
   })
 })

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, importDatasetCsv, previewDatasetCsv } from '../../services/api'
+import { ApiError, importDatasetCsv, previewDatasetCsv, withSessionRefresh } from '../../services/api'
 import { suggestInitialMapping } from './column-mapping'
 import { describeDatasetError } from './dataset-errors'
 
@@ -12,7 +12,7 @@ export function mappingPayload(mapping = {}) {
  * UC-05 upload flow on the server: upload file -> POST /datasets/preview -> column mapping -> POST /datasets/import.
  * The browser never parses the CSV; the same file bytes are sent to both endpoints.
  */
-export function useCsvImport({ session, projectId, onExpire, onImported }) {
+export function useCsvImport({ session, projectId, onExpire, onRefresh, onImported }) {
   const [file, setFile] = useState(null) // { blob, name, sizeBytes }
   const [delimiter, setDelimiterState] = useState('') // '' = let the server detect it
   const [preview, setPreview] = useState(null)
@@ -22,16 +22,42 @@ export function useCsvImport({ session, projectId, onExpire, onImported }) {
   const [importing, setImporting] = useState(false)
   const [importError, setImportError] = useState(null)
   const controllerRef = useRef(null)
+  const importingRef = useRef(false)
+  const sessionRef = useRef(session)
+  const onRefreshRef = useRef(onRefresh)
+  const onExpireRef = useRef(onExpire)
+
+  useEffect(() => {
+    sessionRef.current = session
+    onRefreshRef.current = onRefresh
+    onExpireRef.current = onExpire
+  }, [session, onRefresh, onExpire])
 
   useEffect(() => () => controllerRef.current?.abort(), [])
 
-  const handleError = useCallback((error, setError) => {
-    if (error instanceof ApiError && error.status === 401) {
-      onExpire?.(session)
-      return
+  const requestAuthed = useCallback(async (call, setError) => {
+    const currentSession = sessionRef.current
+    let attemptedSession = currentSession
+    const refreshHandler = onRefreshRef.current
+    const refreshSession = refreshHandler && (async (staleSession) => {
+      const refreshed = await refreshHandler(staleSession)
+      if (refreshed?.accessToken) {
+        sessionRef.current = refreshed
+        attemptedSession = refreshed
+      }
+      return refreshed
+    })
+    try {
+      return await withSessionRefresh(currentSession, refreshSession, call)
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        onExpireRef.current?.(attemptedSession)
+        throw error
+      }
+      setError(describeDatasetError(error))
+      throw error
     }
-    setError(describeDatasetError(error))
-  }, [onExpire, session])
+  }, [])
 
   const runPreview = useCallback(async (nextFile, nextDelimiter) => {
     controllerRef.current?.abort()
@@ -42,19 +68,21 @@ export function useCsvImport({ session, projectId, onExpire, onImported }) {
     setImportError(null)
     setPreview(null)
     try {
-      const result = await previewDatasetCsv(
-        session?.accessToken, projectId, nextFile.blob, { delimiter: nextDelimiter || undefined }, controller.signal,
+      const result = await requestAuthed(
+        (token) => previewDatasetCsv(
+          token, projectId, nextFile.blob, { delimiter: nextDelimiter || undefined }, controller.signal,
+        ),
+        (err) => { if (!controller.signal.aborted) setPreviewError(err) },
       )
       if (controller.signal.aborted) return
       setPreview(result)
       setMapping(suggestInitialMapping(result.headers ?? []))
-    } catch (error) {
-      if (controller.signal.aborted) return
-      handleError(error, setPreviewError)
+    } catch {
+      // Error state or 401 expiration handled in requestAuthed.
     } finally {
       if (!controller.signal.aborted) setPreviewing(false)
     }
-  }, [session, projectId, handleError])
+  }, [projectId, requestAuthed])
 
   const selectFile = useCallback((blob, name) => {
     const next = { blob, name, sizeBytes: blob.size }
@@ -83,21 +111,26 @@ export function useCsvImport({ session, projectId, onExpire, onImported }) {
   }, [])
 
   const runImport = useCallback(async () => {
-    if (!file || !preview || importing) return
+    if (!file || !preview || importing || importingRef.current) return
+    importingRef.current = true
     setImporting(true)
     setImportError(null)
     try {
-      const version = await importDatasetCsv(session?.accessToken, projectId, file.blob, {
-        mapping: mappingPayload(mapping),
-        delimiter: preview.delimiter,
-      })
+      const version = await requestAuthed(
+        (token) => importDatasetCsv(token, projectId, file.blob, {
+          mapping: mappingPayload(mapping),
+          delimiter: preview.delimiter,
+        }),
+        setImportError,
+      )
       onImported?.(version)
-    } catch (error) {
-      handleError(error, setImportError)
+    } catch {
+      // Error state or 401 expiration handled in requestAuthed.
     } finally {
+      importingRef.current = false
       setImporting(false)
     }
-  }, [file, preview, importing, session, projectId, mapping, onImported, handleError])
+  }, [file, preview, importing, projectId, mapping, onImported, requestAuthed])
 
   return {
     file, delimiter, preview, previewing, previewError, mapping, importing, importError,

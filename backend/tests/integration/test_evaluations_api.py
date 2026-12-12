@@ -18,6 +18,7 @@ from app.modules.ai_config.dependencies import get_vault
 from app.modules.audit.models import AuditEvent
 from app.modules.auth.dependencies import current_user
 from app.modules.auth.models import User
+from app.modules.execution.models import Execution
 from app.modules.experiments.models import ExperimentSnapshotRun
 from app.modules.generation.models import GenerationJob, GenerationRun
 from app.modules.projects.service import ProjectService
@@ -630,3 +631,369 @@ def test_owner_isolation_returns_404_across_all_evaluation_endpoints(eval_env) -
         ).status_code
         == 404
     )
+
+
+def test_execution_scoped_evaluation_contract(eval_env) -> None:
+    client: TestClient = eval_env["client"]
+    engine = eval_env["engine"]
+    project_id = eval_env["project_id"]
+    foreign_project_id = eval_env["foreign_project_id"]
+    snapshot_id = eval_env["snapshot_id"]
+
+    run_id = uuid.uuid4()
+    other_run_id = uuid.uuid4()
+    job_id = uuid.uuid4()
+    exec_1_id = uuid.uuid4()
+    exec_2_id = uuid.uuid4()
+    other_run_exec_id = uuid.uuid4()
+    foreign_exec_id = uuid.uuid4()
+    now = utcnow()
+
+    with Session(engine) as db:
+        sruns = list(
+            db.scalars(
+                select(ExperimentSnapshotRun)
+                .where(ExperimentSnapshotRun.snapshot_id == snapshot_id)
+                .order_by(ExperimentSnapshotRun.ordinal.asc())
+            )
+        )
+        assert len(sruns) >= 2
+        srun, srun2 = sruns[0], sruns[1]
+        db.add(
+            GenerationJob(
+                id=job_id,
+                project_id=project_id,
+                snapshot_id=snapshot_id,
+                request_id="req-eval-exec-scope",
+                status="COMPLETED",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.flush()
+        code = "def test_add():\n    assert add(2, 3) == 5\n"
+        db.add_all([
+            GenerationRun(
+                id=run_id,
+                job_id=job_id,
+                project_id=project_id,
+                snapshot_id=snapshot_id,
+                snapshot_run_id=srun.id,
+                ordinal=0,
+                function_name="add",
+                provider="groq",
+                model="llama",
+                strategy="L1",
+                repeat_index=1,
+                status="COMPLETED",
+                generated_code=code,
+                parsed_code=code,
+                created_at=now,
+                updated_at=now,
+            ),
+            GenerationRun(
+                id=other_run_id,
+                job_id=job_id,
+                project_id=project_id,
+                snapshot_id=snapshot_id,
+                snapshot_run_id=srun2.id,
+                ordinal=1,
+                function_name="add",
+                provider="groq",
+                model="llama",
+                strategy="L2",
+                repeat_index=1,
+                status="COMPLETED",
+                generated_code=code,
+                parsed_code=code,
+                created_at=now,
+                updated_at=now,
+            ),
+        ])
+        db.flush()
+        db.add_all([
+            Execution(
+                id=exec_1_id,
+                project_id=project_id,
+                generation_run_id=run_id,
+                suite_name="Exec 1",
+                status="COMPLETED",
+                created_at=now,
+                updated_at=now,
+            ),
+            Execution(
+                id=exec_2_id,
+                project_id=project_id,
+                generation_run_id=run_id,
+                suite_name="Exec 2",
+                status="COMPLETED",
+                created_at=now,
+                updated_at=now,
+            ),
+            Execution(
+                id=other_run_exec_id,
+                project_id=project_id,
+                generation_run_id=other_run_id,
+                suite_name="Other Run Exec",
+                status="COMPLETED",
+                created_at=now,
+                updated_at=now,
+            ),
+            Execution(
+                id=foreign_exec_id,
+                project_id=foreign_project_id,
+                generation_run_id=None,
+                suite_name="Foreign Exec",
+                status="COMPLETED",
+                created_at=now,
+                updated_at=now,
+            ),
+        ])
+        db.commit()
+
+    # 1. Body-less POST .../evaluate succeeds with run-level scope
+    no_body = client.post(f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}/evaluate")
+    assert no_body.status_code == 200, no_body.text
+    no_body_json = no_body.json()
+    assert no_body_json["execution_id"] is None
+    assert no_body_json["evaluation_scope"] == "run"
+    assert all(m["provenance"]["inputs"]["execution_id"] is None for m in no_body_json["metric_records"])
+
+    # Querying GET with ?execution_id=<exec_1_id> when stored evaluation is run-scoped still returns 200 with scope="run"
+    get_run_scoped = client.get(
+        f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}",
+        params={"execution_id": str(exec_1_id)},
+    )
+    assert get_run_scoped.status_code == 200
+    assert get_run_scoped.json()["execution_id"] is None
+    assert get_run_scoped.json()["evaluation_scope"] == "run"
+
+    # 2. Validation errors on POST .../evaluate with invalid execution_id
+    missing_exec = client.post(
+        f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}/evaluate",
+        json={"execution_id": str(uuid.uuid4())},
+    )
+    assert missing_exec.status_code == 404
+
+    foreign_exec = client.post(
+        f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}/evaluate",
+        json={"execution_id": str(foreign_exec_id)},
+    )
+    assert foreign_exec.status_code == 404
+
+    wrong_run_exec = client.post(
+        f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}/evaluate",
+        json={"execution_id": str(other_run_exec_id)},
+    )
+    assert wrong_run_exec.status_code == 422
+    assert wrong_run_exec.json()["detail"]["code"] == "INPUT_INVALID"
+    assert "execution_id" in wrong_run_exec.json()["detail"]["fields"]
+
+    # 3. Evaluate with exec_1_id stamps provenance and narrows GET scope
+    scoped = client.post(
+        f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}/evaluate",
+        json={"execution_id": str(exec_1_id)},
+    )
+    assert scoped.status_code == 200, scoped.text
+    scoped_json = scoped.json()
+    assert scoped_json["execution_id"] == str(exec_1_id)
+    assert scoped_json["evaluation_scope"] == "execution"
+    assert all(
+        m["provenance"]["inputs"]["execution_id"] == str(exec_1_id)
+        for m in scoped_json["metric_records"]
+    )
+
+    get_unfiltered = client.get(f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}")
+    assert get_unfiltered.status_code == 200
+    assert get_unfiltered.json()["execution_id"] == str(exec_1_id)
+    assert get_unfiltered.json()["evaluation_scope"] == "execution"
+
+    get_matching = client.get(
+        f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}",
+        params={"execution_id": str(exec_1_id)},
+    )
+    assert get_matching.status_code == 200
+    assert get_matching.json()["execution_id"] == str(exec_1_id)
+    assert get_matching.json()["evaluation_scope"] == "execution"
+
+    get_mismatched = client.get(
+        f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}",
+        params={"execution_id": str(exec_2_id)},
+    )
+    assert get_mismatched.status_code == 404
+
+    # 4. Assertion reviews continue to work on execution-evaluated runs
+    rev_put = client.put(
+        f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}/assertion-reviews",
+        json={"reviews": [{"assertion_id": "AST-01", "rubric_label": "EFFECTIVE", "notes": "Verified"}]},
+    )
+    assert rev_put.status_code == 200
+    rev_get = client.get(f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}/assertion-reviews")
+    assert rev_get.status_code == 200
+    assert rev_get.json()["reviews"][0]["assertion_id"] == "AST-01"
+
+    # 5. Re-evaluating with execution_id=None resets to run-scoped
+    reset_resp = client.post(
+        f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}/evaluate",
+        json={"execution_id": None},
+    )
+    assert reset_resp.status_code == 200
+    assert reset_resp.json()["execution_id"] is None
+    assert reset_resp.json()["evaluation_scope"] == "run"
+    assert (
+        client.get(
+            f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}",
+            params={"execution_id": str(exec_2_id)},
+        ).status_code
+        == 200
+    )
+
+
+def test_evaluate_run_honors_execution_source_sha256_override(eval_env):
+    """GAP-4: Evaluating an execution with a source override stamps execution.source_sha256 (Rev 2) instead of snapshot Rev 1."""
+    from app.modules.experiments.models import Experiment, ExperimentSnapshot
+
+    client = eval_env["client"]
+    project_id = eval_env["project_id"]
+
+    with Session(eval_env["engine"]) as db:
+        snap_rev1_sha = "1" * 64
+        override_rev2_sha = "2" * 64
+        exp_id = uuid.uuid4()
+        snapshot_id = uuid.uuid4()
+        job_id = uuid.uuid4()
+        run_id = uuid.uuid4()
+        override_exec_id = uuid.uuid4()
+        now = utcnow()
+        code = "def test_add():\n    assert add(1, 2) == 3\n"
+
+        db.add(
+            Experiment(
+                id=exp_id,
+                project_id=project_id,
+                name="Override Eval Exp",
+                description=None,
+                draft_config={"strategies": ["L1"]},
+                latest_snapshot_number=1,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.flush()
+        db.add(
+            ExperimentSnapshot(
+                id=snapshot_id,
+                experiment_id=exp_id,
+                project_id=project_id,
+                snapshot_number=1,
+                source_id=uuid.uuid4(),
+                source_revision=1,
+                source_sha256=snap_rev1_sha,
+                frozen_code="def add(a, b):\n    return a + b\n",
+                frozen_functions=[{"name": "add", "line": 1}],
+                dataset_id=None,
+                dataset_revision=None,
+                dataset_sha256=None,
+                frozen_rows=None,
+                frozen_selected_rows=None,
+                frozen_models=[{"provider": "groq", "model": "llama"}],
+                frozen_parameters={"temperature": 0.0},
+                frozen_prompts={"L1": {"version": 1, "sha256": "b" * 64}},
+                repeats=1,
+                run_count=1,
+                snapshot_sha256="c" * 64,
+                created_at=now,
+            )
+        )
+        db.flush()
+        srun = ExperimentSnapshotRun(
+            id=uuid.uuid4(),
+            snapshot_id=snapshot_id,
+            ordinal=0,
+            function_name="add",
+            function_line=1,
+            provider="groq",
+            model="llama",
+            strategy="L1",
+            prompt_version=1,
+            prompt_sha256="b" * 64,
+            rendered_prompt_sha256="d" * 64,
+            repeat_index=1,
+            run_hash="e" * 64,
+        )
+        db.add(srun)
+        db.flush()
+        db.add(
+            GenerationJob(
+                id=job_id,
+                project_id=project_id,
+                snapshot_id=snapshot_id,
+                request_id=f"req-{job_id}",
+                status="COMPLETED",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.flush()
+        db.add(
+            GenerationRun(
+                id=run_id,
+                job_id=job_id,
+                project_id=project_id,
+                snapshot_id=snapshot_id,
+                snapshot_run_id=srun.id,
+                ordinal=0,
+                function_name="add",
+                provider="groq",
+                model="llama",
+                strategy="L1",
+                repeat_index=1,
+                status="COMPLETED",
+                generated_code=code,
+                parsed_code=code,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.flush()
+        db.add(
+            Execution(
+                id=override_exec_id,
+                project_id=project_id,
+                generation_run_id=run_id,
+                suite_name="Override Source Rev 2 Exec",
+                source_id=uuid.uuid4(),
+                source_revision=2,
+                source_sha256=override_rev2_sha,
+                status="BLOCKED",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.commit()
+
+    # 1. Mismatched explicit source_sha256 (Rev 1) is rejected with 422 when execution has Rev 2
+    bad_resp = client.post(
+        f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}/evaluate",
+        json={"execution_id": str(override_exec_id), "source_sha256": snap_rev1_sha},
+    )
+    assert bad_resp.status_code == 422
+    assert bad_resp.json()["detail"]["code"] == "INPUT_INVALID"
+
+    # 2. Evaluating with execution_id stamps execution's Rev 2 source_sha256
+    ok_resp = client.post(
+        f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}/evaluate",
+        json={"execution_id": str(override_exec_id)},
+    )
+    assert ok_resp.status_code == 200, ok_resp.text
+    ok_json = ok_resp.json()
+    assert ok_json["source_sha256"] == override_rev2_sha
+    assert all(m["source_sha256"] == override_rev2_sha for m in ok_json["metric_records"])
+
+    # 3. Passing matching override source_sha256 explicitly also succeeds
+    explicit_resp = client.post(
+        f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}/evaluate",
+        json={"execution_id": str(override_exec_id), "source_sha256": override_rev2_sha},
+    )
+    assert explicit_resp.status_code == 200
+    assert explicit_resp.json()["source_sha256"] == override_rev2_sha

@@ -1,9 +1,10 @@
 import json
 import uuid
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -12,7 +13,8 @@ from app.infrastructure.database.session import get_db
 from app.main import app
 from app.modules.auth.dependencies import current_user
 from app.modules.auth.models import User
-from app.modules.datasets.models import Dataset  # noqa: F401 - register tables
+from app.modules.datasets.constants import MAX_JSON_NESTING_DEPTH
+from app.modules.datasets.models import Dataset, DatasetVersion  # noqa: F401 - register tables
 from app.modules.projects.service import ProjectService
 from app.modules.sources.models import Source  # noqa: F401 - register tables
 
@@ -236,3 +238,328 @@ def test_csv_import_accepts_explicit_delimiter(api):
     )
     assert response.status_code == 201
     assert response.json()["rows"][0]["function_name"] == "f"
+
+
+@pytest.fixture
+def api_with_db():
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    owner_id, other_id = uuid.uuid4(), uuid.uuid4()
+    with Session(engine) as db:
+        db.add_all([
+            User(id=owner_id, email="owner@example.com", password_digest="unused"),
+            User(id=other_id, email="other@example.com", password_digest="unused"),
+        ])
+        db.commit()
+        project_id = ProjectService(db).create(owner_id, "Project", None).id
+
+    def db_override():
+        with Session(engine) as db:
+            yield db
+
+    app.dependency_overrides[get_db] = db_override
+    app.dependency_overrides[current_user] = lambda: User(
+        id=owner_id, email="owner@example.com", password_digest="unused"
+    )
+    with TestClient(app) as client:
+        yield client, project_id, owner_id, other_id, engine
+    app.dependency_overrides.clear()
+    engine.dispose()
+
+
+def test_post_datasets_nested_surrogates_and_vietnamese_emoji_db_consistency(api_with_db):
+    client, project_id, _, _, engine = api_with_db
+    base = f"/api/v1/projects/{project_id}/datasets"
+
+    created = client.post(
+        base,
+        json={
+            "rows": [
+                {
+                    "row_number": 2,
+                    "task_id": "VN-01",
+                    "function_name": "valid_vn",
+                    "task_title": "Hàm Tiếng Việt 😀",
+                    "description": "Mô tả hợp lệ 🚀",
+                    "python_source": "def valid_vn(): return 1",
+                    "expected_output": r'"Xin chào \ud83d\ude00"',
+                    "input_data": '{"khóa": "Tiếng Việt 👨‍👩‍👧"}',
+                },
+                {
+                    "row_number": 3,
+                    "task_id": "SUR-01",
+                    "function_name": "bad_surrogate",
+                    "python_source": "def bad_surrogate(): return 2",
+                    "expected_output": r'{"bad": ["ok", "\ud800"]}',
+                    "input_data": r'{"\udfff": [1, 2]}',
+                },
+            ]
+        },
+    )
+    assert created.status_code == 201
+    body = created.json()
+    dataset_id = uuid.UUID(body["dataset_id"])
+    assert body["revision"] == 1
+    assert body["rows"][0]["status"] == "valid"
+    assert body["rows"][0]["expected_output"] == "Xin chào 😀"
+    assert body["rows"][0]["input_data"] == {"khóa": "Tiếng Việt 👨‍👩‍👧"}
+    assert body["rows"][1]["status"] == "invalid"
+    assert body["rows"][1]["expected_output"] is None
+    assert body["rows"][1]["expected_output_provenance"] is None
+    assert body["rows"][1]["input_data"] is None
+    assert "expected_output must be valid JSON" in body["rows"][1]["reasons"]
+    assert "input_data must be valid JSON" in body["rows"][1]["reasons"]
+
+    with Session(engine) as db:
+        datasets = db.scalars(select(Dataset)).all()
+        versions = db.scalars(select(DatasetVersion).order_by(DatasetVersion.revision)).all()
+        assert len(datasets) == 1
+        assert datasets[0].id == dataset_id
+        assert datasets[0].current_revision == 1
+        assert len(versions) == 1
+        assert versions[0].revision == 1
+        assert versions[0].rows == body["rows"]
+        json.dumps(versions[0].rows, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        json.dumps(versions[0].input_rows, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+    fetched = client.get(f"{base}/{dataset_id}")
+    assert fetched.status_code == 200
+    assert fetched.json()["rows"][0]["expected_output"] == "Xin chào 😀"
+
+    bad_select = client.post(f"{base}/{dataset_id}/selection", json={"row_numbers": [3]})
+    assert bad_select.status_code == 422
+    assert bad_select.json()["detail"]["code"] == "CSV_ROW_INVALID"
+    with Session(engine) as db:
+        assert db.get(Dataset, dataset_id).current_revision == 1
+        assert len(db.scalars(select(DatasetVersion)).all()) == 1
+
+    good_select = client.post(f"{base}/{dataset_id}/selection", json={"row_numbers": [2]})
+    assert good_select.status_code == 200
+    assert good_select.json()["revision"] == 2
+    with Session(engine) as db:
+        assert db.get(Dataset, dataset_id).current_revision == 2
+        assert len(db.scalars(select(DatasetVersion)).all()) == 2
+
+    source = client.post(
+        f"/api/v1/projects/{project_id}/sources",
+        json={"code": "def valid_vn(): return 1\ndef bad_surrogate(): return 2\n"},
+    )
+    assert source.status_code == 201
+    linked = client.post(
+        f"{base}/{dataset_id}/reference",
+        json={"source_id": source.json()["source_id"], "revision": 1},
+    )
+    assert linked.status_code == 200
+    assert linked.json()["revision"] == 3
+    assert linked.json()["rows"][1]["status"] == "invalid"
+    assert linked.json()["rows"][1]["expected_output"] is None
+    with Session(engine) as db:
+        assert db.get(Dataset, dataset_id).current_revision == 3
+        assert len(db.scalars(select(DatasetVersion)).all()) == 3
+
+
+@pytest.mark.parametrize(
+    "raw_body",
+    [
+        b'{"rows":[{"row_number":2,"function_name":"f","description":"\\ud800"}]}',
+        b'{"rows":[{"row_number":2,"function_name":"f","expected_output":NaN}]}',
+    ],
+)
+def test_post_datasets_outer_json_surrogate_and_nonfinite_commit_zero_rows(api_with_db, raw_body):
+    client, project_id, _, _, engine = api_with_db
+    base = f"/api/v1/projects/{project_id}/datasets"
+
+    resp = client.post(base, content=raw_body, headers={"Content-Type": "application/json"})
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["code"] == "CSV_SCHEMA"
+
+    with Session(engine) as db:
+        assert db.scalars(select(Dataset)).all() == []
+        assert db.scalars(select(DatasetVersion)).all() == []
+
+
+def test_csv_import_surrogates_nan_and_vietnamese_emoji_db_consistency(api_with_db):
+    client, project_id, _, _, engine = api_with_db
+    base = f"/api/v1/projects/{project_id}/datasets"
+
+    csv_text = (
+        "ID,Fn,Code,Expected,Input,Desc\r\n"
+        'VN-1,ok_fn,def ok_fn(): return 1,"""Xin chào 😀""","{""khóa"": ""Tiếng Việt 🚀""}",Mô tả Tiếng Việt\r\n'
+        'BAD-1,sur_fn,def sur_fn(): return 2,"{""\\ud800"": 1}","[""ok"", ""\\udfff""]",row surrogate\r\n'
+        "NAN-1,nan_fn,def nan_fn(): return 3,NaN,Infinity,row nonfinite\r\n"
+    )
+    mapping = json.dumps({
+        "task_id": "ID",
+        "function_name": "Fn",
+        "python_source": "Code",
+        "expected_output": "Expected",
+        "input_data": "Input",
+        "description": "Desc",
+    })
+
+    imported = client.post(
+        f"{base}/import",
+        params={"mapping": mapping},
+        content=csv_text.encode("utf-8"),
+        headers={"Content-Type": "text/csv; charset=utf-8"},
+    )
+    assert imported.status_code == 201
+    v1 = imported.json()
+    dataset_id = uuid.UUID(v1["dataset_id"])
+    assert [row["status"] for row in v1["rows"]] == ["valid", "invalid", "invalid"]
+    assert v1["rows"][0]["expected_output"] == "Xin chào 😀"
+    assert v1["rows"][0]["input_data"] == {"khóa": "Tiếng Việt 🚀"}
+    assert v1["rows"][0]["description"] == "Mô tả Tiếng Việt"
+    assert v1["rows"][1]["expected_output"] is None
+    assert v1["rows"][1]["input_data"] is None
+    assert "expected_output must be valid JSON" in v1["rows"][1]["reasons"]
+    assert "input_data must be valid JSON" in v1["rows"][1]["reasons"]
+    assert v1["rows"][2]["expected_output"] is None
+    assert v1["rows"][2]["input_data"] is None
+
+    with Session(engine) as db:
+        ds = db.get(Dataset, dataset_id)
+        assert ds is not None
+        assert ds.current_revision == 1
+        versions = db.scalars(select(DatasetVersion)).all()
+        assert len(versions) == 1
+        json.dumps(versions[0].rows, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        json.dumps(versions[0].input_rows, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+    selected = client.post(f"{base}/{dataset_id}/selection", json={"row_numbers": [2]})
+    assert selected.status_code == 200
+    assert selected.json()["revision"] == 2
+    with Session(engine) as db:
+        assert db.get(Dataset, dataset_id).current_revision == 2
+
+    rejected = client.post(f"{base}/{dataset_id}/selection", json={"row_numbers": [3]})
+    assert rejected.status_code == 422
+    assert rejected.json()["detail"]["code"] == "CSV_ROW_INVALID"
+    with Session(engine) as db:
+        assert db.get(Dataset, dataset_id).current_revision == 2
+
+
+def test_post_datasets_and_csv_import_excessive_nesting_depth_stay_201_and_readable(api_with_db):
+    client, project_id, _, _, engine = api_with_db
+    base = f"/api/v1/projects/{project_id}/datasets"
+
+    ok_nested = "[" * MAX_JSON_NESTING_DEPTH + "1" + "]" * MAX_JSON_NESTING_DEPTH
+    too_deep_list = "[" * 255 + "1" + "]" * 255
+    too_deep_dict = '{"a":' * 255 + "1" + "}" * 255
+
+    created = client.post(
+        base,
+        json={
+            "rows": [
+                {
+                    "row_number": 2,
+                    "function_name": "ok_fn",
+                    "python_source": "def ok_fn(): return 1",
+                    "expected_output": ok_nested,
+                },
+                {
+                    "row_number": 3,
+                    "function_name": "deep_fn",
+                    "python_source": "def deep_fn(): return 2",
+                    "expected_output": too_deep_list,
+                    "input_data": too_deep_dict,
+                },
+            ]
+        },
+    )
+    assert created.status_code == 201
+    created_body = created.json()
+    dataset_id = uuid.UUID(created_body["dataset_id"])
+    assert [r["status"] for r in created_body["rows"]] == ["valid", "invalid"]
+    assert created_body["rows"][0]["expected_output"] is not None
+    assert created_body["rows"][1]["expected_output"] is None
+    assert created_body["rows"][1]["input_data"] is None
+    assert "expected_output must be valid JSON" in created_body["rows"][1]["reasons"]
+    assert "input_data must be valid JSON" in created_body["rows"][1]["reasons"]
+
+    fetched = client.get(f"{base}/{dataset_id}")
+    assert fetched.status_code == 200
+    assert fetched.json()["rows"] == created_body["rows"]
+
+    csv_text = (
+        "Fn,Code,Expected,Input\r\n"
+        'ok_csv,def ok_csv(): return 1,"[1, 2]","{""k"": 1}"\r\n'
+        f'deep_csv,def deep_csv(): return 2,{too_deep_list},"{too_deep_dict.replace(chr(34), chr(34) * 2)}"\r\n'
+    )
+    mapping = json.dumps({
+        "function_name": "Fn",
+        "python_source": "Code",
+        "expected_output": "Expected",
+        "input_data": "Input",
+    })
+    imported = client.post(
+        f"{base}/import",
+        params={"mapping": mapping},
+        content=csv_text.encode("utf-8"),
+        headers={"Content-Type": "text/csv; charset=utf-8"},
+    )
+    assert imported.status_code == 201
+    imported_body = imported.json()
+    imported_id = uuid.UUID(imported_body["dataset_id"])
+    assert [r["status"] for r in imported_body["rows"]] == ["valid", "invalid"]
+    assert imported_body["rows"][1]["expected_output"] is None
+    assert imported_body["rows"][1]["input_data"] is None
+    assert "expected_output must be valid JSON" in imported_body["rows"][1]["reasons"]
+    assert "input_data must be valid JSON" in imported_body["rows"][1]["reasons"]
+
+    fetched_csv = client.get(f"{base}/{imported_id}")
+    assert fetched_csv.status_code == 200
+    assert fetched_csv.json()["rows"] == imported_body["rows"]
+
+    with Session(engine) as db:
+        assert len(db.scalars(select(Dataset)).all()) == 2
+        assert len(db.scalars(select(DatasetVersion)).all()) == 2
+
+
+def test_link_reference_rejects_legacy_surrogate_input_rows_with_422_and_unchanged_db(api_with_db):
+    client, project_id, _, _, engine = api_with_db
+    base = f"/api/v1/projects/{project_id}/datasets"
+
+    source = client.post(
+        f"/api/v1/projects/{project_id}/sources",
+        json={"code": "def f(): return 1\n"},
+    )
+    assert source.status_code == 201
+    source_id = source.json()["source_id"]
+
+    legacy_ds_id = uuid.uuid4()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with Session(engine) as db:
+        db.add(
+            Dataset(
+                id=legacy_ds_id,
+                project_id=project_id,
+                current_revision=1,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.add(
+            DatasetVersion(
+                id=uuid.uuid4(),
+                dataset_id=legacy_ds_id,
+                revision=1,
+                sha256="0" * 64,
+                input_rows=[{"row_number": 2, "function_name": "f", "description": "\ud800"}],
+                rows=[{"row_number": 2, "function_name": "f", "status": "preview_only"}],
+                selected_rows=[],
+                created_at=now,
+            )
+        )
+        db.commit()
+
+    resp = client.post(
+        f"{base}/{legacy_ds_id}/reference",
+        json={"source_id": source_id, "revision": 1},
+    )
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["code"] == "CSV_ROW_INVALID"
+
+    with Session(engine) as db:
+        assert db.get(Dataset, legacy_ds_id).current_revision == 1
+        assert len(db.scalars(select(DatasetVersion).where(DatasetVersion.dataset_id == legacy_ds_id)).all()) == 1

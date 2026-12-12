@@ -1,5 +1,5 @@
 import { ListSkeleton } from '../../components/common/ListSkeleton'
-import { useState, useEffect } from 'react'
+import { useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { FileSpreadsheet, PlusCircle, Database, ChevronRight, RefreshCw } from 'lucide-react'
 import { CsvUploadCard } from './CsvUploadCard'
@@ -10,12 +10,13 @@ import { DatasetResultsView } from './DatasetResultsView'
 import { validateMapping } from './column-mapping'
 import { describeDatasetError, mappingFieldErrors } from './dataset-errors'
 import { useCsvImport } from './use-csv-import'
-import { listDatasets, getDataset, AuthApiError } from '../../services/api'
+import { listDatasets, getDataset, AuthApiError, withSessionRefresh } from '../../services/api'
 import { Badge } from '../../components/common'
 import { formatDate } from '../../lib/format-date'
 
-export function DatasetsManager({ session, projectId, onExpire }) {
+export function DatasetsManager({ session, projectId, onExpire, onRefresh }) {
   const queryClient = useQueryClient()
+  const loadingDatasetRef = useRef(false)
 
   // Navigation mode: 'wizard' (new upload) | 'details' (inspecting a dataset) | 'list'
   const [viewMode, setViewMode] = useState('wizard')
@@ -23,23 +24,34 @@ export function DatasetsManager({ session, projectId, onExpire }) {
   const [openError, setOpenError] = useState(null)
 
   // Wizard state: upload -> server preview -> mapping -> server import
-  const csv = useCsvImport({ session, projectId, onExpire, onImported: handleDatasetCreated })
+  const csv = useCsvImport({ session, projectId, onExpire, onRefresh, onImported: handleDatasetCreated })
+
+  async function requestAuthed(call) {
+    let attemptedSession = session
+    const refreshSession = onRefresh && (async (staleSession) => {
+      const refreshed = await onRefresh(staleSession)
+      if (refreshed?.accessToken) attemptedSession = refreshed
+      return refreshed
+    })
+    try {
+      return await withSessionRefresh(session, refreshSession, call)
+    } catch (error) {
+      if (error instanceof AuthApiError && error.status === 401) {
+        onExpire?.(attemptedSession)
+      }
+      throw error
+    }
+  }
 
   // Fetch list of datasets for this project
   const datasetsQuery = useQuery({
     queryKey: ['private', 'datasets', projectId],
-    queryFn: ({ signal }) => listDatasets(session.accessToken, projectId, signal),
+    queryFn: ({ signal }) => requestAuthed((token) => listDatasets(token, projectId, signal)),
     enabled: Boolean(projectId && session?.accessToken),
     retry: false,
     gcTime: 0,
   })
-
-  // Expiration check
-  useEffect(() => {
-    if (datasetsQuery.error instanceof AuthApiError && datasetsQuery.error.status === 401) {
-      onExpire?.(session)
-    }
-  }, [datasetsQuery.error, onExpire, session])
+  const expired = datasetsQuery.error instanceof AuthApiError && datasetsQuery.error.status === 401
 
   // When dataset is created via backend
   function handleDatasetCreated(versionOutput) {
@@ -50,17 +62,20 @@ export function DatasetsManager({ session, projectId, onExpire }) {
 
   // When inspecting an existing dataset from list
   async function handleSelectExistingDataset(datasetId) {
+    if (loadingDatasetRef.current) return
+    loadingDatasetRef.current = true
     setOpenError(null)
     try {
-      const details = await getDataset(session.accessToken, projectId, datasetId)
+      const details = await requestAuthed((token) => getDataset(token, projectId, datasetId))
       setActiveDatasetVersion(details)
       setViewMode('details')
     } catch (err) {
       if (err instanceof AuthApiError && err.status === 401) {
-        onExpire?.(session)
         return
       }
       setOpenError(describeDatasetError(err).message)
+    } finally {
+      loadingDatasetRef.current = false
     }
   }
 
@@ -133,11 +148,11 @@ export function DatasetsManager({ session, projectId, onExpire }) {
             </button>
           </div>
 
-          {datasetsQuery.isPending && (
+          {(datasetsQuery.isPending || expired) && (
             <ListSkeleton label="Loading project datasets…" />
           )}
 
-          {datasetsQuery.isError && (
+          {datasetsQuery.isError && !expired && (
             <p role="alert" className="text-sm text-rose-300 bg-rose-950/40 p-4 rounded-xl border border-rose-800">
               Failed to load datasets. {describeDatasetError(datasetsQuery.error).message}
             </p>
@@ -210,6 +225,7 @@ export function DatasetsManager({ session, projectId, onExpire }) {
           projectId={projectId}
           session={session}
           onExpire={onExpire}
+          onRefresh={onRefresh}
           onNewUpload={handleStartNewUpload}
           onDatasetUpdated={(updated) => setActiveDatasetVersion(updated)}
         />

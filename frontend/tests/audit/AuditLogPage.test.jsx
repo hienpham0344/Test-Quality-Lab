@@ -152,4 +152,34 @@ describe('AuditLogPage', () => {
     expect(result).toContain('source_version · hash_mismatch · sv-1')
     expect(result).not.toContain('e'.repeat(64))
   })
+
+  it('coalesces concurrent 401s into a single onRefresh call and retries with refreshed token', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    fetchMock.mockImplementation(async (url, opts) => {
+      if (opts?.headers?.Authorization !== 'Bearer refreshed-token') {
+        return Response.json({ detail: { code: 'UNAUTHORIZED', message: 'expired', fields: {} } }, { status: 401 })
+      }
+      if (url.includes('/audit-events')) return Response.json([event(1)])
+      if (url.includes('/projects')) return Response.json([{ id: 'p1', name: 'Demo project' }])
+      return Response.json({}, { status: 404 })
+    })
+
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/audit']}>
+          <Routes>
+            <Route path="/audit" element={<AuditLogPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ))
+
+    await vi.waitFor(() => {
+      expect(get('[data-tour="audit-table"]')).not.toBeNull()
+      expect(get('#integrity-project option[value="p1"]')).not.toBeNull()
+    })
+    expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+    expect(onExpire).not.toHaveBeenCalled()
+  })
 })

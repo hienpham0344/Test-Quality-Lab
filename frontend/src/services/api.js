@@ -68,16 +68,32 @@ async function request(path, options) {
   return (await requestWithHeaders(path, options)).data
 }
 
-/** `?a=1&b=2` from defined, non-empty values only; '' when nothing is set. */
+/** `?a=1&b=2` from defined, non-empty values only; '' when nothing is set. Arrays serialize as repeated params and omit when empty. */
 function queryString(params = {}) {
   const query = new URLSearchParams()
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null) continue
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item === undefined || item === null) continue
+        const text = typeof item === 'string' ? item.trim() : String(item)
+        if (text) query.append(key, text)
+      }
+      continue
+    }
     const text = typeof value === 'string' ? value.trim() : String(value)
     if (text) query.set(key, text)
   }
   const text = query.toString()
   return text ? `?${text}` : ''
+}
+
+function isAbortSignal(value) {
+  return Boolean(value && typeof value === 'object' && 'aborted' in value)
+}
+
+function stripAllSentinel(value) {
+  return typeof value === 'string' && value.trim().toUpperCase() === 'ALL' ? undefined : value
 }
 
 function totalFrom(headers, fallback) {
@@ -425,11 +441,17 @@ export async function getExecution(accessToken, projectId, executionId, signal) 
   return data
 }
 
-export function triggerExecution(accessToken, projectId, { datasetId, sourceId, suiteName } = {}, signal) {
-  return request(`/projects/${projectId}/executions`, {
+export function triggerExecution(
+  accessToken,
+  projectId,
+  { generationRunId, datasetId, sourceId, suiteName } = {},
+  signal,
+) {
+  return request(`/projects/${encodeURIComponent(projectId)}/executions`, {
     accessToken,
     method: 'POST',
     body: {
+      generation_run_id: generationRunId || null,
       dataset_id: datasetId || null,
       source_id: sourceId || null,
       suite_name: suiteName || 'Test Suite Execution',
@@ -494,8 +516,12 @@ export function getExperimentSnapshot(accessToken, projectId, experimentId, snap
 }
 
 // --- UC-11 Results dashboard, history and filters (S7, FR-RPT-001/002/003) ---
+function reportsPath(projectId) {
+  return `/projects/${encodeURIComponent(projectId)}/reports`
+}
+
 export async function getProjectRunCount(accessToken, projectId, signal) {
-  const data = await request(`/projects/${encodeURIComponent(projectId)}/reports/summary`, { accessToken, signal })
+  const data = await request(`${reportsPath(projectId)}/summary`, { accessToken, signal })
   if (!Number.isInteger(data?.total_runs) || data.total_runs < 0) throw new Error('Invalid report run count')
   return data.total_runs
 }
@@ -506,13 +532,9 @@ export async function getProjectRunCount(accessToken, projectId, signal) {
  * Errors are thrown; there is no silent fallback to other data.
  */
 export async function getProjectResults(accessToken, projectId, signal) {
-  const data = await request(`/projects/${encodeURIComponent(projectId)}/reports/results`, { accessToken, signal })
+  const data = await request(`${reportsPath(projectId)}/results`, { accessToken, signal })
   if (!data || !Array.isArray(data.runs)) throw new Error('Invalid results response')
   return data
-}
-
-function reportsPath(projectId) {
-  return `/projects/${encodeURIComponent(projectId)}/reports`
 }
 
 /** FR-RPT-001: planned vs actual runs, counts per status, UNCONFIRMED jobs and the position of every run. */
@@ -540,10 +562,29 @@ export async function getReportHistory(accessToken, projectId, filters = {}, sig
   return { items: data, total: totalFrom(headers, data.length) }
 }
 
-/** FR-EVL-006 / FR-RPT-004: comparable L1-L5 summary per model and function. The server never ranks strategies. */
-export async function getStrategySummary(accessToken, projectId, { snapshotId } = {}, signal) {
-  const data = await request(`${reportsPath(projectId)}/strategy-summary${queryString({ snapshot_id: snapshotId })}`, { accessToken, signal })
-  if (!data || !Array.isArray(data.groups) || typeof data.methodology !== 'string') {
+/**
+ * FR-EVL-006 / FR-RPT-004: comparable L1-L5 summary per model and function. The server never ranks strategies.
+ * Accepts either a string `snapshotId` or an options object `{ snapshotId, experimentId, snapshotIds }`.
+ */
+export async function getStrategySummary(accessToken, projectId, snapshotIdOrOpts, maybeSignal) {
+  let opts = {}
+  let signal = maybeSignal
+  if (typeof snapshotIdOrOpts === 'string') {
+    opts = { snapshotId: snapshotIdOrOpts }
+  } else if (isAbortSignal(snapshotIdOrOpts)) {
+    signal = snapshotIdOrOpts
+  } else if (snapshotIdOrOpts && typeof snapshotIdOrOpts === 'object') {
+    opts = snapshotIdOrOpts
+  }
+  const normalizedSnapshotId = stripAllSentinel(opts.snapshotId)
+  const normalizedExperimentId = stripAllSentinel(opts.experimentId)
+  const query = queryString({
+    snapshot_id: normalizedSnapshotId,
+    experiment_id: normalizedExperimentId,
+    snapshot_ids: opts.snapshotIds,
+  })
+  const data = await request(`${reportsPath(projectId)}/strategy-summary${query}`, { accessToken, signal })
+  if (!data || !Array.isArray(data.groups)) {
     throw new Error('Invalid strategy summary response')
   }
   return data
@@ -562,10 +603,26 @@ export function downloadRunsCsv(accessToken, projectId, filters = {}, signal) {
   return requestFile(`${reportsPath(projectId)}/exports/runs.csv${query}`, { accessToken, signal }, `project-${projectId}-runs.csv`)
 }
 
-/** FR-RPT-005: server-built, formula-safe strategy comparison CSV. Returns { blob, filename }. */
-export function downloadStrategyComparisonCsv(accessToken, projectId, signal) {
-  return requestFile(`${reportsPath(projectId)}/exports/strategy-comparison.csv`, { accessToken, signal },
-    `project-${projectId}-strategy-comparison.csv`)
+/**
+ * FR-RPT-005: server-built, formula-safe strategy comparison CSV. Returns { blob, filename }.
+ * Supports both 3-arg `(accessToken, projectId, signal)` and 4-arg `(accessToken, projectId, opts, signal)`.
+ */
+export function downloadStrategyComparisonCsv(accessToken, projectId, optsOrSignal, maybeSignal) {
+  const signal = isAbortSignal(optsOrSignal) ? optsOrSignal : maybeSignal
+  const opts = !isAbortSignal(optsOrSignal) && optsOrSignal && typeof optsOrSignal === 'object' ? optsOrSignal : {}
+  const query = queryString({
+    snapshot_id: stripAllSentinel(opts.snapshotId),
+    experiment_id: stripAllSentinel(opts.experimentId),
+    snapshot_ids: opts.snapshotIds,
+    model: stripAllSentinel(opts.model),
+    baseline_strategy: opts.baselineStrategy,
+    strategies: opts.strategies,
+  })
+  return requestFile(
+    `${reportsPath(projectId)}/exports/strategy-comparison.csv${query}`,
+    { accessToken, signal },
+    `project-${projectId}-strategy-comparison.csv`,
+  )
 }
 
 /** FR-RPT-006: deletes one run's response, artifact and metrics; returns the recomputed report summary. */
@@ -573,7 +630,7 @@ export function deleteReportRun(accessToken, projectId, runId, signal) {
   return request(`${reportsPath(projectId)}/runs/${encodeURIComponent(runId)}`, { accessToken, method: 'DELETE', signal })
 }
 
-// --- UC-10 Quality evaluation (S6, FR-EVL-001..007, NFR-REP-001) ---
+// --- UC-10 Quality evaluation and assertion reviews (S6, FE-06, FR-EVL-001..007, NFR-REP-001) ---
 function evaluationsPath(projectId) {
   return `/projects/${encodeURIComponent(projectId)}/evaluations`
 }
@@ -585,10 +642,30 @@ function assertRunEvaluation(data) {
   return data
 }
 
-/** Persisted evaluation of one generation run. 404 NOT_FOUND: the run is not evaluated yet, or not owned. */
-export async function getRunEvaluation(accessToken, projectId, runId, signal) {
-  const path = `${evaluationsPath(projectId)}/runs/${encodeURIComponent(runId)}`
+/**
+ * Persisted evaluation of one generation run. 404 NOT_FOUND: the run is not evaluated yet, or not owned.
+ * Supports both `(accessToken, projectId, runId, signal)` and `(accessToken, projectId, runId, { executionId }, signal)`.
+ */
+export async function getRunEvaluation(accessToken, projectId, runId, optsOrSignal, maybeSignal) {
+  const signal = isAbortSignal(optsOrSignal) ? optsOrSignal : maybeSignal
+  const opts = !isAbortSignal(optsOrSignal) && optsOrSignal && typeof optsOrSignal === 'object' ? optsOrSignal : {}
+  const path = `${evaluationsPath(projectId)}/runs/${encodeURIComponent(runId)}${queryString({ execution_id: opts.executionId })}`
   return assertRunEvaluation(await request(path, { accessToken, signal }))
+}
+
+export function getAssertionReviews(accessToken, projectId, runId, signal) {
+  const path = `${evaluationsPath(projectId)}/runs/${encodeURIComponent(runId)}/assertion-reviews`
+  return request(path, { accessToken, signal })
+}
+
+export function upsertAssertionReviews(accessToken, projectId, runId, reviews, signal) {
+  const path = `${evaluationsPath(projectId)}/runs/${encodeURIComponent(runId)}/assertion-reviews`
+  return request(path, {
+    accessToken,
+    method: 'PUT',
+    body: { reviews },
+    signal,
+  })
 }
 
 /**

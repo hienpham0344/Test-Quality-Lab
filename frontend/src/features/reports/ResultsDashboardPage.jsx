@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertCircle, BarChart3, CheckCircle2, Folder, History, RefreshCw, X } from 'lucide-react'
@@ -13,6 +13,8 @@ import {
   getReportHistory,
   getReportProgress,
   getStrategySummary,
+  listExperimentSnapshots,
+  withSessionRefresh,
 } from '../../services/api'
 import {
   EMPTY_HISTORY_FILTERS,
@@ -42,9 +44,12 @@ function useDebouncedValue(value, delay) {
   return debounced
 }
 
-const tabClass = (active) => `flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-medium transition cursor-pointer ${
-  active ? 'border-indigo-500 bg-indigo-950/20 font-semibold text-indigo-400' : 'border-transparent text-slate-400 hover:border-slate-700 hover:text-slate-200'
-}`
+const tabClass = (active) =>
+  `flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-medium transition cursor-pointer ${
+    active
+      ? 'border-indigo-500 bg-indigo-950/20 font-semibold text-indigo-400'
+      : 'border-transparent text-slate-400 hover:border-slate-700 hover:text-slate-200'
+  }`
 
 /**
  * UC-11 / UC-13 Results & Reports. Data sources (all server-side, owner-scoped):
@@ -52,30 +57,86 @@ const tabClass = (active) => `flex items-center gap-2 border-b-2 px-4 py-2.5 tex
  * strategy summary `GET /reports/strategy-summary` (FR-EVL-006 / FR-RPT-004), server CSV exports (FR-RPT-005),
  * delete `DELETE /reports/runs/{id}` (FR-RPT-006) and `GET /reports/results` for per-run metrics + KPI summary.
  */
-export function ResultsDashboardPage({ session, onExpire }) {
+export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
   const { projectId } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const experimentId = searchParams.get('experiment')
   const { state } = useLocation()
   const experimentFilters = typeof state?.experimentsSearch === 'string' ? state.experimentsSearch : ''
   const activeTab = searchParams.get('tab') === 'comparison' ? 'comparison' : 'history'
-  const token = session?.accessToken
-  const enabled = Boolean(token && projectId)
   const queryClient = useQueryClient()
 
   const [filters, setFilters] = useState(EMPTY_HISTORY_FILTERS)
   const debouncedFilters = useDebouncedValue(filters, FILTER_DEBOUNCE_MS)
+  const [selectedSnapshotId, setSelectedSnapshotId] = useState('ALL')
   const [offset, setOffset] = useState(0)
   const [inspectRun, setInspectRun] = useState(null)
   const [runToDelete, setRunToDelete] = useState(null)
   const [exporting, setExporting] = useState(null)
   const [feedback, setFeedback] = useState(null)
 
+  const [expired, setExpired] = useState(false)
+  const refreshInFlightRef = useRef(null)
+  const expiredSessionRef = useRef(null)
+  const hasExpiredRef = useRef(false)
+  const deletingRef = useRef(false)
+
+  useEffect(() => {
+    setSelectedSnapshotId('ALL')
+    setOffset(0)
+  }, [projectId, experimentId])
+
+  useEffect(() => {
+    if (session?.accessToken) {
+      setExpired(false)
+      expiredSessionRef.current = null
+      hasExpiredRef.current = false
+    }
+  }, [session?.accessToken])
+
   useEffect(() => {
     if (!feedback) return undefined
     const timer = setTimeout(() => setFeedback(null), 5000)
     return () => clearTimeout(timer)
   }, [feedback])
+
+  async function requestAuthed(call) {
+    let attemptedSession = session
+    const refreshSession =
+      onRefresh &&
+      (async (staleSession) => {
+        if (!staleSession?.accessToken || hasExpiredRef.current || expiredSessionRef.current) return null
+        if (!refreshInFlightRef.current) {
+          const inFlight = Promise.resolve(onRefresh(staleSession)).finally(() => {
+            Promise.resolve().then(() => {
+              if (refreshInFlightRef.current === inFlight) {
+                refreshInFlightRef.current = null
+              }
+            })
+          })
+          refreshInFlightRef.current = inFlight
+        }
+        const refreshed = await refreshInFlightRef.current
+        if (refreshed?.accessToken) attemptedSession = refreshed
+        return refreshed
+      })
+    try {
+      return await withSessionRefresh(session, refreshSession, call)
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        setExpired(true)
+        if (!hasExpiredRef.current && expiredSessionRef.current !== attemptedSession) {
+          hasExpiredRef.current = true
+          expiredSessionRef.current = attemptedSession
+          onExpire?.(attemptedSession)
+        }
+      }
+      throw error
+    }
+  }
+
+  const enabled = Boolean(session?.accessToken && projectId) && !expired
+  const activeSnapshotId = selectedSnapshotId !== 'ALL' ? selectedSnapshotId : undefined
 
   function handleTabChange(tab) {
     setSearchParams((prev) => {
@@ -91,59 +152,158 @@ export function ResultsDashboardPage({ session, onExpire }) {
     setOffset(0)
   }
 
+  function handleSnapshotChange(nextSnapshotId) {
+    setSelectedSnapshotId(nextSnapshotId)
+    setOffset(0)
+  }
+
+  function handleResetFilters() {
+    setFilters(EMPTY_HISTORY_FILTERS)
+    setSelectedSnapshotId('ALL')
+    setOffset(0)
+  }
+
   const projectQuery = useQuery({
     queryKey: ['private', 'project', projectId],
-    queryFn: ({ signal }) => getProject(token, projectId, signal),
-    enabled, retry: false, gcTime: 0,
+    queryFn: ({ signal }) => requestAuthed((token) => getProject(token, projectId, signal)),
+    enabled,
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
   })
+
+  // FE-02: resolve all snapshots of the selected experiment without collapsing multi-snapshot experiments to 1.
+  const snapshotsQuery = useQuery({
+    queryKey: ['private', 'experiment-snapshots', projectId, experimentId],
+    queryFn: async ({ signal }) => {
+      try {
+        return await requestAuthed((token) => listExperimentSnapshots(token, projectId, experimentId, signal))
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) throw error
+        return []
+      }
+    },
+    enabled: enabled && Boolean(experimentId),
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
+  })
+
+  const resolvedSnapshotIds = useMemo(
+    () => (snapshotsQuery.data ?? []).map((snap) => snap?.id).filter(Boolean),
+    [snapshotsQuery.data],
+  )
 
   const progressQuery = useQuery({
-    queryKey: ['private', 'report-progress', projectId],
-    queryFn: ({ signal }) => getReportProgress(token, projectId, {}, signal),
-    enabled: enabled && activeTab === 'history', retry: false, gcTime: 0, refetchInterval: POLL_MS,
+    queryKey: ['private', 'report-progress', projectId, activeSnapshotId ?? null],
+    queryFn: ({ signal }) =>
+      requestAuthed((token) =>
+        getReportProgress(token, projectId, activeSnapshotId ? { snapshotId: activeSnapshotId } : {}, signal),
+      ),
+    enabled: enabled && activeTab === 'history',
+    retry: false,
+    gcTime: 0,
+    refetchInterval: ({ state }) => (expired || [401, 403, 404, 501].includes(state.error?.status) ? false : POLL_MS),
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
   })
 
-  const historyParams = historyQueryParams(debouncedFilters, { experimentId, limit: HISTORY_PAGE_SIZE, offset })
+  const historyParams = historyQueryParams(debouncedFilters, {
+    experimentId,
+    snapshotId: activeSnapshotId,
+    limit: HISTORY_PAGE_SIZE,
+    offset,
+  })
   const historyQuery = useQuery({
     queryKey: ['private', 'report-history', projectId, historyParams],
-    queryFn: ({ signal }) => getReportHistory(token, projectId, historyParams, signal),
-    enabled: enabled && activeTab === 'history', retry: false, gcTime: 0,
-    placeholderData: keepPreviousData, refetchInterval: POLL_MS,
+    queryFn: ({ signal }) => requestAuthed((token) => getReportHistory(token, projectId, historyParams, signal)),
+    enabled: enabled && activeTab === 'history',
+    retry: false,
+    gcTime: 0,
+    placeholderData: keepPreviousData,
+    refetchInterval: ({ state }) => (expired || [401, 403, 404, 501].includes(state.error?.status) ? false : POLL_MS),
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
   })
 
   // Per-run metric states and the server KPI summary (FR-RPT-001/002); also feeds the Inspect drilldown.
   const resultsQuery = useQuery({
     queryKey: ['private', 'report-results', projectId],
-    queryFn: ({ signal }) => getProjectResults(token, projectId, signal),
-    enabled: enabled && activeTab === 'history', retry: false, gcTime: 0, refetchInterval: POLL_MS,
+    queryFn: ({ signal }) => requestAuthed((token) => getProjectResults(token, projectId, signal)),
+    enabled: enabled && activeTab === 'history',
+    retry: false,
+    gcTime: 0,
+    refetchInterval: ({ state }) => (expired || [401, 403, 404, 501].includes(state.error?.status) ? false : POLL_MS),
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
   })
 
+  const strategyScopeParams = useMemo(
+    () => ({
+      experimentId: experimentId || undefined,
+      snapshotId: activeSnapshotId,
+      snapshotIds: !activeSnapshotId && resolvedSnapshotIds.length > 0 ? resolvedSnapshotIds : undefined,
+    }),
+    [experimentId, activeSnapshotId, resolvedSnapshotIds],
+  )
+
   const strategyQuery = useQuery({
-    queryKey: ['private', 'report-strategy-summary', projectId],
-    queryFn: ({ signal }) => getStrategySummary(token, projectId, {}, signal),
-    enabled: enabled && activeTab === 'comparison', retry: false, gcTime: 0,
+    queryKey: ['private', 'report-strategy-summary', projectId, strategyScopeParams],
+    queryFn: ({ signal }) =>
+      requestAuthed((token) => getStrategySummary(token, projectId, strategyScopeParams, signal)),
+    enabled: enabled && activeTab === 'comparison',
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (run) => deleteReportRun(token, projectId, run.run_id),
-    onSuccess: (_summary, run) => {
+    mutationFn: async (run) => {
+      if (deletingRef.current) return null
+      deletingRef.current = true
+      try {
+        return await requestAuthed((token) => deleteReportRun(token, projectId, run.run_id))
+      } finally {
+        deletingRef.current = false
+      }
+    },
+    onSuccess: (result, run) => {
+      if (result === null) return undefined
       setRunToDelete(null)
       setFeedback({ type: 'success', message: `Deleted the results of run ${run.run_id.slice(0, 8)}.` })
-      return queryClient.invalidateQueries({ queryKey: ['private'], predicate: ({ queryKey }) =>
-        typeof queryKey[1] === 'string' && queryKey[1].startsWith('report-') && queryKey[2] === projectId })
+      return queryClient.invalidateQueries({
+        queryKey: ['private'],
+        predicate: ({ queryKey }) =>
+          typeof queryKey[1] === 'string' && queryKey[1].startsWith('report-') && queryKey[2] === projectId,
+      })
     },
   })
-
-  const errors = [projectQuery.error, progressQuery.error, historyQuery.error, resultsQuery.error, strategyQuery.error, deleteMutation.error]
-  const expired = errors.some((error) => error instanceof ApiError && error.status === 401)
-  useEffect(() => {
-    if (expired && onExpire) onExpire(session)
-  }, [expired, onExpire, session])
 
   const runs = useMemo(() => resultsQuery.data?.runs ?? [], [resultsQuery.data])
   const resultsById = useMemo(() => new Map(runs.map((run) => [run.id, run])), [runs])
   const availableModels = useMemo(() => [...new Set(runs.map((run) => run.model).filter(Boolean))].sort(), [runs])
-  const availableProviders = useMemo(() => [...new Set(runs.map((run) => run.provider).filter(Boolean))].sort(), [runs])
+  const availableProviders = useMemo(
+    () => [...new Set(runs.map((run) => run.provider).filter(Boolean))].sort(),
+    [runs],
+  )
+
+  const availableSnapshots = useMemo(() => {
+    const byId = new Map()
+    for (const snap of snapshotsQuery.data ?? []) {
+      if (snap?.id) byId.set(snap.id, snap)
+    }
+    if (byId.size === 0 && !experimentId) {
+      for (const item of historyQuery.data?.items ?? []) {
+        if (item?.snapshot_id && !byId.has(item.snapshot_id)) {
+          byId.set(item.snapshot_id, { id: item.snapshot_id, snapshot_number: item.snapshot_number })
+        }
+      }
+    }
+    return Array.from(byId.values())
+  }, [snapshotsQuery.data, experimentId, historyQuery.data?.items])
 
   const historyTotal = historyQuery.data?.total ?? null
   // A page emptied by a delete moves back to the last page that still has runs.
@@ -153,18 +313,32 @@ export function ResultsDashboardPage({ session, onExpire }) {
     }
   }, [historyTotal, offset])
 
-  const fieldErrors = historyQuery.error instanceof ApiError && historyQuery.error.status === 422 ? historyQuery.error.fields ?? {} : {}
+  const fieldErrors =
+    historyQuery.error instanceof ApiError && historyQuery.error.status === 422
+      ? historyQuery.error.fields ?? {}
+      : {}
 
-  async function handleExport(kind) {
+  async function handleExport(kind, strategyOpts = {}) {
+    if (exporting !== null) return
     setExporting(kind)
     try {
-      const file = kind === 'runs'
-        ? await downloadRunsCsv(token, projectId, runsExportParams(filters, { experimentId }))
-        : await downloadStrategyComparisonCsv(token, projectId)
+      const file =
+        kind === 'runs'
+          ? await requestAuthed((token) =>
+              downloadRunsCsv(token, projectId, runsExportParams(filters, { experimentId, snapshotId: activeSnapshotId })),
+            )
+          : await requestAuthed((token) =>
+              downloadStrategyComparisonCsv(token, projectId, {
+                ...strategyScopeParams,
+                model: strategyOpts.model,
+                baselineStrategy: strategyOpts.baselineStrategy,
+                strategies: strategyOpts.strategies,
+              }),
+            )
       downloadBlob(file.blob, file.filename)
       setFeedback({ type: 'success', message: `Downloaded ${file.filename}.` })
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401 && onExpire) onExpire(session)
+      if (error instanceof ApiError && error.status === 401) return
       setFeedback({ type: 'error', message: reportErrorMessage(error, 'create the CSV export') })
     } finally {
       setExporting(null)
@@ -177,60 +351,107 @@ export function ResultsDashboardPage({ session, onExpire }) {
     void resultsQuery.refetch()
   }
 
-  const refreshing = activeTab === 'history'
-    ? progressQuery.isFetching || historyQuery.isFetching || resultsQuery.isFetching
-    : strategyQuery.isFetching
+  const refreshing =
+    activeTab === 'history'
+      ? progressQuery.isFetching || historyQuery.isFetching || resultsQuery.isFetching
+      : strategyQuery.isFetching
+
+  const inspectedExecution = useMemo(() => {
+    if (!inspectRun) return null
+    return {
+      ...inspectRun,
+      generation_run_id: inspectRun.generation_run_id ?? inspectRun.run_id ?? inspectRun.id ?? null,
+    }
+  }, [inspectRun])
 
   return (
     <div className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9" data-testid="results-dashboard-page">
-      <ProjectPageHeader projectId={projectId} projectName={projectQuery.data?.name} title="Results & Reports"
-        description={experimentId ? 'Run history and quality metrics for the selected experiment.' : 'Run progress, history and quality metrics.'}
-        actions={(
+      <ProjectPageHeader
+        projectId={projectId}
+        projectName={projectQuery.data?.name}
+        title="Results & Reports"
+        description={
+          experimentId
+            ? 'Run history and quality metrics for the selected experiment.'
+            : 'Run progress, history and quality metrics.'
+        }
+        actions={
           <div className="flex items-center gap-2">
-            <button type="button" data-testid="refresh-results-btn" disabled={refreshing}
+            <button
+              type="button"
+              data-testid="refresh-results-btn"
+              disabled={refreshing}
               onClick={() => (activeTab === 'history' ? retryHistoryTab() : void strategyQuery.refetch())}
-              className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/90 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-700 hover:text-white disabled:opacity-50">
+              className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/90 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-700 hover:text-white disabled:opacity-50"
+            >
               <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} aria-hidden="true" />
               <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
             </button>
             {experimentId && (
-              <Link to={{ pathname: `/projects/${encodeURIComponent(projectId)}/experiments`, search: experimentFilters }}
-                className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white">
+              <Link
+                to={{ pathname: `/projects/${encodeURIComponent(projectId)}/experiments`, search: experimentFilters }}
+                className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white"
+              >
                 <Folder size={14} aria-hidden="true" />
                 <span>Back to experiments</span>
               </Link>
             )}
           </div>
-        )} />
+        }
+      />
 
       <div className="flex gap-1 border-b border-slate-800" role="tablist" data-testid="dashboard-view-tabs">
-        <button type="button" role="tab" aria-selected={activeTab === 'history'} data-testid="tab-history-btn"
-          onClick={() => handleTabChange('history')} className={tabClass(activeTab === 'history')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'history'}
+          data-testid="tab-history-btn"
+          onClick={() => handleTabChange('history')}
+          className={tabClass(activeTab === 'history')}
+        >
           <History size={15} aria-hidden="true" />
           <span>Progress & history</span>
           {historyTotal !== null && (
             <span className="rounded-full bg-slate-800 px-1.5 font-mono text-[10px] text-slate-300">{historyTotal}</span>
           )}
         </button>
-        <button type="button" role="tab" aria-selected={activeTab === 'comparison'} data-testid="tab-comparison-btn"
-          onClick={() => handleTabChange('comparison')} className={tabClass(activeTab === 'comparison')}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'comparison'}
+          data-testid="tab-comparison-btn"
+          onClick={() => handleTabChange('comparison')}
+          className={tabClass(activeTab === 'comparison')}
+        >
           <BarChart3 size={15} aria-hidden="true" />
           <span>Strategy comparison</span>
         </button>
       </div>
 
       {feedback && (
-        <div role="status" data-testid="dashboard-feedback"
+        <div
+          role="status"
+          data-testid="dashboard-feedback"
           className={`flex items-center justify-between rounded-xl border p-3.5 text-xs font-medium ${
-            feedback.type === 'success' ? 'border-emerald-800/80 bg-emerald-950/60 text-emerald-200' : 'border-rose-800/80 bg-rose-950/60 text-rose-200'
-          }`}>
+            feedback.type === 'success'
+              ? 'border-emerald-800/80 bg-emerald-950/60 text-emerald-200'
+              : 'border-rose-800/80 bg-rose-950/60 text-rose-200'
+          }`}
+        >
           <div className="flex items-center gap-2">
-            {feedback.type === 'success'
-              ? <CheckCircle2 size={16} className="shrink-0 text-emerald-400" aria-hidden="true" />
-              : <AlertCircle size={16} className="shrink-0 text-rose-400" aria-hidden="true" />}
+            {feedback.type === 'success' ? (
+              <CheckCircle2 size={16} className="shrink-0 text-emerald-400" aria-hidden="true" />
+            ) : (
+              <AlertCircle size={16} className="shrink-0 text-rose-400" aria-hidden="true" />
+            )}
             <span>{feedback.message}</span>
           </div>
-          <button type="button" onClick={() => setFeedback(null)} className="rounded p-1 text-slate-400 hover:text-white" aria-label="Dismiss message">
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="rounded p-1 text-slate-400 hover:text-white"
+            aria-label="Dismiss message"
+          >
             <X size={14} aria-hidden="true" />
           </button>
         </div>
@@ -243,8 +464,11 @@ export function ResultsDashboardPage({ session, onExpire }) {
           error={strategyQuery.error}
           errorMessage={reportErrorMessage(strategyQuery.error, 'load the strategy summary')}
           onRetry={() => void strategyQuery.refetch()}
-          onExportCsv={() => handleExport('strategy')}
+          onExportCsv={(opts) => handleExport('strategy', opts)}
           exporting={exporting === 'strategy'}
+          snapshots={availableSnapshots}
+          selectedSnapshotId={selectedSnapshotId}
+          onSnapshotChange={availableSnapshots.length > 0 ? handleSnapshotChange : null}
         />
       ) : (
         <>
@@ -256,21 +480,31 @@ export function ResultsDashboardPage({ session, onExpire }) {
             errorMessage={reportErrorMessage(progressQuery.error, 'load run progress')}
             onRetry={() => void progressQuery.refetch()}
             activeStatusFilter={filters.status}
-            onSelectStatusFilter={(status) => updateFilters({ ...filters, status: filters.status === status ? 'ALL' : status })}
+            onSelectStatusFilter={(status) =>
+              updateFilters({ ...filters, status: filters.status === status ? 'ALL' : status })
+            }
           />
 
           {resultsQuery.error && (
-            <p role="status" data-testid="results-metrics-error" className="rounded-lg border border-amber-800/70 bg-amber-950/30 p-2.5 text-xs text-amber-200">
-              Per-run metrics are unavailable ({reportErrorMessage(resultsQuery.error, 'load run metrics')}). Metric columns show N/A until they load.
+            <p
+              role="status"
+              data-testid="results-metrics-error"
+              className="rounded-lg border border-amber-800/70 bg-amber-950/30 p-2.5 text-xs text-amber-200"
+            >
+              Per-run metrics are unavailable ({reportErrorMessage(resultsQuery.error, 'load run metrics')}). Metric
+              columns show N/A until they load.
             </p>
           )}
 
           <ResultsFiltersBar
             filters={filters}
             onFilterChange={updateFilters}
-            onResetFilters={() => updateFilters(EMPTY_HISTORY_FILTERS)}
+            onResetFilters={handleResetFilters}
             availableModels={availableModels}
             availableProviders={availableProviders}
+            snapshots={availableSnapshots}
+            selectedSnapshotId={selectedSnapshotId}
+            onSnapshotChange={availableSnapshots.length > 0 ? handleSnapshotChange : null}
             fieldErrors={fieldErrors}
             onExportRunsCsv={() => handleExport('runs')}
             onExportStrategyCsv={() => handleExport('strategy')}
@@ -288,18 +522,29 @@ export function ResultsDashboardPage({ session, onExpire }) {
             error={historyQuery.error}
             errorMessage={reportErrorMessage(historyQuery.error, 'load run history')}
             onRetry={() => void historyQuery.refetch()}
-            hasActiveFilters={hasActiveHistoryFilters(filters)}
-            onResetFilters={() => updateFilters(EMPTY_HISTORY_FILTERS)}
+            hasActiveFilters={hasActiveHistoryFilters(filters) || Boolean(activeSnapshotId)}
+            onResetFilters={handleResetFilters}
             onPageChange={setOffset}
             resultsById={resultsById}
             onInspectRun={setInspectRun}
-            onDeleteRun={(run) => { deleteMutation.reset(); setRunToDelete(run) }}
+            onDeleteRun={(run) => {
+              deleteMutation.reset()
+              setRunToDelete(run)
+            }}
           />
         </>
       )}
 
-      {inspectRun && (
-        <ExecutionDetailModal execution={inspectRun} onClose={() => setInspectRun(null)} onCancelClick={() => setInspectRun(null)} />
+      {inspectedExecution && (
+        <ExecutionDetailModal
+          execution={inspectedExecution}
+          projectId={projectId}
+          session={session}
+          onRefresh={onRefresh}
+          onExpire={onExpire}
+          onClose={() => setInspectRun(null)}
+          onCancelClick={() => setInspectRun(null)}
+        />
       )}
 
       {runToDelete && (
@@ -308,7 +553,9 @@ export function ResultsDashboardPage({ session, onExpire }) {
           isDeleting={deleteMutation.isPending}
           errorMessage={deleteMutation.error ? reportErrorMessage(deleteMutation.error, 'delete the run') : ''}
           onConfirm={() => deleteMutation.mutate(runToDelete)}
-          onCancel={() => { if (!deleteMutation.isPending) setRunToDelete(null) }}
+          onCancel={() => {
+            if (!deleteMutation.isPending) setRunToDelete(null)
+          }}
         />
       )}
     </div>

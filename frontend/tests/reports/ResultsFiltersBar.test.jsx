@@ -29,7 +29,7 @@ function change(element, value) {
   element.dispatchEvent(new Event(element instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }))
 }
 
-describe('ResultsFiltersBar (FR-RPT-003, FR-RPT-005)', () => {
+describe('ResultsFiltersBar (FR-RPT-003, FR-RPT-005, FE-03)', () => {
   it('offers the server filters with neutral L1-L5 options and tour anchors', async () => {
     await render({ availableModels: ['m-a'], availableProviders: ['groq'], total: 3 })
     const strategies = [...get('[data-testid="filter-strategy-select"]').options].map((option) => option.textContent)
@@ -44,20 +44,34 @@ describe('ResultsFiltersBar (FR-RPT-003, FR-RPT-005)', () => {
     expect(get('[data-testid="reset-filters-btn"]')).toBeNull()
   })
 
-  it('reports every filter change to the parent', async () => {
+  it('reports every filter change (including search and snapshot) to the parent', async () => {
     const onFilterChange = vi.fn()
-    await render({ onFilterChange })
+    const onSnapshotChange = vi.fn()
+    await render({
+      onFilterChange,
+      snapshots: [{ id: 'snap-1', snapshot_number: 1 }, { id: 'snap-2', snapshot_number: 2 }],
+      selectedSnapshotId: 'ALL',
+      onSnapshotChange,
+    })
     await act(async () => change(get('[data-testid="filter-status-select"]'), 'TIMEOUT'))
     expect(onFilterChange).toHaveBeenLastCalledWith({ ...EMPTY_HISTORY_FILTERS, status: 'TIMEOUT' })
     await act(async () => change(get('[data-testid="filter-function-input"]'), 'parse'))
     expect(onFilterChange).toHaveBeenLastCalledWith({ ...EMPTY_HISTORY_FILTERS, functionName: 'parse' })
     await act(async () => change(get('[data-testid="filter-from-input"]'), '2026-01-01'))
     expect(onFilterChange).toHaveBeenLastCalledWith({ ...EMPTY_HISTORY_FILTERS, from: '2026-01-01' })
+    await act(async () => change(get('[data-testid="search-results-input"]'), 'alpha'))
+    expect(onFilterChange).toHaveBeenLastCalledWith({ ...EMPTY_HISTORY_FILTERS, search: 'alpha' })
+    await act(async () => change(get('[data-testid="filter-snapshot-select"]'), 'snap-2'))
+    expect(onSnapshotChange).toHaveBeenCalledWith('snap-2')
   })
 
   it('shows server field errors beside the inputs and the reset action', async () => {
     const onResetFilters = vi.fn()
-    await render({ filters: { ...EMPTY_HISTORY_FILTERS, from: '2026-02-01', to: '2026-01-01' }, fieldErrors: { from: 'Must be <= to' }, onResetFilters })
+    await render({
+      filters: { ...EMPTY_HISTORY_FILTERS, from: '2026-02-01', to: '2026-01-01' },
+      fieldErrors: { from: 'Must be <= to' },
+      onResetFilters,
+    })
     const from = get('[data-testid="filter-from-input"]')
     expect(from.getAttribute('aria-invalid')).toBe('true')
     expect(get(`#${from.getAttribute('aria-describedby')}`).textContent).toBe('Must be <= to')
@@ -65,17 +79,21 @@ describe('ResultsFiltersBar (FR-RPT-003, FR-RPT-005)', () => {
     expect(onResetFilters).toHaveBeenCalledOnce()
   })
 
-  it('triggers server exports, disables them while exporting and says the CSV follows the filters', async () => {
+  it('triggers server exports with explicit scope labels, disables them while exporting and states filter scope', async () => {
     const onExportRunsCsv = vi.fn()
     const onExportStrategyCsv = vi.fn()
     await render({ onExportRunsCsv, onExportStrategyCsv, filters: { ...EMPTY_HISTORY_FILTERS, provider: 'groq' } })
-    await act(async () => get('[data-testid="export-runs-csv-btn"]').click())
-    await act(async () => get('[data-testid="export-strategy-csv-btn"]').click())
+    const runsBtn = get('[data-testid="export-csv-btn"]')
+    const strategyBtn = get('[data-testid="export-strategy-csv-btn"]')
+    expect(runsBtn.textContent).toContain('Export filtered runs CSV')
+    expect(strategyBtn.textContent).toContain('Export strategy CSV')
+    await act(async () => runsBtn.click())
+    await act(async () => strategyBtn.click())
     expect(onExportRunsCsv).toHaveBeenCalledOnce()
     expect(onExportStrategyCsv).toHaveBeenCalledOnce()
     expect(get('[data-testid="export-filter-note"]').textContent).toContain('match the filters')
     await render({ exporting: 'runs' })
-    expect(get('[data-testid="export-runs-csv-btn"]').disabled).toBe(true)
+    expect(get('[data-testid="export-csv-btn"]').disabled).toBe(true)
     expect(get('[data-testid="export-strategy-csv-btn"]').disabled).toBe(true)
   })
 })

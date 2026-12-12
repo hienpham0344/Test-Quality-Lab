@@ -38,13 +38,29 @@ class Seed:
         db.add(self.exp)
         db.flush()
 
-    def snapshot(self, *, source_sha="a" * 64, temperature=0.0, run_count=4) -> ExperimentSnapshot:
-        self.exp.latest_snapshot_number += 1
+    def snapshot(
+        self,
+        *,
+        experiment: Experiment | None = None,
+        source_sha="a" * 64,
+        temperature=0.0,
+        run_count=4,
+        dataset_id: uuid.UUID | None = None,
+        dataset_revision: int | None = None,
+        dataset_sha256: str | None = None,
+        frozen_selected_rows: list[int] | None = None,
+        frozen_parameters: dict | None = ...,
+    ) -> ExperimentSnapshot:
+        exp = experiment or self.exp
+        exp.latest_snapshot_number += 1
+        params = {"temperature": temperature} if frozen_parameters is ... else frozen_parameters
         snap = ExperimentSnapshot(
-            id=uuid.uuid4(), experiment_id=self.exp.id, project_id=self.project_id,
-            snapshot_number=self.exp.latest_snapshot_number, source_id=uuid.uuid4(), source_revision=1,
+            id=uuid.uuid4(), experiment_id=exp.id, project_id=self.project_id,
+            snapshot_number=exp.latest_snapshot_number, source_id=uuid.uuid4(), source_revision=1,
             source_sha256=source_sha, frozen_code="", frozen_functions=[], frozen_models=[],
-            frozen_parameters={"temperature": temperature}, frozen_prompts={}, repeats=1, run_count=run_count,
+            dataset_id=dataset_id, dataset_revision=dataset_revision, dataset_sha256=dataset_sha256,
+            frozen_selected_rows=frozen_selected_rows,
+            frozen_parameters=params, frozen_prompts={}, repeats=1, run_count=run_count,
             snapshot_sha256="s" * 64, created_at=T0,
         )
         self.db.add(snap)
@@ -65,10 +81,10 @@ class Seed:
         return job
 
     def run(self, job, snap, ordinal, strategy, status="COMPLETED", *, function="add", minutes=0,
-            metrics=None) -> GenerationRun:
+            metrics=None, provenance: dict | None = None, provider: str = "groq", model: str = "m") -> GenerationRun:
         run = GenerationRun(
             id=uuid.uuid4(), job_id=job.id, project_id=self.project_id, snapshot_id=snap.id,
-            snapshot_run_id=self.plan.id, ordinal=ordinal, function_name=function, provider="groq", model="m",
+            snapshot_run_id=self.plan.id, ordinal=ordinal, function_name=function, provider=provider, model=model,
             strategy=strategy, repeat_index=0, status=status,
             created_at=T0 + timedelta(minutes=minutes), updated_at=T0 + timedelta(minutes=minutes),
             error_info={"code": "PROVIDER_TIMEOUT"} if status == "TIMEOUT" else None,
@@ -80,7 +96,7 @@ class Seed:
                 id=uuid.uuid4(), project_id=self.project_id, snapshot_id=snap.id, run_id=run.id, metric_name=name,
                 state=state, numeric_value=value, numerator=num, denominator=den,
                 reason=None if state == "MEASURED" else "n/a", source_sha256=snap.source_sha256, details={},
-                evaluated_at=T0))
+                provenance=provenance, evaluated_at=T0))
         return run
 
 
@@ -199,22 +215,35 @@ def M(value, num=None, den=None):  # noqa: N802 — short helper for measured me
 
 
 def test_strategy_summary_pools_same_conditions_with_sample_counts(report_api):
+    full_prov = {"evaluator_version": "tql-evaluator/1.1.0", "inputs": {"execution_id": None}}
     with Session(report_api["engine"]) as db:
         seed = Seed(db, report_api["project_id"])
-        snap = seed.snapshot()
+        snap = seed.snapshot(dataset_id=uuid.uuid4(), dataset_revision=1, dataset_sha256="d" * 64)
         job = seed.job(snap)
-        seed.run(job, snap, 0, "L1", metrics={"line_coverage": M(50.0, 3, 6), "syntax_validity": M(100.0, 1, 1)})
-        seed.run(job, snap, 1, "L1", metrics={"line_coverage": M(100.0, 6, 6), "syntax_validity": M(0.0, 0, 1)})
+        seed.run(job, snap, 0, "L1", metrics={"line_coverage": M(50.0, 3, 6), "syntax_validity": M(100.0, 1, 1)},
+                 provenance=full_prov)
+        seed.run(job, snap, 1, "L1", metrics={"line_coverage": M(100.0, 6, 6), "syntax_validity": M(0.0, 0, 1)},
+                 provenance=full_prov)
         seed.run(job, snap, 2, "L2", metrics={"line_coverage": M(0.0, 0, 6),
-                                              "syntax_validity": ("N/A", None, None, None)})
-        seed.run(job, snap, 3, "L2", "TIMEOUT", metrics={"line_coverage": ("TIMEOUT", None, None, None)})
-        seed.run(job, snap, 4, "L3")  # never evaluated
+                                              "syntax_validity": ("N/A", None, None, None)},
+                 provenance=full_prov)
+        seed.run(job, snap, 3, "L2", "TIMEOUT", metrics={"line_coverage": ("TIMEOUT", None, None, None)},
+                 provenance=full_prov)
+        seed.run(job, snap, 4, "L3")  # never evaluated (0 MetricRecord rows)
         db.commit()
+        snap_id = str(snap.id)
     body = report_api["client"].get(f"/api/v1/projects/{report_api['project_id']}/reports/strategy-summary").json()
     assert body["total_runs"] == 5 and "no strategy is declared better" in body["methodology"]
+    assert body["missing_provenance_fields"] == []
+    assert len(body["provenance_conditions"]) == 1
+    assert body["provenance_conditions"][0]["snapshot_id"] == snap_id
+    assert body["provenance_conditions"][0]["dataset_sha256"] == "d" * 64
+    assert body["provenance_conditions"][0]["dataset_revision"] == 1
     [group] = body["groups"]
     assert (group["provider"], group["model"], group["function_name"]) == ("groq", "m", "add")
     assert group["status"] == "COMPARABLE" and group["strategies_with_valid_samples"] == ["L1", "L2"]
+    assert group["missing_provenance_fields"] == []
+    assert group["provenance_conditions"] == body["provenance_conditions"]
     rows = {row["strategy"]: row for row in group["strategies"]}
     l1_cov = next(c for c in rows["L1"]["metrics"] if c["metric"] == "line_coverage")
     assert (l1_cov["valid_samples"], l1_cov["mean"], l1_cov["min"], l1_cov["max"]) == (2, 75.0, 50.0, 100.0)
@@ -239,6 +268,9 @@ def test_strategy_summary_refuses_to_pool_mixed_conditions(report_api):
     client, url = report_api["client"], f"/api/v1/projects/{report_api['project_id']}/reports/strategy-summary"
     [group] = client.get(url).json()["groups"]
     assert group["status"] == "INCOMPARABLE" and len(group["condition_keys"]) == 2
+    assert len(group["provenance_conditions"]) == 2
+    assert "dataset_sha256" in group["missing_provenance_fields"]
+    assert "metric_records.provenance" in group["missing_provenance_fields"]
     assert "not pooled" in group["reasons"][0]
     cells = [c for row in group["strategies"] for c in row["metrics"] if c["metric"] == "line_coverage"]
     assert all(c["mean"] is None and c["pooled_value"] is None for c in cells)
@@ -252,9 +284,213 @@ def test_strategy_summary_scope_and_empty_state(report_api):
     client = report_api["client"]
     empty = client.get(f"/api/v1/projects/{report_api['project_id']}/reports/strategy-summary").json()
     assert empty["groups"] == [] and empty["total_runs"] == 0
+    assert empty["provenance_conditions"] == [] and empty["missing_provenance_fields"] == []
     assert client.get(f"/api/v1/projects/{report_api['other_project_id']}/reports/strategy-summary").status_code == 404
     assert client.get(f"/api/v1/projects/{report_api['project_id']}/reports/strategy-summary",
                       params={"snapshot_id": str(uuid.uuid4())}).status_code == 404
+
+
+def test_strategy_summary_filters_by_experiment_id_and_snapshot_ids(report_api):
+    full_prov = {"evaluator_version": "tql-evaluator/1.1.0"}
+    with Session(report_api["engine"]) as db:
+        seed = Seed(db, report_api["project_id"])
+        exp_b = Experiment(id=uuid.uuid4(), project_id=report_api["project_id"], name="Exp B", description=None,
+                           draft_config=CONFIG, latest_snapshot_number=0, created_at=T0, updated_at=T0)
+        exp_empty = Experiment(id=uuid.uuid4(), project_id=report_api["project_id"], name="Exp Empty", description=None,
+                               draft_config=CONFIG, latest_snapshot_number=0, created_at=T0, updated_at=T0)
+        db.add_all([exp_b, exp_empty])
+        db.flush()
+
+        snap_a1 = seed.snapshot(dataset_id=uuid.uuid4(), dataset_revision=1, dataset_sha256="d" * 64)
+        snap_a2 = seed.snapshot(dataset_id=uuid.uuid4(), dataset_revision=1, dataset_sha256="d" * 64)
+        snap_b1 = seed.snapshot(experiment=exp_b, dataset_id=uuid.uuid4(), dataset_revision=2, dataset_sha256="e" * 64)
+        seed.run(seed.job(snap_a1), snap_a1, 0, "L1", metrics={"line_coverage": M(50.0, 1, 2)}, provenance=full_prov)
+        seed.run(seed.job(snap_a2), snap_a2, 0, "L2", metrics={"line_coverage": M(100.0, 2, 2)}, provenance=full_prov)
+        seed.run(seed.job(snap_b1), snap_b1, 0, "L4", metrics={"line_coverage": M(75.0, 3, 4)}, provenance=full_prov)
+        db.commit()
+
+        exp_a_id, exp_b_id, exp_empty_id = seed.exp.id, exp_b.id, exp_empty.id
+        snap_a1_id, snap_a2_id, snap_b1_id = snap_a1.id, snap_a2.id, snap_b1.id
+
+        # Foreign snapshot for 404 check
+        other_seed = Seed(db, report_api["other_project_id"])
+        foreign_snap = other_seed.snapshot()
+        db.commit()
+        foreign_snap_id = foreign_snap.id
+
+    client = report_api["client"]
+    url = f"/api/v1/projects/{report_api['project_id']}/reports/strategy-summary"
+
+    # Filter by experiment_id -> pools snap_a1 + snap_a2 with identical provenance!
+    res_exp_a = client.get(url, params={"experiment_id": str(exp_a_id)})
+    assert res_exp_a.status_code == 200
+    body_a = res_exp_a.json()
+    assert body_a["experiment_id"] == str(exp_a_id)
+    assert body_a["total_runs"] == 2
+    assert body_a["groups"][0]["status"] == "COMPARABLE"
+    assert body_a["groups"][0]["strategies_with_valid_samples"] == ["L1", "L2"]
+
+    # Filter by repeated snapshot_ids
+    res_snaps = client.get(url, params=[("snapshot_ids", str(snap_a1_id)), ("snapshot_ids", str(snap_b1_id))])
+    assert res_snaps.status_code == 200
+    body_snaps = res_snaps.json()
+    assert body_snaps["snapshot_ids"] == [str(snap_a1_id), str(snap_b1_id)]
+    assert body_snaps["total_runs"] == 2
+    assert body_snaps["groups"][0]["status"] == "INCOMPARABLE"
+
+    # Combined experiment_id + snapshot_ids intersects filters
+    res_inter = client.get(
+        url,
+        params=[("experiment_id", str(exp_a_id)), ("snapshot_ids", str(snap_a1_id)), ("snapshot_ids", str(snap_b1_id))],
+    )
+    assert res_inter.status_code == 200
+    assert res_inter.json()["total_runs"] == 1
+    assert res_inter.json()["groups"][0]["status"] == "INSUFFICIENT_EVIDENCE"
+
+    # Empty experiment returns 200 with 0 runs
+    res_empty = client.get(url, params={"experiment_id": str(exp_empty_id)})
+    assert res_empty.status_code == 200
+    assert res_empty.json()["total_runs"] == 0 and res_empty.json()["groups"] == []
+
+    # Unknown / foreign experiment_id or snapshot_ids -> 404
+    assert client.get(url, params={"experiment_id": str(uuid.uuid4())}).status_code == 404
+    assert client.get(url, params=[("snapshot_ids", str(foreign_snap_id))]).status_code == 404
+    assert client.get(url, params=[("snapshot_ids", str(snap_a1_id)), ("snapshot_ids", str(uuid.uuid4()))]).status_code == 404
+    assert exp_b_id != exp_a_id and snap_a2_id != snap_a1_id
+
+
+@pytest.mark.parametrize(
+    ("missing_kind", "expected_field"),
+    [
+        ("source_sha256", "source_sha256"),
+        ("dataset_sha256", "dataset_sha256"),
+        ("frozen_parameters", "frozen_parameters"),
+        ("metric_provenance", "metric_records.provenance"),
+    ],
+)
+def test_strategy_summary_reports_insufficient_evidence_when_provenance_missing(
+    report_api, missing_kind, expected_field
+):
+    full_prov = {"evaluator_version": "tql-evaluator/1.1.0"}
+    with Session(report_api["engine"]) as db:
+        seed = Seed(db, report_api["project_id"])
+        snap = seed.snapshot(
+            source_sha="" if missing_kind == "source_sha256" else "a" * 64,
+            dataset_id=uuid.uuid4(),
+            dataset_revision=1,
+            dataset_sha256=None if missing_kind == "dataset_sha256" else "d" * 64,
+            frozen_parameters=None if missing_kind == "frozen_parameters" else {"temperature": 0.0},
+        )
+        job = seed.job(snap)
+        rec_prov = None if missing_kind == "metric_provenance" else full_prov
+        seed.run(job, snap, 0, "L1", metrics={"line_coverage": M(50.0, 1, 2)}, provenance=rec_prov)
+        seed.run(job, snap, 1, "L2", metrics={"line_coverage": M(100.0, 2, 2)}, provenance=rec_prov)
+        db.commit()
+
+    body = report_api["client"].get(
+        f"/api/v1/projects/{report_api['project_id']}/reports/strategy-summary"
+    ).json()
+    assert body["missing_provenance_fields"] == [expected_field]
+    [group] = body["groups"]
+    assert group["status"] == "INSUFFICIENT_EVIDENCE"
+    assert group["missing_provenance_fields"] == [expected_field]
+    assert any("Missing provenance fields" in r for r in group["reasons"])
+    assert len(group["provenance_conditions"]) == 1
+    cells = [c for row in group["strategies"] for c in row["metrics"] if c["metric"] == "line_coverage"]
+    assert all(c["valid_samples"] == 1 for c in cells)
+    assert all(c["mean"] is None and c["pooled_value"] is None for c in cells)
+
+
+def test_strategy_summary_exposes_provenance_conditions_and_mixed_edge_cases(report_api):
+    with Session(report_api["engine"]) as db:
+        seed = Seed(db, report_api["project_id"])
+        snap = seed.snapshot(dataset_id=uuid.uuid4(), dataset_revision=2, dataset_sha256=None)
+        job = seed.job(snap)
+        # 0 measured samples AND missing dataset_sha256 -> INSUFFICIENT_EVIDENCE with both reasons
+        seed.run(job, snap, 0, "L1", "FAILED", metrics={"line_coverage": ("FAILED", None, None, None)}, provenance=None)
+        db.commit()
+
+    body = report_api["client"].get(
+        f"/api/v1/projects/{report_api['project_id']}/reports/strategy-summary"
+    ).json()
+    [group] = body["groups"]
+    assert group["status"] == "INSUFFICIENT_EVIDENCE"
+    assert group["missing_provenance_fields"] == ["dataset_sha256", "metric_records.provenance"]
+    assert any("Fewer than two strategies" in r for r in group["reasons"])
+    assert any("Missing provenance fields" in r for r in group["reasons"])
+    assert group["provenance_conditions"][0]["dataset_revision"] == 2
+    assert group["provenance_conditions"][0]["dataset_sha256"] is None
+
+
+def test_strategy_summary_distinguishes_disjoint_frozen_selected_rows(report_api):
+    """GAP-2: Snapshots on the same DatasetVersion with disjoint frozen_selected_rows must get distinct condition_keys and INCOMPARABLE."""
+    full_prov = {"evaluator_version": "tql-evaluator/1.1.0"}
+    ds_id = uuid.uuid4()
+    with Session(report_api["engine"]) as db:
+        seed = Seed(db, report_api["project_id"])
+        snap_rows_2 = seed.snapshot(
+            dataset_id=ds_id,
+            dataset_revision=1,
+            dataset_sha256="d" * 64,
+            frozen_selected_rows=[2],
+        )
+        snap_rows_3 = seed.snapshot(
+            dataset_id=ds_id,
+            dataset_revision=1,
+            dataset_sha256="d" * 64,
+            frozen_selected_rows=[3],
+        )
+        seed.run(seed.job(snap_rows_2), snap_rows_2, 0, "L1", metrics={"line_coverage": M(50.0, 1, 2)}, provenance=full_prov)
+        seed.run(seed.job(snap_rows_3), snap_rows_3, 0, "L2", metrics={"line_coverage": M(100.0, 2, 2)}, provenance=full_prov)
+
+        # Same selected row subset in different order ([2, 4] vs [4, 2]) in a separate experiment shares condition_key
+        exp_same = Experiment(
+            id=uuid.uuid4(),
+            project_id=report_api["project_id"],
+            name="Exp Same Rows",
+            description=None,
+            draft_config=CONFIG,
+            latest_snapshot_number=0,
+            created_at=T0,
+            updated_at=T0,
+        )
+        db.add(exp_same)
+        db.flush()
+        snap_24 = seed.snapshot(
+            experiment=exp_same,
+            dataset_id=ds_id,
+            dataset_revision=1,
+            dataset_sha256="d" * 64,
+            frozen_selected_rows=[2, 4],
+        )
+        snap_42 = seed.snapshot(
+            experiment=exp_same,
+            dataset_id=ds_id,
+            dataset_revision=1,
+            dataset_sha256="d" * 64,
+            frozen_selected_rows=[4, 2],
+        )
+        seed.run(seed.job(snap_24), snap_24, 0, "L1", metrics={"line_coverage": M(50.0, 1, 2)}, provenance=full_prov)
+        seed.run(seed.job(snap_42), snap_42, 0, "L2", metrics={"line_coverage": M(100.0, 2, 2)}, provenance=full_prov)
+        db.commit()
+        disjoint_exp_id = seed.exp.id
+        same_exp_id = exp_same.id
+
+    client = report_api["client"]
+    url = f"/api/v1/projects/{report_api['project_id']}/reports/strategy-summary"
+
+    disjoint_body = client.get(url, params={"experiment_id": str(disjoint_exp_id)}).json()
+    [disjoint_group] = disjoint_body["groups"]
+    assert disjoint_group["status"] == "INCOMPARABLE"
+    assert len(disjoint_group["condition_keys"]) == 2
+    assert {tuple(c["frozen_selected_rows"]) for c in disjoint_group["provenance_conditions"]} == {(2,), (3,)}
+    cells = [c for row in disjoint_group["strategies"] for c in row["metrics"] if c["metric"] == "line_coverage"]
+    assert all(c["mean"] is None and c["pooled_value"] is None for c in cells)
+
+    same_body = client.get(url, params={"experiment_id": str(same_exp_id)}).json()
+    [same_group] = same_body["groups"]
+    assert same_group["status"] == "COMPARABLE"
+    assert len(same_group["condition_keys"]) == 1
 
 
 # ------------------------------------------------------------------ UC-13 delete, export filters, CORS
@@ -349,3 +585,144 @@ def test_export_filename_header_is_exposed_to_cors(report_api):
     assert "attachment; filename=" in res.headers["content-disposition"]
     exposed = res.headers.get("access-control-expose-headers", "").lower()
     assert "content-disposition" in exposed and "x-total-count" in exposed
+
+
+def test_strategy_comparison_csv_filters_scope_model_baseline_and_strategies(report_api):
+    full_prov = {"evaluator_version": "tql-evaluator/1.1.0"}
+    with Session(report_api["engine"]) as db:
+        seed = Seed(db, report_api["project_id"])
+        exp_b = Experiment(
+            id=uuid.uuid4(),
+            project_id=report_api["project_id"],
+            name="Exp B",
+            description=None,
+            draft_config=CONFIG,
+            latest_snapshot_number=0,
+            created_at=T0,
+            updated_at=T0,
+        )
+        exp_empty = Experiment(
+            id=uuid.uuid4(),
+            project_id=report_api["project_id"],
+            name="Exp Empty",
+            description=None,
+            draft_config=CONFIG,
+            latest_snapshot_number=0,
+            created_at=T0,
+            updated_at=T0,
+        )
+        db.add_all([exp_b, exp_empty])
+        db.flush()
+
+        snap_a = seed.snapshot(dataset_id=uuid.uuid4(), dataset_revision=1, dataset_sha256="d" * 64)
+        job_a = seed.job(snap_a)
+        seed.run(
+            job_a,
+            snap_a,
+            0,
+            "L1",
+            model="gpt-4",
+            metrics={"line_coverage": M(50.0, 1, 2), "mutation_score": M(40.0, 2, 5)},
+            provenance=full_prov,
+        )
+        seed.run(
+            job_a,
+            snap_a,
+            1,
+            "L2",
+            model="gpt-4",
+            metrics={"line_coverage": M(70.0, 7, 10), "mutation_score": M(55.0, 11, 20)},
+            provenance=full_prov,
+        )
+        seed.run(
+            job_a,
+            snap_a,
+            2,
+            "L3",
+            model="gpt-4",
+            metrics={"line_coverage": M(85.0, 17, 20), "mutation_score": M(75.0, 3, 4)},
+            provenance=full_prov,
+        )
+        # Near-substring model name must NOT match exact trimmed model="gpt-4"
+        seed.run(
+            job_a,
+            snap_a,
+            3,
+            "L1",
+            model="gpt-4o-mini",
+            metrics={"line_coverage": M(20.0, 1, 5), "mutation_score": M(10.0, 1, 10)},
+            provenance=full_prov,
+        )
+
+        snap_b = seed.snapshot(
+            experiment=exp_b,
+            source_sha="b" * 64,
+            dataset_id=uuid.uuid4(),
+            dataset_revision=2,
+            dataset_sha256="e" * 64,
+        )
+        seed.run(
+            seed.job(snap_b),
+            snap_b,
+            0,
+            "L4",
+            model="gpt-4",
+            metrics={"line_coverage": M(95.0, 19, 20)},
+            provenance=full_prov,
+        )
+
+        other_seed = Seed(db, report_api["other_project_id"])
+        foreign_snap = other_seed.snapshot()
+        db.commit()
+
+        exp_a_id, exp_empty_id = seed.exp.id, exp_empty.id
+        snap_a_id, snap_b_id, foreign_snap_id = snap_a.id, snap_b.id, foreign_snap.id
+
+    client = report_api["client"]
+    url = f"/api/v1/projects/{report_api['project_id']}/reports/exports/strategy-comparison.csv"
+
+    # Unfiltered export stays 100% backwards-compatible and includes all strategies across snapshots
+    unfiltered = client.get(url)
+    assert unfiltered.status_code == 200
+    unfiltered_rows = list(csv.DictReader(io.StringIO(unfiltered.text)))
+    assert len(unfiltered_rows) == 5
+
+    # Scoped by experiment_id + exact trimmed case-insensitive model + baseline_strategy=L2 + strategies=[L3]
+    filtered = client.get(
+        url,
+        params=[
+            ("experiment_id", str(exp_a_id)),
+            ("model", " GPT-4 "),
+            ("baseline_strategy", "l2"),
+            ("strategies", "L3"),
+        ],
+    )
+    assert filtered.status_code == 200
+    rows = list(csv.DictReader(io.StringIO(filtered.text)))
+    assert [r["strategy"] for r in rows] == ["L3"]
+    assert rows[0]["model"] == "gpt-4"
+    # Baseline delta computed relative to L2 (85 - 70 = 15.0; 75 - 55 = 20.0) BEFORE filtering strategies to L3!
+    assert rows[0]["baseline_coverage_delta"] == "15.0"
+    assert rows[0]["baseline_mutation_delta"] == "20.0"
+    assert rows[0]["comparability_status"] == "COMPATIBLE"
+
+    # Intersecting experiment_id + disjoint snapshot_ids -> header-only CSV
+    disjoint = client.get(
+        url,
+        params=[("experiment_id", str(exp_a_id)), ("snapshot_ids", str(snap_b_id))],
+    )
+    assert disjoint.status_code == 200
+    assert list(csv.DictReader(io.StringIO(disjoint.text))) == []
+    assert disjoint.text.startswith("project_id,snapshot_id,")
+
+    # Empty experiment -> header-only CSV
+    empty_exp_res = client.get(url, params={"experiment_id": str(exp_empty_id)})
+    assert empty_exp_res.status_code == 200
+    assert list(csv.DictReader(io.StringIO(empty_exp_res.text))) == []
+
+    # Ownership / existence checks (404) & invalid strategy codes (422)
+    assert client.get(url, params={"experiment_id": str(uuid.uuid4())}).status_code == 404
+    assert client.get(url, params={"snapshot_id": str(foreign_snap_id)}).status_code == 404
+    assert client.get(url, params=[("snapshot_ids", str(snap_a_id)), ("snapshot_ids", str(foreign_snap_id))]).status_code == 404
+    assert client.get(url, params={"baseline_strategy": "L9"}).status_code == 422
+    assert client.get(url, params=[("strategies", "L9")]).status_code == 422

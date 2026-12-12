@@ -348,5 +348,111 @@ describe('Sprint 2 FE2: dataset results and row selection (#68)', () => {
       expect(table.textContent).toContain('preview_func')
       expect(table.textContent).not.toContain('valid_func')
     })
+
+    it('refreshes 401 and expires with refreshed session on selectDatasetRows, getDatasetVersion, and linkDatasetReference with double-submit guards', async () => {
+      const refreshed = { accessToken: 'refreshed-token' }
+      const onRefresh = vi.fn(async () => refreshed)
+      const SOURCE_ID = '11111111-1111-4111-8111-111111111111'
+      let finishSelect
+      let finishLink
+      const fetchMock = vi.fn(async (url, opts) => {
+        if (url.endsWith('/sources')) {
+          return {
+            ok: true,
+            json: async () => [{ id: SOURCE_ID, project_id: 'proj-123', current_revision: 1 }],
+          }
+        }
+        if (url.includes('/versions/1')) {
+          if (opts?.headers?.Authorization === 'Bearer refreshed-token') {
+            return { ok: false, status: 401 }
+          }
+          return { ok: false, status: 401 }
+        }
+        if (url.includes('/selection') && opts?.method === 'POST') {
+          if (opts?.headers?.Authorization === 'Bearer refreshed-token') {
+            return { ok: false, status: 401 }
+          }
+          return new Promise((resolve) => {
+            finishSelect = () => resolve({ ok: false, status: 401 })
+          })
+        }
+        if (url.includes('/reference') && opts?.method === 'POST') {
+          if (opts?.headers?.Authorization === 'Bearer refreshed-token') {
+            return { ok: false, status: 401 }
+          }
+          return new Promise((resolve) => {
+            finishLink = () => resolve({ ok: false, status: 401 })
+          })
+        }
+        return { ok: true, json: async () => ({}) }
+      })
+      vi.stubGlobal('fetch', fetchMock)
+
+      await act(async () => {
+        root.render(
+          <DatasetResultsView
+            dataset={{ ...mockDataset, revision: 2 }}
+            projectId="proj-123"
+            session={session}
+            onExpire={onExpire}
+            onRefresh={onRefresh}
+          />
+        )
+      })
+      const validCheckbox = container.querySelector('input[aria-label="Select row 2"]')
+      await act(async () => { validCheckbox.click() })
+      const saveBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent.includes('Save Selection Snapshot (1)'))
+      await act(async () => {
+        saveBtn.click()
+        saveBtn.click()
+      })
+      expect(fetchMock.mock.calls.filter(([url]) => url.includes('/selection'))).toHaveLength(1)
+      await act(async () => finishSelect())
+      await vi.waitFor(() => {
+        expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+        expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+      })
+
+      // getDatasetVersion 401 refresh -> second 401 -> onExpire(refreshed)
+      onRefresh.mockClear()
+      onExpire.mockClear()
+      const revisionSelect = container.querySelector('#dataset-revision-select')
+      await act(async () => {
+        revisionSelect.value = '1'
+        revisionSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await vi.waitFor(() => {
+        expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+        expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+      })
+
+      // linkDatasetReference via ReferenceSourceForm
+      onRefresh.mockClear()
+      onExpire.mockClear()
+      const linkToggleBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent.includes('Link Reference Source')
+      )
+      await act(async () => { linkToggleBtn.click() })
+      const sourceSelect = await vi.waitFor(() => {
+        const el = container.querySelector('#reference-source-select')
+        expect(el).not.toBeNull()
+        return el
+      })
+      await act(async () => {
+        sourceSelect.value = SOURCE_ID
+        sourceSelect.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      const linkForm = sourceSelect.closest('form')
+      await act(async () => {
+        linkForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+        linkForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      })
+      expect(fetchMock.mock.calls.filter(([url]) => url.includes('/reference'))).toHaveLength(1)
+      await act(async () => finishLink())
+      await vi.waitFor(() => {
+        expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+        expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+      })
+    })
   })
 })

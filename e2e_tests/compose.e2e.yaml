@@ -1,0 +1,83 @@
+services:
+  mock_llm:
+    build:
+      context: ./e2e_tests/mock_llm
+      dockerfile: Dockerfile
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+  frontend:
+    command: ["npx", "vite", "--host", "0.0.0.0", "--port", "5173"]
+    environment:
+      VITE_API_URL: "http://127.0.0.1:${E2E_API_PORT}"
+    ports: !override
+      - "127.0.0.1:${E2E_FE_PORT}:5173"
+    volumes:
+      - ./frontend/src:/app/src:ro
+      - ./frontend/public:/app/public:ro
+      - ./frontend/index.html:/app/index.html:ro
+      - ./frontend/vite.config.js:/app/vite.config.js:ro
+
+  backend:
+    ports: !override
+      - "127.0.0.1:${E2E_API_PORT}:8000"
+    environment:
+      DATABASE_URL: "postgresql+psycopg://tql_e2e:tql_e2e_local_pass@postgres:5432/test_quality_lab_e2e"
+      REDIS_URL: "redis://redis:6379/0"
+      ARTIFACT_DIR: "/app/artifacts"
+      SMTP_HOST: "mailpit"
+      SMTP_PORT: "1025"
+      SMTP_SECURITY: "none"
+      SMTP_SENDER: "Test Quality Lab <no-reply@localhost>"
+      SMTP_USERNAME: ""
+      SMTP_PASSWORD: ""
+      CORS_ORIGINS: "http://127.0.0.1:${E2E_FE_PORT},http://localhost:${E2E_FE_PORT}"
+      PUBLIC_APP_URL: "http://127.0.0.1:${E2E_FE_PORT}"
+      CREDENTIAL_ENCRYPTION_KEYS: "${E2E_CREDENTIAL_ENCRYPTION_KEYS:-e2e-k1:e2e-test-encryption-secret-key-32bytes}"
+      GROQ_BASE_URL: "http://mock_llm:8080/openai/v1"
+    depends_on:
+      mock_llm:
+        condition: service_healthy
+
+  worker:
+    environment:
+      DATABASE_URL: "postgresql+psycopg://tql_e2e:tql_e2e_local_pass@postgres:5432/test_quality_lab_e2e"
+      REDIS_URL: "redis://redis:6379/0"
+      ARTIFACT_DIR: "/app/artifacts"
+      SMTP_HOST: "mailpit"
+      SMTP_PORT: "1025"
+      SMTP_SECURITY: "none"
+      SMTP_SENDER: "Test Quality Lab <no-reply@localhost>"
+      SMTP_USERNAME: ""
+      SMTP_PASSWORD: ""
+      PUBLIC_APP_URL: "http://127.0.0.1:${E2E_FE_PORT}"
+      CREDENTIAL_ENCRYPTION_KEYS: "${E2E_CREDENTIAL_ENCRYPTION_KEYS:-e2e-k1:e2e-test-encryption-secret-key-32bytes}"
+      GROQ_BASE_URL: "http://mock_llm:8080/openai/v1"
+    depends_on:
+      mock_llm:
+        condition: service_healthy
+
+  beat:
+    environment:
+      DATABASE_URL: "postgresql+psycopg://tql_e2e:tql_e2e_local_pass@postgres:5432/test_quality_lab_e2e"
+      REDIS_URL: "redis://redis:6379/0"
+
+  postgres:
+    environment:
+      POSTGRES_DB: "test_quality_lab_e2e"
+      POSTGRES_USER: "tql_e2e"
+      POSTGRES_PASSWORD: "tql_e2e_local_pass"
+    ports: !override
+      - "127.0.0.1:${E2E_PG_PORT}:5432"
+
+  redis:
+    ports: !override
+      - "127.0.0.1:${E2E_REDIS_PORT}:6379"
+
+  mailpit:
+    ports: !override
+      - "127.0.0.1:${E2E_MAILPIT_HTTP_PORT}:8025"
+      - "127.0.0.1:${E2E_MAILPIT_SMTP_PORT}:1025"

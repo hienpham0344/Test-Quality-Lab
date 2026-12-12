@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { act } from 'react'
+import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProjectEditorPage } from '../../src/features/projects/ProjectEditorPage'
+import { ProjectExperimentsTab } from '../../src/features/projects/ProjectExperimentsTab'
 import AppRoutes from '../../src/routes'
 
 let container
@@ -35,7 +36,7 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function renderEditor(initialPath = '/projects/p-1', mode = 'edit') {
+async function renderEditor(initialPath = '/projects/p-1', mode = 'edit', onRefresh) {
   await act(async () => root.render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[initialPath]}>
@@ -43,11 +44,11 @@ async function renderEditor(initialPath = '/projects/p-1', mode = 'edit') {
           <Route path="/projects" element={<h1>Projects registry</h1>} />
           <Route
             path="/projects/:projectId"
-            element={<ProjectEditorPage session={session} onExpire={onExpire} mode={mode} />}
+            element={<ProjectEditorPage session={session} onExpire={onExpire} onRefresh={onRefresh} mode={mode} />}
           />
           <Route
             path="/projects/new"
-            element={<ProjectEditorPage session={session} onExpire={onExpire} mode="create" />}
+            element={<ProjectEditorPage session={session} onExpire={onExpire} onRefresh={onRefresh} mode="create" />}
           />
         </Routes>
       </MemoryRouter>
@@ -55,11 +56,11 @@ async function renderEditor(initialPath = '/projects/p-1', mode = 'edit') {
   ))
 }
 
-async function renderWorkspace(initialPath = '/projects/p-1') {
+async function renderWorkspace(initialPath = '/projects/p-1', onRefresh) {
   await act(async () => root.render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[initialPath]}>
-        <AppRoutes session={session} onExpire={onExpire} />
+        <AppRoutes session={session} onExpire={onExpire} onRefresh={onRefresh} />
       </MemoryRouter>
     </QueryClientProvider>,
   ))
@@ -518,6 +519,220 @@ describe('ProjectEditorPage', () => {
       expect(container.textContent).toContain('Execution Runs')
       expect(container.querySelector('[data-testid="trigger-new-run-btn"]')).not.toBeNull()
     })
+  })
+
+  it('calls onExpire with refreshed session when project load retry returns 401', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    fetchMock.mockResolvedValue({ ok: false, status: 401 })
+
+    await renderEditor('/projects/p-1', 'edit', onRefresh)
+
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+    })
+  })
+
+  it('calls onExpire with refreshed session when ProjectSummary request retry returns 401', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    fetchMock.mockImplementation(async (url) => {
+      if (url.endsWith('/projects/p-1')) return Response.json(mockProject)
+      if (url.endsWith('/sources')) return new Response(null, { status: 401 })
+      return Response.json([])
+    })
+
+    await renderEditor('/projects/p-1', 'edit', onRefresh)
+
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalled()
+      expect(onExpire).toHaveBeenCalledWith(refreshed)
+    })
+  })
+
+  it('calls onExpire with refreshed session when update and create mutations retry and still get 401', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    fetchMock.mockImplementation(async (url, options) => {
+      if (options?.method === 'PATCH') return new Response(null, { status: 401 })
+      if (url.endsWith('/projects/p-1')) return Response.json(mockProject)
+      return Response.json([])
+    })
+
+    await renderEditor('/projects/p-1', 'edit', onRefresh)
+    await vi.waitFor(() => expect(container.querySelector('#edit-project-name').value).toBe('LLM Evaluator'))
+    await act(async () => {
+      setInputValue(container.querySelector('#edit-project-name'), 'Updated Name')
+    })
+    await act(async () => {
+      container.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+    })
+
+    // Create mode
+    onRefresh.mockClear()
+    onExpire.mockClear()
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    client.clear()
+    fetchMock.mockImplementation(async (_url, options) => {
+      if (options?.method === 'POST') return new Response(null, { status: 401 })
+      return Response.json([])
+    })
+    await renderEditor('/projects/new', 'create', onRefresh)
+    await act(async () => {
+      setInputValue(container.querySelector('#edit-project-name'), 'New Project')
+    })
+    await act(async () => {
+      container.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+    })
+  })
+
+  it('guards against synchronous double-submit on create form', async () => {
+    let finishPost
+    fetchMock.mockImplementation(async (url, options) => {
+      if (options?.method === 'POST') {
+        return new Promise((resolve) => {
+          finishPost = () => resolve(Response.json({ id: 'p-new', name: 'Double Guard', current_revision: 1 }, { status: 201 }))
+        })
+      }
+      if (url.endsWith('/projects/p-new')) return Response.json({ id: 'p-new', name: 'Double Guard', current_revision: 1 })
+      return Response.json([])
+    })
+
+    await renderEditor('/projects/new', 'create')
+    await act(async () => {
+      setInputValue(container.querySelector('#edit-project-name'), 'Double Guard')
+    })
+    const createForm = container.querySelector('form')
+    await act(async () => {
+      createForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      createForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(fetchMock.mock.calls.filter(([, opts]) => opts?.method === 'POST')).toHaveLength(1)
+    await act(async () => finishPost())
+  })
+
+  it('guards against synchronous double-submit on edit form', async () => {
+    let finishPatch
+    fetchMock.mockImplementation(async (url, options) => {
+      if (options?.method === 'PATCH') {
+        return new Promise((resolve) => {
+          finishPatch = () => resolve(Response.json({ ...mockProject, name: 'Edited Once', current_revision: 3 }))
+        })
+      }
+      if (url.endsWith('/projects/p-1')) return Response.json(mockProject)
+      return Response.json([])
+    })
+    await renderEditor('/projects/p-1', 'edit')
+    await vi.waitFor(() => expect(container.querySelector('#edit-project-name').value).toBe('LLM Evaluator'))
+    await act(async () => {
+      setInputValue(container.querySelector('#edit-project-name'), 'Edited Once')
+    })
+    const editForm = container.querySelector('form')
+    await act(async () => {
+      editForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      editForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    expect(fetchMock.mock.calls.filter(([, opts]) => opts?.method === 'PATCH')).toHaveLength(1)
+    await act(async () => finishPatch())
+  })
+
+  it('refreshes 401 on ProjectExperimentsTab and calls onExpire with refreshed session on second 401', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+
+    fetchMock.mockImplementation(async (url, opts) => {
+      if (url.includes('/p-1/experiments?')) {
+        return opts?.headers?.Authorization === 'Bearer refreshed-token'
+          ? Response.json([], { headers: { 'X-Total-Count': '0' } })
+          : new Response(null, { status: 401 })
+      }
+      return Response.json(mockProject)
+    })
+
+    await renderWorkspace('/projects/p-1/experiments', onRefresh)
+    await vi.waitFor(() => expect(container.textContent).toContain('No experiments yet'))
+    expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+    expect(onExpire).not.toHaveBeenCalled()
+
+    onRefresh.mockClear()
+    await act(async () => root.unmount())
+    root = createRoot(container)
+    client.clear()
+
+    fetchMock.mockImplementation(async (url) => {
+      if (url.includes('/p-1/experiments?')) return new Response(null, { status: 401 })
+      return Response.json(mockProject)
+    })
+
+    await renderWorkspace('/projects/p-1/experiments', onRefresh)
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+    })
+  })
+
+  it('recovers ProjectExperimentsTab on the same mounted instance after S1 -> null -> S3', async () => {
+    const s1 = { accessToken: 'access-1' }
+    const s2 = { accessToken: 'access-2' }
+    const s3 = { accessToken: 'access-3' }
+    const onRefresh = vi.fn(async () => s2)
+    let setSessionExternal
+
+    fetchMock.mockImplementation(async (url, opts) => {
+      if (url.includes('/p-1/experiments?')) {
+        if (opts?.headers?.Authorization === 'Bearer access-3') {
+          return Response.json([{
+            id: 'e-rec',
+            name: 'Recovered Experiment',
+            status: 'COMPLETED',
+            created_at: '2026-11-24T10:00:00Z',
+            runs_total: 1,
+            runs_done: 1,
+            runs_failed: 0,
+          }], { headers: { 'X-Total-Count': '1' } })
+        }
+        return new Response(null, { status: 401 })
+      }
+      return Response.json(mockProject)
+    })
+
+    function Harness() {
+      const [currentSession, setCurrentSession] = useState(s1)
+      setSessionExternal = setCurrentSession
+      const handleExpire = (expiredSession) => {
+        onExpire(expiredSession)
+        setCurrentSession(null)
+      }
+      return <ProjectExperimentsTab projectId="p-1" session={currentSession} onRefresh={onRefresh} onExpire={handleExpire} />
+    }
+
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/projects/p-1/experiments']}>
+          <Routes>
+            <Route path="/projects/:projectId/experiments" element={<Harness />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ))
+
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(s1)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(s2)
+    })
+
+    await act(async () => setSessionExternal(s3))
+    await vi.waitFor(() => expect(container.textContent).toContain('Recovered Experiment'))
   })
 })
 

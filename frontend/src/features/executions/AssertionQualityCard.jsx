@@ -1,6 +1,7 @@
-import { useState, useMemo } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
+  CheckCircle2,
   ExternalLink,
   FileCheck,
   HelpCircle,
@@ -11,6 +12,12 @@ import {
   XCircle,
 } from 'lucide-react'
 import {
+  ApiError,
+  getAssertionReviews,
+  upsertAssertionReviews,
+  withSessionRefresh,
+} from '../../services/api'
+import {
   ASSERTION_STATUS_DEFINITIONS,
   ASSERTION_TYPES,
   calculateAssertionDensity,
@@ -18,16 +25,265 @@ import {
   formatMetricState,
 } from './execution-status'
 
+const ASSERTION_TYPE_ALIASES = {
+  TYPE: 'TYPE_INSTANCE',
+  IDENTITY: 'IDENTITY_BOOLEAN',
+}
+
+const ALL_ASSERTION_TYPES = {
+  ...ASSERTION_TYPES,
+  TRIVIAL: {
+    name: 'Trivial / Tautology',
+    symbol: 'const',
+    description: 'Validates a constant or tautological expression (e.g. assert True)',
+  },
+}
+
+const RUBRIC_LABELS = ['EFFECTIVE', 'WEAK', 'TRIVIAL', 'INCORRECT', 'N/A']
+const MAX_REVIEW_NOTES_LENGTH = 4000
+
+function normalizeAssertionType(type) {
+  return ASSERTION_TYPE_ALIASES[type] || type
+}
+
 export function AssertionQualityCard({
   assertionScore,
   assertionDetails,
   testCases = [],
+  projectId,
+  runId,
+  session,
+  onRefresh,
+  onExpire,
   onInspectCase,
 }) {
   const [statusFilter, setStatusFilter] = useState('all') // 'all' | 'VERIFIED' | 'FAILED' | 'INEFFECTIVE' | 'UNCHECKED'
   const [typeFilter, setTypeFilter] = useState('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [showEquationInfo, setShowEquationInfo] = useState(false)
+
+  const hasAccessToken = Boolean(session?.accessToken)
+  const canReview = Boolean(projectId && runId && hasAccessToken)
+  const [expired, setExpired] = useState(false)
+  const sessionRef = useRef(session)
+  const onRefreshRef = useRef(onRefresh)
+  const onExpireRef = useRef(onExpire)
+  const refreshInFlightRef = useRef(null)
+  const expiredSessionRef = useRef(null)
+  const hasExpiredRef = useRef(false)
+  const runGenerationRef = useRef(0)
+
+  const [reviewsLoading, setReviewsLoading] = useState(false)
+  const [reviewsError, setReviewsError] = useState(null)
+  const [reviewsById, setReviewsById] = useState({})
+  const [draftsById, setDraftsById] = useState({})
+  const [savingIds, setSavingIds] = useState({})
+  const [rowStatusById, setRowStatusById] = useState({})
+  const savingIdsRef = useRef(new Set())
+
+  useEffect(() => {
+    sessionRef.current = session
+    onRefreshRef.current = onRefresh
+    onExpireRef.current = onExpire
+  })
+
+  useEffect(() => {
+    const expiredToken = expiredSessionRef.current?.accessToken
+    if (session?.accessToken && session.accessToken !== expiredToken) {
+      setExpired(false)
+      expiredSessionRef.current = null
+      hasExpiredRef.current = false
+    }
+  }, [session?.accessToken])
+
+  useEffect(() => {
+    runGenerationRef.current += 1
+    savingIdsRef.current.clear()
+    setSavingIds({})
+    setReviewsById({})
+    setDraftsById({})
+    setRowStatusById({})
+    setReviewsError(null)
+    if (!canReview) {
+      setReviewsLoading(false)
+    }
+  }, [projectId, runId, canReview])
+
+  async function requestAuthed(call) {
+    const initialSession = sessionRef.current
+    let attemptedSession = initialSession
+    const refreshHandler = onRefreshRef.current
+    const refreshSession = refreshHandler && (async (staleSession) => {
+      if (!staleSession?.accessToken || hasExpiredRef.current || expiredSessionRef.current) return null
+      const activeRefresh = onRefreshRef.current || refreshHandler
+      if (!refreshInFlightRef.current) {
+        const inFlight = Promise.resolve(activeRefresh(staleSession)).finally(() => {
+          Promise.resolve().then(() => {
+            if (refreshInFlightRef.current === inFlight) {
+              refreshInFlightRef.current = null
+            }
+          })
+        })
+        refreshInFlightRef.current = inFlight
+      }
+      const refreshed = await refreshInFlightRef.current
+      if (refreshed?.accessToken) attemptedSession = refreshed
+      return refreshed
+    })
+    try {
+      return await withSessionRefresh(initialSession, refreshSession, call)
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        setExpired(true)
+        if (!hasExpiredRef.current && expiredSessionRef.current !== attemptedSession) {
+          hasExpiredRef.current = true
+          expiredSessionRef.current = attemptedSession
+          onExpireRef.current?.(attemptedSession)
+        }
+      }
+      throw error
+    }
+  }
+
+  useEffect(() => {
+    if (!canReview || expired) {
+      setReviewsLoading(false)
+      return
+    }
+    const controller = new AbortController()
+    let active = true
+    setReviewsLoading(true)
+    setReviewsError(null)
+
+    requestAuthed((token) => getAssertionReviews(token, projectId, runId, controller.signal))
+      .then((data) => {
+        if (!active || controller.signal.aborted) return
+        const nextReviews = {}
+        const nextDrafts = {}
+        for (const review of data?.reviews || []) {
+          nextReviews[review.assertion_id] = review
+          nextDrafts[review.assertion_id] = {
+            rubric_label: review.rubric_label || 'EFFECTIVE',
+            notes: review.notes || '',
+          }
+        }
+        setReviewsById(nextReviews)
+        setDraftsById(nextDrafts)
+      })
+      .catch((error) => {
+        if (!active || controller.signal.aborted || error?.name === 'AbortError') return
+        if (error instanceof ApiError && error.status === 404) {
+          setReviewsById({})
+          setDraftsById({})
+          return
+        }
+        if (error instanceof ApiError && error.status === 401) return
+        setReviewsError(error?.message || 'Failed to load assertion reviews.')
+      })
+      .finally(() => {
+        if (active) setReviewsLoading(false)
+      })
+
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [canReview, projectId, runId, hasAccessToken, expired])
+
+  function getDraft(assertionId) {
+    if (draftsById[assertionId]) return draftsById[assertionId]
+    const saved = reviewsById[assertionId]
+    return {
+      rubric_label: saved?.rubric_label || '',
+      notes: saved?.notes || '',
+    }
+  }
+
+  function updateDraft(assertionId, patch) {
+    setDraftsById((prev) => {
+      const current = prev[assertionId] ?? {
+        rubric_label: reviewsById[assertionId]?.rubric_label || '',
+        notes: reviewsById[assertionId]?.notes || '',
+      }
+      return {
+        ...prev,
+        [assertionId]: { ...current, ...patch },
+      }
+    })
+    setRowStatusById((prev) => {
+      if (!prev[assertionId]) return prev
+      const next = { ...prev }
+      delete next[assertionId]
+      return next
+    })
+  }
+
+  async function handleSaveReview(assertionId) {
+    if (!canReview || !assertionId || savingIdsRef.current.has(assertionId)) return
+    const draft = getDraft(assertionId)
+    if (!draft.rubric_label) {
+      setRowStatusById((prev) => ({
+        ...prev,
+        [assertionId]: { type: 'error', message: 'Select a rubric label before saving.' },
+      }))
+      return
+    }
+    const notesText = draft.notes || ''
+    if (notesText.length > MAX_REVIEW_NOTES_LENGTH) {
+      setRowStatusById((prev) => ({
+        ...prev,
+        [assertionId]: {
+          type: 'error',
+          message: `Notes must be ${MAX_REVIEW_NOTES_LENGTH} characters or fewer (${notesText.length}/${MAX_REVIEW_NOTES_LENGTH}).`,
+        },
+      }))
+      return
+    }
+
+    const requestRunGeneration = runGenerationRef.current
+    savingIdsRef.current.add(assertionId)
+    setSavingIds((prev) => ({ ...prev, [assertionId]: true }))
+    setRowStatusById((prev) => ({ ...prev, [assertionId]: null }))
+    try {
+      const result = await requestAuthed((token) =>
+        upsertAssertionReviews(token, projectId, runId, [
+          {
+            assertion_id: assertionId,
+            rubric_label: draft.rubric_label,
+            notes: notesText.trim() ? notesText.trim() : null,
+          },
+        ]),
+      )
+      if (runGenerationRef.current !== requestRunGeneration) return
+      setReviewsById((prev) => {
+        const nextReviews = { ...prev }
+        for (const review of result?.reviews || []) {
+          nextReviews[review.assertion_id] = review
+        }
+        return nextReviews
+      })
+      setRowStatusById((prev) => ({
+        ...prev,
+        [assertionId]: { type: 'success', message: 'Review saved' },
+      }))
+    } catch (error) {
+      if (runGenerationRef.current !== requestRunGeneration) return
+      if (error instanceof ApiError && error.status === 401) return
+      setRowStatusById((prev) => ({
+        ...prev,
+        [assertionId]: { type: 'error', message: error?.message || 'Failed to save review.' },
+      }))
+    } finally {
+      if (runGenerationRef.current === requestRunGeneration) {
+        savingIdsRef.current.delete(assertionId)
+        setSavingIds((prev) => {
+          const next = { ...prev }
+          delete next[assertionId]
+          return next
+        })
+      }
+    }
+  }
 
   const metric = formatMetricState(assertionScore, { isRate: true })
 
@@ -72,7 +328,7 @@ export function AssertionQualityCard({
   const filteredAssertions = useMemo(() => {
     return assertions.filter((item) => {
       if (statusFilter !== 'all' && item.status !== statusFilter) return false
-      if (typeFilter !== 'all' && item.type !== typeFilter) return false
+      if (typeFilter !== 'all' && normalizeAssertionType(item.type) !== typeFilter) return false
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim()
         const idMatch = (item.id || '').toLowerCase().includes(q)
@@ -359,7 +615,7 @@ export function AssertionQualityCard({
               className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 text-xs text-slate-300 focus:outline-none focus:border-emerald-500 cursor-pointer"
             >
               <option value="all">All Types</option>
-              {Object.entries(ASSERTION_TYPES).map(([k, v]) => (
+              {Object.entries(ALL_ASSERTION_TYPES).map(([k, v]) => (
                 <option key={k} value={k}>
                   {v.name}
                 </option>
@@ -367,6 +623,22 @@ export function AssertionQualityCard({
             </select>
           </div>
         </div>
+
+        {/* Review Load Status / Error */}
+        {canReview && reviewsLoading && (
+          <p data-testid="assertion-reviews-loading" className="text-xs text-slate-400">
+            Loading assertion reviews…
+          </p>
+        )}
+        {canReview && reviewsError && (
+          <div
+            data-testid="assertion-reviews-error"
+            role="alert"
+            className="rounded-lg border border-rose-800/70 bg-rose-950/40 px-3 py-2 text-xs text-rose-200"
+          >
+            {reviewsError}
+          </div>
+        )}
 
         {/* Search Bar */}
         <div className="relative">
@@ -407,13 +679,19 @@ export function AssertionQualityCard({
                   <th className="py-2.5 px-3 font-medium">Strength</th>
                   <th className="py-2.5 px-3 font-medium">Status</th>
                   <th className="py-2.5 px-3 font-medium">Location</th>
+                  {canReview && <th className="py-2.5 px-3 font-medium">Review</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60 font-mono">
                 {filteredAssertions.map((ast) => {
                   const statusMeta =
                     ASSERTION_STATUS_DEFINITIONS[ast.status] || ASSERTION_STATUS_DEFINITIONS.UNCHECKED
-                  const typeMeta = ASSERTION_TYPES[ast.type] || { name: ast.type || 'Generic' }
+                  const normalizedType = normalizeAssertionType(ast.type)
+                  const typeMeta = ALL_ASSERTION_TYPES[normalizedType] || { name: ast.type || 'Generic' }
+                  const draft = canReview && ast.id ? getDraft(ast.id) : null
+                  const rowStatus = ast.id ? rowStatusById[ast.id] : null
+                  const isRowSaving = Boolean(ast.id && savingIds[ast.id])
+                  const notesTooLong = Boolean(draft && draft.notes.length > MAX_REVIEW_NOTES_LENGTH)
                   return (
                     <tr key={ast.id || ast.statement} className="hover:bg-slate-900/60 transition">
                       <td className="py-2.5 px-3 whitespace-nowrap">
@@ -478,6 +756,71 @@ export function AssertionQualityCard({
                       <td className="py-2.5 px-3 whitespace-nowrap text-slate-400 text-[11px]">
                         L{ast.line || '?'}
                       </td>
+                      {canReview && (
+                        <td className="py-2.5 px-3 font-sans min-w-[220px]">
+                          {ast.id ? (
+                            <div className="space-y-1.5">
+                              <div className="flex items-center gap-1.5">
+                                <select
+                                  aria-label={`Rubric for ${ast.id}`}
+                                  data-testid={`review-rubric-${ast.id}`}
+                                  value={draft.rubric_label}
+                                  onChange={(e) => updateDraft(ast.id, { rubric_label: e.target.value })}
+                                  disabled={isRowSaving}
+                                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 focus:border-emerald-500 focus:outline-none"
+                                >
+                                  <option value="">Select rubric…</option>
+                                  {RUBRIC_LABELS.map((label) => (
+                                    <option key={label} value={label}>
+                                      {label}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  data-testid={`save-review-btn-${ast.id}`}
+                                  onClick={() => void handleSaveReview(ast.id)}
+                                  disabled={isRowSaving || !draft.rubric_label}
+                                  className="px-2 py-1 rounded bg-emerald-700 text-[11px] font-medium text-white hover:bg-emerald-600 disabled:opacity-50 cursor-pointer"
+                                >
+                                  {isRowSaving ? 'Saving…' : 'Save'}
+                                </button>
+                              </div>
+                              <input
+                                type="text"
+                                aria-label={`Review notes for ${ast.id}`}
+                                data-testid={`review-notes-${ast.id}`}
+                                value={draft.notes}
+                                onChange={(e) => updateDraft(ast.id, { notes: e.target.value })}
+                                placeholder="Reviewer notes (max 4000 chars)"
+                                disabled={isRowSaving}
+                                className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                              />
+                              {notesTooLong && (
+                                <p
+                                  data-testid={`review-notes-limit-error-${ast.id}`}
+                                  className="text-[10px] text-rose-300"
+                                >
+                                  Notes must be {MAX_REVIEW_NOTES_LENGTH} characters or fewer ({draft.notes.length}/{MAX_REVIEW_NOTES_LENGTH}).
+                                </p>
+                              )}
+                              {rowStatus && (
+                                <p
+                                  data-testid={`review-status-${ast.id}`}
+                                  className={`text-[10px] flex items-center gap-1 ${
+                                    rowStatus.type === 'success' ? 'text-emerald-300' : 'text-rose-300'
+                                  }`}
+                                >
+                                  {rowStatus.type === 'success' && <CheckCircle2 size={10} />}
+                                  <span>{rowStatus.message}</span>
+                                </p>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-[10px] text-slate-500">Unavailable</span>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   )
                 })}

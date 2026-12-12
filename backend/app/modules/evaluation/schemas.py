@@ -41,6 +41,7 @@ class MutationReportInput(BaseModel):
 
 
 class EvaluateRunInput(BaseModel):
+    execution_id: uuid.UUID | None = None
     run_status: RunLifecycleStatus | None = None
     generated_code: str | None = None
     snapshot_id: uuid.UUID | None = None
@@ -121,6 +122,8 @@ class CoverageDetailsOutput(BaseModel):
 class RunEvaluationOutput(BaseModel):
     project_id: uuid.UUID
     run_id: uuid.UUID
+    execution_id: uuid.UUID | None = None
+    evaluation_scope: Literal["execution", "run"] = "run"
     snapshot_id: uuid.UUID | None
     source_sha256: str
     evaluated_at: datetime

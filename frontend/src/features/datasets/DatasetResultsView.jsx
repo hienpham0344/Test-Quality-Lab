@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
   CheckCircle2,
   AlertOctagon,
@@ -12,7 +12,7 @@ import {
   History,
 } from 'lucide-react'
 import { Badge } from '../../components/common'
-import { selectDatasetRows, getDatasetVersion, AuthApiError } from '../../services/api'
+import { selectDatasetRows, getDatasetVersion, AuthApiError, withSessionRefresh } from '../../services/api'
 import { formatDate } from '../../lib/format-date'
 import { ReferenceSourceForm } from './ReferenceSourceForm'
 import { describeDatasetError } from './dataset-errors'
@@ -22,6 +22,7 @@ export function DatasetResultsView({
   projectId,
   session,
   onExpire,
+  onRefresh,
   onNewUpload,
   onDatasetUpdated,
 }) {
@@ -34,6 +35,7 @@ export function DatasetResultsView({
 
   // Reference link state
   const [showLinkRef, setShowLinkRef] = useState(false)
+  const savingSelectionRef = useRef(false)
 
   // Earlier immutable revisions (GET .../versions/{revision}); null = the latest revision in `dataset`
   const [historical, setHistorical] = useState(null)
@@ -102,28 +104,48 @@ export function DatasetResultsView({
     setSelectionError(null)
   }
 
+  async function requestAuthed(call) {
+    let attemptedSession = session
+    const refreshSession = onRefresh && (async (staleSession) => {
+      const refreshed = await onRefresh(staleSession)
+      if (refreshed?.accessToken) attemptedSession = refreshed
+      return refreshed
+    })
+    try {
+      return await withSessionRefresh(session, refreshSession, call)
+    } catch (error) {
+      if (error instanceof AuthApiError && error.status === 401) {
+        onExpire?.(attemptedSession)
+      }
+      throw error
+    }
+  }
+
   async function handleSaveSelection() {
-    if (selectedRows.length === 0 || savingSelection) return
+    if (selectedRows.length === 0 || savingSelection || savingSelectionRef.current) return
+    savingSelectionRef.current = true
     setSavingSelection(true)
     setSelectionError(null)
     setSelectionMessage(null)
 
     try {
-      const updated = await selectDatasetRows(
-        session?.accessToken,
-        projectId,
-        dataset.dataset_id,
-        selectedRows
+      const updated = await requestAuthed((token) =>
+        selectDatasetRows(
+          token,
+          projectId,
+          dataset.dataset_id,
+          selectedRows
+        )
       )
       onDatasetUpdated?.(updated)
       setSelectionMessage(`Selection snapshot saved as revision ${updated.revision} (${selectedRows.length} rows selected).`)
     } catch (err) {
       if (err instanceof AuthApiError && err.status === 401) {
-        onExpire?.(session)
         return
       }
       setSelectionError(describeDatasetError(err, 'Failed to save selection snapshot.').message)
     } finally {
+      savingSelectionRef.current = false
       setSavingSelection(false)
     }
   }
@@ -137,11 +159,12 @@ export function DatasetResultsView({
     }
     setRevisionLoading(true)
     try {
-      const version = await getDatasetVersion(session?.accessToken, projectId, dataset.dataset_id, revision)
+      const version = await requestAuthed((token) =>
+        getDatasetVersion(token, projectId, dataset.dataset_id, revision),
+      )
       setHistorical(version)
     } catch (err) {
       if (err instanceof AuthApiError && err.status === 401) {
-        onExpire?.(session)
         return
       }
       setRevisionError(describeDatasetError(err).message)
@@ -238,6 +261,7 @@ export function DatasetResultsView({
             projectId={projectId}
             session={session}
             onExpire={onExpire}
+            onRefresh={onRefresh}
             onLinked={(updated) => onDatasetUpdated?.(updated)}
           />
         )}

@@ -11,11 +11,11 @@ const ORACLE_SOURCES = [
 
 /** Latest execution linked to the generation run, with its detail (the oracle is only in the detail). */
 async function loadOracle(requestAuthed, projectId, runId, signal) {
-  const executions = await requestAuthed((token) => listExecutions(token, projectId, signal))
+  const executions = await requestAuthed((token) => listExecutions(token, projectId, signal), signal)
   const linked = executions.filter((item) => item.generation_run_id === runId)
   if (!linked.length) return { execution: null }
   const latest = linked.reduce((a, b) => (String(b.created_at ?? '') > String(a.created_at ?? '') ? b : a))
-  const execution = await requestAuthed((token) => getExecution(token, projectId, latest.id, signal))
+  const execution = await requestAuthed((token) => getExecution(token, projectId, latest.id, signal), signal)
   return { execution }
 }
 

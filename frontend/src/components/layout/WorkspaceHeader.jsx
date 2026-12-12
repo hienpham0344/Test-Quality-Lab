@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Bell, CircleHelp, Compass, LogOut, UserRound } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { getCurrentUser } from '../../services/api'
+import { ApiError, getCurrentUser, withSessionRefresh } from '../../services/api'
 import { useTours } from '../../features/onboarding/tour-context'
 
 const controls = [
@@ -11,17 +11,74 @@ const controls = [
   { id: 'account', label: 'Account', icon: UserRound },
 ]
 
-export default function WorkspaceHeader({ session, signingOut, onSignOut }) {
+export default function WorkspaceHeader({ session, signingOut, onSignOut, onRefresh, onExpire }) {
   const [panel, setPanel] = useState(null)
+  const [expired, setExpired] = useState(false)
   const [toursReset, setToursReset] = useState(false)
   const tours = useTours()
+  const sessionRef = useRef(session)
+  const onRefreshRef = useRef(onRefresh)
+  const onExpireRef = useRef(onExpire)
+  const refreshInFlightRef = useRef(null)
+  const expiredSessionRef = useRef(null)
+  const hasExpiredRef = useRef(false)
+
+  useEffect(() => {
+    sessionRef.current = session
+    onRefreshRef.current = onRefresh
+    onExpireRef.current = onExpire
+  }, [session, onRefresh, onExpire])
+
+  useEffect(() => {
+    if (session?.accessToken && expiredSessionRef.current !== session) {
+      setExpired(false)
+      expiredSessionRef.current = null
+      hasExpiredRef.current = false
+    }
+  }, [session])
+
   const account = useQuery({
     queryKey: ['private', 'workspace-account'],
-    queryFn: () => getCurrentUser(session.accessToken),
-    enabled: Boolean(session?.accessToken),
+    queryFn: async () => {
+      const currentSession = sessionRef.current
+      let attemptedSession = currentSession
+      const refreshHandler = onRefreshRef.current
+      const refreshSession = refreshHandler && (async (staleSession) => {
+        if (!staleSession?.accessToken || hasExpiredRef.current || expiredSessionRef.current) return null
+        if (!refreshInFlightRef.current) {
+          const inFlight = Promise.resolve(refreshHandler(staleSession)).finally(() => {
+            Promise.resolve().then(() => {
+              if (refreshInFlightRef.current === inFlight) {
+                refreshInFlightRef.current = null
+              }
+            })
+          })
+          refreshInFlightRef.current = inFlight
+        }
+        const refreshed = await refreshInFlightRef.current
+        if (refreshed?.accessToken) attemptedSession = refreshed
+        return refreshed
+      })
+      try {
+        return await withSessionRefresh(currentSession, refreshSession, getCurrentUser)
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 401) {
+          setExpired(true)
+          if (!hasExpiredRef.current && expiredSessionRef.current !== attemptedSession) {
+            hasExpiredRef.current = true
+            expiredSessionRef.current = attemptedSession
+            onExpireRef.current?.(attemptedSession)
+          }
+        }
+        throw error
+      }
+    },
+    enabled: Boolean(session?.accessToken) && !expired,
     staleTime: 60_000,
     retry: false,
     gcTime: 0,
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
   })
 
   const initial = Array.from(account.data?.display_name?.trim() || '')[0]?.toUpperCase()

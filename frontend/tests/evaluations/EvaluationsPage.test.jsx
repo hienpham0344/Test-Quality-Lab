@@ -194,4 +194,31 @@ describe('EvaluationsPage', () => {
     const section = get('[aria-labelledby="generation-success-title"]')
     expect(section.querySelector('[data-metric-state="zero"]').textContent).toBe('0.0%')
   })
+
+  it('coalesces concurrent 401s across run evaluation queries into a single onRefresh call', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    routes.push(
+      ['/generation', dashboard([run('run-1'), run('run-2', 'COMPLETED', { repeat: 2 })])],
+      ['/evaluations/runs/', (opts) => (
+        opts?.headers?.Authorization === 'Bearer refreshed-token'
+          ? Response.json(evaluation)
+          : Response.json({ detail: { code: 'UNAUTHORIZED', message: 'expired', fields: {} } }, { status: 401 })
+      )],
+    )
+
+    await act(async () => root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/projects/demo-project/evaluations']}>
+          <Routes>
+            <Route path="/projects/:projectId/evaluations" element={<EvaluationsPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ))
+
+    await vi.waitFor(() => expect(get('[data-tour="evaluations-summary"]')?.textContent).toContain('Evaluated on this page2'))
+    expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+    expect(onExpire).not.toHaveBeenCalled()
+  })
 })

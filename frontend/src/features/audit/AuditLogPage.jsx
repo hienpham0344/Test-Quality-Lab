@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { AlertCircle } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useOutletContext } from 'react-router-dom'
 import { ListSkeleton } from '../../components/common/ListSkeleton'
 import { formatDate } from '../../lib/format-date'
 import { ApiError, listAuditEvents, withSessionRefresh } from '../../services/api'
@@ -119,33 +119,94 @@ function AuditTable({ events }) {
 }
 
 /** Workspace audit trail (SRS §4.8, NFR-OBS-001): the signed-in user's own events, filtered and paged. */
-export function AuditLogPage({ session, onExpire, onRefresh }) {
+export function AuditLogPage({ session: sessionProp, onExpire: onExpireProp, onRefresh: onRefreshProp }) {
+  const auth = useOutletContext()
+  const session = sessionProp ?? auth?.session
+  const onExpire = onExpireProp ?? auth?.onExpire
+  const onRefresh = onRefreshProp ?? auth?.onRefresh
   const [filters, setFilters] = useState(emptyFilters)
   const [pageSize, setPageSize] = useState(AUDIT_PAGE_SIZES[0])
   const [page, setPage] = useState(0)
+  const [expired, setExpired] = useState(false)
+  const sessionRef = useRef(session)
+  const onRefreshRef = useRef(onRefresh)
+  const onExpireRef = useRef(onExpire)
+  const refreshInFlightRef = useRef(null)
+  const expiredSessionRef = useRef(null)
+  const hasExpiredRef = useRef(false)
 
-  async function requestAuthed(call) {
-    let attemptedSession = session
-    const refreshSession = onRefresh && (async (staleSession) => {
-      const refreshed = await onRefresh(staleSession)
-      if (refreshed?.accessToken) attemptedSession = refreshed
+  useEffect(() => {
+    sessionRef.current = session
+    onRefreshRef.current = onRefresh
+    onExpireRef.current = onExpire
+  }, [session, onRefresh, onExpire])
+
+  useEffect(() => {
+    if (session?.accessToken && expiredSessionRef.current !== session) {
+      setExpired(false)
+      expiredSessionRef.current = null
+      hasExpiredRef.current = false
+    }
+  }, [session])
+
+  const enabled = Boolean(session?.accessToken) && !expired
+
+  const requestAuthed = useCallback(async (call, signal) => {
+    const currentSession = sessionRef.current
+    let attemptedSession = currentSession
+    const callWithToken = (token) => {
+      signal?.throwIfAborted?.()
+      return call(token)
+    }
+    const refreshHandler = onRefreshRef.current
+    const refreshSession = refreshHandler && (async (staleSession) => {
+      if (!staleSession?.accessToken || hasExpiredRef.current || expiredSessionRef.current) return null
+      if (sessionRef.current && sessionRef.current !== staleSession && sessionRef.current.accessToken) {
+        attemptedSession = sessionRef.current
+        return sessionRef.current
+      }
+      if (!refreshInFlightRef.current) {
+        const inFlight = Promise.resolve(refreshHandler(staleSession)).finally(() => {
+          Promise.resolve().then(() => {
+            if (refreshInFlightRef.current === inFlight) {
+              refreshInFlightRef.current = null
+            }
+          })
+        })
+        refreshInFlightRef.current = inFlight
+      }
+      const refreshed = await refreshInFlightRef.current
+      if (refreshed?.accessToken) {
+        sessionRef.current = refreshed
+        attemptedSession = refreshed
+      }
       return refreshed
     })
     try {
-      return await withSessionRefresh(session, refreshSession, call)
+      return await withSessionRefresh(currentSession, refreshSession, callWithToken)
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) onExpire?.(attemptedSession)
+      if (!signal?.aborted && error instanceof ApiError && error.status === 401) {
+        setExpired(true)
+        if (!hasExpiredRef.current && expiredSessionRef.current !== attemptedSession) {
+          hasExpiredRef.current = true
+          expiredSessionRef.current = attemptedSession
+          onExpireRef.current?.(attemptedSession)
+        }
+      }
       throw error
     }
-  }
+  }, [])
 
   const params = { ...filters, limit: pageSize + 1, offset: page * pageSize }
   const query = useQuery({
     queryKey: ['private', 'audit-events', params],
     // One extra row tells whether a next page exists (the API returns no total count).
-    queryFn: ({ signal }) => requestAuthed((token) => listAuditEvents(token, params, signal)),
+    queryFn: ({ signal }) => requestAuthed((token) => listAuditEvents(token, params, signal), signal),
+    enabled,
     retry: false,
     gcTime: 0,
+    refetchOnWindowFocus: !expired,
+    refetchOnReconnect: !expired,
     placeholderData: (previous) => previous,
   })
   const events = (query.data ?? []).slice(0, pageSize)
@@ -191,7 +252,7 @@ export function AuditLogPage({ session, onExpire, onRefresh }) {
         </nav>
       )}
 
-      <IntegrityCheckPanel requestAuthed={requestAuthed} />
+      <IntegrityCheckPanel requestAuthed={requestAuthed} enabled={enabled} expired={expired} />
     </section>
   )
 }

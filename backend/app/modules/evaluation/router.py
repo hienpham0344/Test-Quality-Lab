@@ -36,10 +36,13 @@ def evaluate_run(
 def get_run_evaluation(
     project_id: uuid.UUID,
     run_id: uuid.UUID,
+    execution_id: uuid.UUID | None = None,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> RunEvaluationOutput:
-    return EvaluationService(db).get_run_evaluation(user.id, project_id, run_id)
+    return EvaluationService(db).get_run_evaluation(
+        user.id, project_id, run_id, execution_id=execution_id
+    )
 
 
 @router.post(

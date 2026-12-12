@@ -125,6 +125,10 @@ def decode_mapping(value: str | None) -> dict:
         raise _schema("Mapping must be a JSON object with unique fields", "mapping") from exc
     if not isinstance(mapping, dict):
         raise _schema("Mapping must be a JSON object", "mapping")
+    try:
+        json.dumps(mapping, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, UnicodeEncodeError) as exc:
+        raise _schema("Mapping must use valid UTF-8 JSON", "mapping") from exc
     return mapping
 
 

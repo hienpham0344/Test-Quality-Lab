@@ -41,14 +41,14 @@ function TestLocation() {
   return <><output aria-label="URL query">{search}</output><button onClick={() => navigate(-1)}>Back</button></>
 }
 
-async function renderPage(initialEntry = '/projects') {
+async function renderPage(initialEntry = '/projects', onRefresh) {
   await act(async () => root.render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[initialEntry]}>
         <TestLocation />
         <Routes>
-          <Route path="/projects" element={<ProjectsPage session={session} onExpire={onExpire} />} />
-          <Route path="/projects/:projectId" element={<ProjectEditorPage session={session} onExpire={onExpire} />} />
+          <Route path="/projects" element={<ProjectsPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
+          <Route path="/projects/:projectId" element={<ProjectEditorPage session={session} onExpire={onExpire} onRefresh={onRefresh} />} />
         </Routes>
       </MemoryRouter>
     </QueryClientProvider>,
@@ -422,5 +422,92 @@ describe('ProjectsDashboard', () => {
     await act(async () => dialog.dispatchEvent(new Event('cancel', { cancelable: true })))
     expect(container.querySelector('dialog')).toBeNull()
     expect(document.activeElement).toBe(button)
+  })
+
+  it('calls onExpire with refreshed session when list retry returns 401', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    fetchMock.mockResolvedValue({ ok: false, status: 401 })
+
+    await renderPage('/projects', onRefresh)
+
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+    })
+    expect(fetchMock.mock.calls.map(([, opts]) => opts.headers.Authorization)).toEqual([
+      'Bearer test-token',
+      'Bearer refreshed-token',
+    ])
+  })
+
+  it('calls onExpire with refreshed session when createProject retry returns 401', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    fetchMock.mockImplementation(async (_url, options) => {
+      if (options?.method === 'POST') return new Response(null, { status: 401 })
+      return Response.json([])
+    })
+
+    await renderPage('/projects', onRefresh)
+    const { dialog } = await openCreateDialog()
+    await act(async () => {
+      setInputValue(dialog.querySelector('input'), 'My Project')
+    })
+    await act(async () => {
+      dialog.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+    })
+  })
+
+  it('stops 60s background polling cleanly after 401 error', async () => {
+    vi.useFakeTimers()
+    try {
+      fetchMock.mockResolvedValue({ ok: false, status: 401 })
+      await renderPage('/projects')
+      await vi.waitFor(() => expect(onExpire).toHaveBeenCalledWith(session))
+      const callsAfterExpiry = fetchMock.mock.calls.length
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(125000)
+      })
+      expect(fetchMock.mock.calls.length).toBe(callsAfterExpiry)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops 60s polling cleanly after createProject mutation fails with 401', async () => {
+    vi.useFakeTimers()
+    try {
+      const refreshed = { accessToken: 'refreshed-token' }
+      const onRefresh = vi.fn(async () => refreshed)
+      fetchMock.mockImplementation(async (_url, options) => {
+        if (options?.method === 'POST') return new Response(null, { status: 401 })
+        return Response.json([])
+      })
+      await renderPage('/projects', onRefresh)
+      const { dialog } = await openCreateDialog()
+      await act(async () => {
+        setInputValue(dialog.querySelector('input'), 'My Project')
+      })
+      await act(async () => {
+        dialog.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      })
+
+      await vi.waitFor(() => expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed))
+      const callsAfterExpiry = fetchMock.mock.calls.length
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(130000)
+      })
+      expect(fetchMock.mock.calls.length).toBe(callsAfterExpiry)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

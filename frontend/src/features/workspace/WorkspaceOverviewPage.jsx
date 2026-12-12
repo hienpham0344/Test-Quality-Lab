@@ -62,11 +62,24 @@ function Shortcut({ icon: Icon, title, hint, to }) {
   </Link>
 }
 
-function ProjectShortcuts({ project, session, onRefresh }) {
+function ProjectShortcuts({ project, session, onRefresh, onExpire }) {
   const path = projectPath(project.id)
   const summary = useQuery({
     queryKey: ['private', 'report-run-count', project.id],
-    queryFn: ({ signal }) => withSessionRefresh(session, onRefresh, (token) => getProjectRunCount(token, project.id, signal)),
+    queryFn: async ({ signal }) => {
+      let attemptedSession = session
+      const refreshSession = onRefresh && (async (staleSession) => {
+        const refreshed = await onRefresh(staleSession)
+        if (refreshed?.accessToken) attemptedSession = refreshed
+        return refreshed
+      })
+      try {
+        return await withSessionRefresh(session, refreshSession, (token) => getProjectRunCount(token, project.id, signal))
+      } catch (error) {
+        if (error instanceof AuthApiError && error.status === 401) onExpire?.(attemptedSession)
+        throw error
+      }
+    },
     retry: false,
     gcTime: 0,
   })
@@ -122,11 +135,8 @@ export function WorkspaceOverviewPage({ session, onRefresh, onExpire }) {
     }
   }, [navigate])
 
-  const query = useAllProjects({ session, onRefresh })
+  const query = useAllProjects({ session, onRefresh, onExpire })
   const expired = query.error instanceof AuthApiError && query.error.status === 401
-  useEffect(() => {
-    if (expired) onExpire(session)
-  }, [expired, onExpire, session])
 
   const projects = query.data ?? []
   const recent = [...projects].sort((left, right) =>
@@ -235,7 +245,7 @@ export function WorkspaceOverviewPage({ session, onRefresh, onExpire }) {
             </ul>
           )}
         </section>
-        {query.isSuccess && latest && <ProjectShortcuts key={latest.id} project={latest} session={session} onRefresh={onRefresh} />}
+        {query.isSuccess && latest && <ProjectShortcuts key={latest.id} project={latest} session={session} onRefresh={onRefresh} onExpire={onExpire} />}
       </div>
     </section>
   )

@@ -33,11 +33,11 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function renderDatasetsManager(projectId = 'proj-123') {
+async function renderDatasetsManager(projectId = 'proj-123', onRefresh) {
   await act(async () => {
     root.render(
       <QueryClientProvider client={client}>
-        <DatasetsManager session={session} projectId={projectId} onExpire={onExpire} />
+        <DatasetsManager session={session} projectId={projectId} onExpire={onExpire} onRefresh={onRefresh} />
       </QueryClientProvider>
     )
   })
@@ -351,6 +351,124 @@ describe('DatasetsManager: server CSV preview -> mapping -> server import (FR-CS
       expect(container.textContent).toContain('Dataset Snapshot')
       expect(container.textContent).toContain('existing_func')
       expect(container.textContent).toContain('1 Selected')
+    })
+  })
+
+  it('refreshes 401 on listDatasets and expires with refreshed session on second 401', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    fetchMock.mockImplementation(async (url, opts) => {
+      if (url.endsWith('/datasets')) {
+        return opts?.headers?.Authorization === 'Bearer refreshed-token'
+          ? { ok: true, json: async () => [{ dataset_id: 'ds-refreshed', revision: 1, total_rows: 1, valid_rows: 1, preview_only_rows: 0, invalid_rows: 0, created_at: '2026-11-01T10:00:00Z' }] }
+          : { ok: false, status: 401 }
+      }
+      return { ok: true, json: async () => ({}) }
+    })
+
+    await renderDatasetsManager('proj-123', onRefresh)
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(container.textContent).toContain('Project Datasets (1)')
+    })
+    expect(onExpire).not.toHaveBeenCalled()
+
+    // Second scenario: retry also 401 -> onExpire(refreshed)
+    onRefresh.mockClear()
+    fetchMock.mockResolvedValue({ ok: false, status: 401 })
+    client.clear()
+    await renderDatasetsManager('proj-123', onRefresh)
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+    })
+  })
+
+  it('refreshes and expires with refreshed session on importDatasetCsv and getDataset, and guards double-click', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+
+    // 1. previewDatasetCsv + importDatasetCsv refresh + second 401 -> onExpire(refreshed), with double-click guard
+    let finishImport
+    fetchMock.mockImplementation(async (url, opts) => {
+      if (url.includes('/datasets/preview') && opts?.method === 'POST') return jsonResponse(PREVIEW)
+      if (url.includes('/datasets/import') && opts?.method === 'POST') {
+        if (opts?.headers?.Authorization === 'Bearer refreshed-token') {
+          return { ok: false, status: 401 }
+        }
+        return new Promise((resolve) => {
+          finishImport = () => resolve({ ok: false, status: 401 })
+        })
+      }
+      return { ok: true, json: async () => [] }
+    })
+    await renderDatasetsManager('proj-123', onRefresh)
+    const sampleBtn = buttonWithText('Use sample CSV')
+    await act(async () => { sampleBtn.click() })
+    const submitBtn = await vi.waitFor(() => {
+      const btn = buttonWithText('Import dataset (3 rows)')
+      expect(btn).toBeDefined()
+      return btn
+    })
+    await act(async () => {
+      submitBtn.click()
+      submitBtn.click()
+    })
+    expect(fetchMock.mock.calls.filter(([url]) => url.includes('/datasets/import'))).toHaveLength(1)
+    await act(async () => finishImport())
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+    })
+
+    // 2. getDataset double-click guard + 401 refresh/expire
+    onRefresh.mockClear()
+    onExpire.mockClear()
+    let finishGet
+    fetchMock.mockImplementation(async (url, opts) => {
+      if (url.endsWith('/datasets/ds-1')) {
+        if (opts?.headers?.Authorization === 'Bearer refreshed-token') {
+          return { ok: false, status: 401 }
+        }
+        return new Promise((resolve) => {
+          finishGet = () => resolve({ ok: false, status: 401 })
+        })
+      }
+      if (url.endsWith('/datasets')) {
+        return {
+          ok: true,
+          json: async () => [{
+            id: 'ds-1',
+            current_revision: 1,
+            created_at: '2026-11-01T10:00:00Z',
+            updated_at: '2026-11-01T10:00:00Z',
+          }],
+        }
+      }
+      return { ok: true, json: async () => ({}) }
+    })
+    client.clear()
+    await renderDatasetsManager('proj-123', onRefresh)
+    const listTabBtn = await vi.waitFor(() => {
+      const btn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent.includes('Project Datasets (1)'))
+      expect(btn).toBeDefined()
+      return btn
+    })
+    await act(async () => { listTabBtn.click() })
+    const viewBtn = await vi.waitFor(() => {
+      const btn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent.includes('View & Select Rows'))
+      expect(btn).toBeDefined()
+      return btn
+    })
+    await act(async () => {
+      viewBtn.click()
+      viewBtn.click()
+    })
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/datasets/ds-1'))).toHaveLength(1)
+    await act(async () => finishGet())
+    await vi.waitFor(() => {
+      expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+      expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
     })
   })
 })

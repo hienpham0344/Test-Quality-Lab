@@ -9,6 +9,8 @@ from app.infrastructure.database.session import SessionLocal
 from app.infrastructure.email.smtp import send_auth_link
 from app.infrastructure.llm import ProviderRegistry
 from app.infrastructure.queue.celery_app import celery_app
+from app.modules.audit.cleanup import ArtifactCleanupWorker
+from app.modules.audit.models import ArtifactCleanupStatus
 from app.modules.auth.link_service import AuthLinkService, LinkKind
 from app.modules.auth.session_service import SessionService
 from app.modules.execution.service import ExecutionWorker
@@ -98,3 +100,55 @@ def recover_stale_executions() -> dict[str, int]:
     """FR-EXE-004: ends executions whose worker was lost. Never starts or replays one."""
     with SessionLocal() as db:
         return {"recovered": ExecutionWorker(db, settings=_worker_settings()).recover_stale()}
+
+
+@celery_app.task(name="artifact.process_cleanup", bind=True, max_retries=5, acks_late=True)
+def process_artifact_cleanup(self: Any, outbox_ids: list[str] | str) -> dict[str, int]:
+    """Process deferred artifact deletion outbox rows inside the rw worker."""
+    raw_ids = [outbox_ids] if isinstance(outbox_ids, str) else list(outbox_ids)
+    parsed_ids: list[uuid.UUID] = []
+    for raw_id in raw_ids:
+        try:
+            parsed_ids.append(uuid.UUID(str(raw_id)))
+        except ValueError:
+            continue
+
+    counts = {"completed": 0, "skipped": 0, "failed": 0, "retrying": 0, "noop": 0}
+    retry_candidates: list[tuple[int, str]] = []
+    artifact_dir = _worker_settings().artifact_dir
+
+    with SessionLocal() as db:
+        worker = ArtifactCleanupWorker(db, artifact_dir=artifact_dir)
+        for oid in parsed_ids:
+            outcome = worker.process_item(oid)
+            if outcome.status == ArtifactCleanupStatus.COMPLETED.value:
+                counts["completed"] += 1
+            elif outcome.status == ArtifactCleanupStatus.SKIPPED.value:
+                counts["skipped"] += 1
+            elif outcome.status == ArtifactCleanupStatus.FAILED.value:
+                counts["failed"] += 1
+            elif outcome.status == ArtifactCleanupStatus.PENDING.value:
+                counts["retrying"] += 1
+                countdown = outcome.retry_countdown if outcome.retry_countdown is not None else 15
+                retry_candidates.append((countdown, outcome.last_error or "Transient artifact IO error"))
+            else:
+                counts["noop"] += 1
+
+    if retry_candidates and not getattr(self.request, "called_directly", True):
+        countdown, err_msg = min(retry_candidates, key=lambda pair: pair[0])
+        raise self.retry(
+            exc=RuntimeError(redact_secrets(err_msg)),
+            countdown=countdown,
+            argsrepr=f"({raw_ids!r},)",
+            kwargsrepr="{}",
+        ) from None
+    return counts
+
+
+@celery_app.task(name="artifact.sweep_cleanup")
+def sweep_artifact_cleanup() -> dict[str, int]:
+    """Periodic Beat sweep: reclaim stale PROCESSING locks and process due PENDING outbox rows."""
+    with SessionLocal() as db:
+        return ArtifactCleanupWorker(
+            db, artifact_dir=_worker_settings().artifact_dir
+        ).sweep_and_process()

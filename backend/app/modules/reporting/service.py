@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
+from collections.abc import Callable
 from dataclasses import replace
-from typing import Literal
+from pathlib import Path
+from typing import Any, Literal
 
 from sqlalchemy.orm import Session
 
@@ -12,6 +15,8 @@ from app.core.clock import utcnow
 from app.core.config import get_settings
 from app.core.exceptions import AppError, ErrorCode
 from app.core.logging import redact_secrets
+from app.infrastructure.queue import artifact_cleanup as artifact_cleanup_queue
+from app.modules.audit.cleanup import ArtifactCleanupRepository
 from app.modules.audit.service import AuditAction, AuditService
 from app.modules.projects.repository import ProjectRepository
 from app.modules.reporting.csv_export import (
@@ -171,13 +176,24 @@ def _collapse_provenance_int_or_str(values: list[int | None]) -> int | str | Non
     return "MIXED"
 
 
+_logger = logging.getLogger(__name__)
+_UNSET = object()
+
+
 class ReportingService:
-    def __init__(self, db: Session, *, artifact_dir: str | None = None) -> None:
+    def __init__(
+        self,
+        db: Session,
+        *,
+        artifact_dir: str | None = None,
+        enqueue_cleanup_fn: Callable[[list[uuid.UUID]], Any] | None | object = _UNSET,
+    ) -> None:
         self.db = db
         self.repo = ReportingRepository(db)
         self.projects = ProjectRepository(db)
         self.audit = AuditService(db)
         self.artifact_dir = artifact_dir if artifact_dir is not None else get_settings().artifact_dir
+        self._enqueue_cleanup_fn = enqueue_cleanup_fn
 
     def _require_project(self, owner_id: uuid.UUID, project_id: uuid.UUID) -> None:
         if self.projects.get(owner_id, project_id) is None:
@@ -244,6 +260,7 @@ class ReportingService:
         syn = _metric_display(run.syntax_validity_state, run.syntax_validity_value)
         return ReportRunItemOutput(
             id=run.id,
+            generation_run_id=run.generation_run_id,
             project_id=run.project_id,
             snapshot_id=run.snapshot_id,
             snapshot_sha256=run.snapshot_sha256,
@@ -253,6 +270,12 @@ class ReportingService:
             dataset_id=run.dataset_id,
             dataset_name=redact_secrets(run.dataset_name) if run.dataset_name else None,
             dataset_sha256=run.dataset_sha256,
+            dataset_revision=run.dataset_revision,
+            frozen_selected_rows=(
+                list(run.frozen_selected_rows) if run.frozen_selected_rows is not None else None
+            ),
+            frozen_parameters=dict(run.frozen_parameters) if run.frozen_parameters is not None else None,
+            condition_key=run.condition_key,
             suite_name=redact_secrets(run.suite_name),
             function_name=run.function_name,
             provider=run.provider,
@@ -361,6 +384,8 @@ class ReportingService:
         cls,
         runs: list[UnifiedRunView],
         comparability: ComparabilityOutput,
+        *,
+        baseline_strategy: str = "L1",
     ) -> list[StrategyComparisonRowOutput]:
         buckets: dict[tuple[str, str, str], list[UnifiedRunView]] = {}
         for r in runs:
@@ -427,15 +452,16 @@ class ReportingService:
                 )
             )
 
-        # Compute deltas relative to matching model's L1 row (or first L1 row if single baseline)
-        l1_by_model = {
-            (row.provider, row.model): row for row in prelim if row.strategy == "L1"
+        # Compute deltas relative to matching model's baseline row (or first baseline row if single baseline)
+        norm_base = _normalize_strategy_code(baseline_strategy)
+        base_by_model = {
+            (row.provider, row.model): row for row in prelim if row.strategy == norm_base
         }
-        first_l1 = next((row for row in prelim if row.strategy == "L1"), None)
+        first_base = next((row for row in prelim if row.strategy == norm_base), None)
 
         final_rows: list[StrategyComparisonRowOutput] = []
         for row in prelim:
-            base = l1_by_model.get((row.provider, row.model)) or first_l1
+            base = base_by_model.get((row.provider, row.model)) or first_base
             cov_delta: float | Literal["N/A"] = "N/A"
             mut_delta: float | Literal["N/A"] = "N/A"
             if base is not None:
@@ -575,7 +601,7 @@ class ReportingService:
             if norm_strategy != "ALL" and _normalize_strategy_code(r.strategy) != norm_strategy:
                 continue
 
-            if norm_model is not None and norm_model not in r.model.lower():
+            if norm_model is not None and r.model.strip().lower() != norm_model:
                 continue
 
             if norm_quality != "ALL":
@@ -736,10 +762,91 @@ class ReportingService:
         return serialize_csv_rows(RUNS_CSV_HEADERS, rows)
 
     def export_strategy_comparison_csv(
-        self, owner_id: uuid.UUID, project_id: uuid.UUID
+        self,
+        owner_id: uuid.UUID,
+        project_id: uuid.UUID,
+        *,
+        snapshot_id: uuid.UUID | None = None,
+        experiment_id: uuid.UUID | None = None,
+        snapshot_ids: list[uuid.UUID] | None = None,
+        model: str | None = None,
+        baseline_strategy: str | None = None,
+        strategies: list[str] | None = None,
     ) -> str:
-        summary = self.get_summary(owner_id, project_id)
-        reasons_joined = "; ".join(summary.comparability.reasons)
+        self._require_project(owner_id, project_id)
+        valid_strategies = {"L1", "L2", "L3", "L4", "L5"}
+
+        if experiment_id is not None and not self.repo.experiment_exists(project_id, experiment_id):
+            raise AppError(ErrorCode.NOT_FOUND, "Experiment not found")
+        if snapshot_id is not None and not self.repo.snapshots_exist(project_id, [snapshot_id]):
+            raise AppError(ErrorCode.NOT_FOUND, "Snapshot not found")
+        unique_snapshot_ids: list[uuid.UUID] | None = None
+        if snapshot_ids is not None:
+            unique_snapshot_ids = list(dict.fromkeys(snapshot_ids))
+            if unique_snapshot_ids and not self.repo.snapshots_exist(
+                project_id, unique_snapshot_ids
+            ):
+                raise AppError(ErrorCode.NOT_FOUND, "Snapshot not found")
+
+        norm_baseline = (
+            _normalize_strategy_code(baseline_strategy)
+            if baseline_strategy and baseline_strategy.strip()
+            else "L1"
+        )
+        if norm_baseline not in valid_strategies:
+            raise AppError(
+                ErrorCode.INPUT_INVALID,
+                f"Unsupported baseline_strategy: {baseline_strategy!r}",
+                {"baseline_strategy": "Must be one of L1, L2, L3, L4, L5"},
+            )
+
+        allowed_strategies: set[str] | None = None
+        if strategies is not None:
+            tokens = [
+                _normalize_strategy_code(part)
+                for raw in strategies
+                for part in raw.split(",")
+                if part.strip()
+            ]
+            if not tokens and len(strategies) == 0:
+                allowed_strategies = set()
+            elif tokens and "ALL" not in tokens:
+                invalid = [t for t in tokens if t not in valid_strategies]
+                if invalid:
+                    raise AppError(
+                        ErrorCode.INPUT_INVALID,
+                        f"Unsupported strategies filter: {invalid[0]!r}",
+                        {"strategies": "Must contain only L1, L2, L3, L4, L5"},
+                    )
+                allowed_strategies = set(tokens)
+
+        runs = self.repo.list_unified_runs(project_id)
+        if experiment_id is not None:
+            runs = [r for r in runs if r.experiment_id == experiment_id]
+        if snapshot_id is not None:
+            runs = [r for r in runs if r.snapshot_id == snapshot_id]
+        if unique_snapshot_ids is not None:
+            snap_set = set(unique_snapshot_ids)
+            runs = [r for r in runs if r.snapshot_id is not None and r.snapshot_id in snap_set]
+
+        norm_model = (
+            model.strip().lower()
+            if model and model.strip() and model.strip().upper() != "ALL"
+            else None
+        )
+        if norm_model is not None:
+            runs = [r for r in runs if r.model.strip().lower() == norm_model]
+
+        comparability = self._compute_comparability(runs)
+        matrix = self._build_strategy_comparison(
+            runs,
+            comparability,
+            baseline_strategy=norm_baseline,
+        )
+        if allowed_strategies is not None:
+            matrix = [item for item in matrix if item.strategy in allowed_strategies]
+
+        reasons_joined = "; ".join(comparability.reasons)
         rows = [
             [
                 str(project_id),
@@ -765,7 +872,7 @@ class ReportingService:
                 item.comparability_status,
                 reasons_joined,
             ]
-            for item in summary.strategy_comparison
+            for item in matrix
         ]
         return serialize_csv_rows(STRATEGY_COMPARISON_CSV_HEADERS, rows)
 
@@ -786,17 +893,51 @@ class ReportingService:
                 {"status": active[0]},
             )
 
-        # Validate ALL referenced artifact paths BEFORE mutating DB or unlinking files
-        safe_targets = [
-            resolve_safe_artifact_path(self.artifact_dir, rel) for rel in relpaths
-        ]
-        for resolved in safe_targets:
-            if resolved.exists() and resolved.is_file():
-                resolved.unlink()
+        # Validate ALL referenced artifact paths BEFORE mutating DB or enqueueing cleanup
+        effective_dir = Path(str(self.artifact_dir))
+        if effective_dir.is_symlink():
+            raise AppError(ErrorCode.ACCESS_DENIED, "Symlinked artifact_dir root is forbidden")
+        artifact_root = effective_dir.resolve()
+        project_prefix = f"{project_id}/"
+        for rel in relpaths:
+            resolved = resolve_safe_artifact_path(artifact_root, rel)
+            raw_parts = Path(rel).parts
+            if (
+                not rel.startswith(project_prefix)
+                or not raw_parts
+                or raw_parts[0] != str(project_id)
+                or not resolved.is_relative_to(artifact_root / str(project_id))
+            ):
+                raise AppError(ErrorCode.ACCESS_DENIED, "Artifact path escapes project root")
 
+        enqueue_result = ArtifactCleanupRepository(self.db).enqueue_paths(
+            project_id,
+            relpaths,
+            reason="run_deleted",
+            run_id=run_id,
+        )
         self.repo.delete_run_records(project_id, run_id)
         self.audit.record(AuditAction.REPORT_RESULT_DELETED, owner_id)
-        self.db.commit()
+        try:
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+
+        if enqueue_result.dispatch_ids and self._enqueue_cleanup_fn is not None:
+            dispatch_fn = (
+                artifact_cleanup_queue.enqueue_artifact_cleanup
+                if self._enqueue_cleanup_fn is _UNSET
+                else self._enqueue_cleanup_fn
+            )
+            try:
+                dispatch_fn(enqueue_result.dispatch_ids)  # type: ignore[operator]
+            except Exception as exc:  # noqa: BLE001 — durable outbox already committed; Beat sweep recovers
+                _logger.warning(
+                    "Post-commit artifact cleanup dispatch failed for project %s: %s",
+                    project_id,
+                    redact_secrets(f"{type(exc).__name__}: {exc}"),
+                )
 
         remaining = self.repo.list_unified_runs(project_id)
         return self._compute_summary_from_runs(project_id, remaining)

@@ -1,12 +1,15 @@
+import json
 import uuid
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
+from starlette.responses import JSONResponse
 
 from app.infrastructure.database.base import Base
 from app.modules.auth.models import User
-from app.modules.datasets.models import Dataset  # noqa: F401 - register tables
+from app.modules.datasets.constants import MAX_JSON_NESTING_DEPTH
+from app.modules.datasets.models import Dataset, DatasetVersion  # noqa: F401 - register tables
 from app.modules.datasets.service import DatasetService, validate_rows
 from app.modules.projects.service import ProjectService
 from app.modules.sources.models import Source  # noqa: F401 - register tables
@@ -183,3 +186,256 @@ def test_link_to_different_reference_drops_no_longer_valid_selection(services):
     assert selected.selected_rows == [2, 3]
     assert relinked.rows[1]["status"] == "invalid"
     assert relinked.selected_rows == [2]
+
+
+@pytest.mark.parametrize("field", ["expected_output", "input_data"])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        r'"\ud800"',
+        r'"\udfff"',
+        r'["ok", "\ud800"]',
+        r'{"nested": {"deep": ["\udc00"]}}',
+        r'{"\ud800": "val"}',
+        r'{"outer": {"\udfff": [1, 2]}}',
+        r'"\ud83d\ude00\ud800"',
+        r'"\ude00\ud83d"',
+    ],
+)
+def test_nested_lone_surrogates_in_json_fields_mark_row_invalid_and_serialize_cleanly(
+    field, payload
+):
+    result = validate_rows(
+        [
+            {
+                "row_number": 2,
+                "function_name": "f",
+                "python_source": "def f(): return 0",
+                field: payload,
+            }
+        ]
+    )
+    row = result[0]
+    assert row["status"] == "invalid"
+    assert f"{field} must be valid JSON" in row["reasons"]
+    assert row[field] is None
+    if field == "expected_output":
+        assert row["expected_output_provenance"] is None
+    assert JSONResponse(content=result).status_code == 200
+
+
+def test_valid_vietnamese_emoji_and_surrogate_pairs_are_preserved():
+    rows = validate_rows(
+        [
+            {
+                "row_number": 2,
+                "task_id": "VN-01",
+                "function_name": "chao",
+                "task_title": "Kiểm tra Tiếng Việt 😀",
+                "description": "Các ký tự: ă, â, đ, ê, ô, ơ, ư và emoji 🚀",
+                "difficulty": "dễ",
+                "python_source": "def chao():\n    # Tiếng Việt 🇻🇳\n    return '😀'\n",
+                "expected_output": r'"Xin chào \ud83d\ude00 \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67"',
+                "input_data": r'{"khóa": "Tiếng Việt", "\ud83d\udd11": "\ud83c\uddfb\ud83c\uddf3"}',
+            }
+        ]
+    )
+    row = rows[0]
+    assert row["status"] == "valid"
+    assert row["task_title"] == "Kiểm tra Tiếng Việt 😀"
+    assert row["description"] == "Các ký tự: ă, â, đ, ê, ô, ơ, ư và emoji 🚀"
+    assert row["difficulty"] == "dễ"
+    assert row["expected_output"] == "Xin chào 😀 👨‍👩‍👧"
+    assert row["input_data"] == {"khóa": "Tiếng Việt", "🔑": "🇻🇳"}
+    assert JSONResponse(content=rows).status_code == 200
+
+
+def test_mixed_dataset_rows_preserve_valid_and_isolate_surrogate_and_nonfinite_rows():
+    rows = validate_rows(
+        [
+            {
+                "row_number": 2,
+                "task_id": "T1",
+                "function_name": "valid_fn",
+                "python_source": "def valid_fn(): return 1",
+                "expected_output": '"Tiếng Việt 😀"',
+                "input_data": '{"ok": true}',
+            },
+            {
+                "row_number": 3,
+                "task_id": "T2",
+                "function_name": "surrogate_fn",
+                "python_source": "def surrogate_fn(): return 2",
+                "expected_output": r'{"\ud800": 1}',
+            },
+            {
+                "row_number": 4,
+                "task_id": "T3",
+                "function_name": "nan_fn",
+                "python_source": "def nan_fn(): return 3",
+                "input_data": '{"x": Infinity}',
+            },
+        ]
+    )
+    assert [r["status"] for r in rows] == ["valid", "invalid", "invalid"]
+    assert rows[0]["expected_output"] == "Tiếng Việt 😀"
+    assert rows[1]["expected_output"] is None
+    assert "expected_output must be valid JSON" in rows[1]["reasons"]
+    assert rows[2]["input_data"] is None
+    assert "input_data must be valid JSON" in rows[2]["reasons"]
+    assert JSONResponse(content=rows).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "bad_row",
+    [
+        {"row_number": 2, "function_name": "f\ud800", "python_source": "def f(): pass"},
+        {"row_number": 2, "task_id": "T\ud800", "function_name": "f", "python_source": "def f(): pass"},
+        {"row_number": 2, "function_name": "f", "description": "bad \ud800", "python_source": "def f(): pass"},
+        {"row_number": 2, "function_name": "f", "task_title": "bad \udfff", "python_source": "def f(): pass"},
+        {"row_number": 2, "function_name": "f", "difficulty": "\udc00", "python_source": "def f(): pass"},
+        {"row_number": 2, "function_name": "f", "python_source": "def f(): return '\ud800'"},
+    ],
+)
+def test_validate_rows_sanitizes_top_level_surrogates_without_raising(bad_row):
+    result = validate_rows([bad_row])
+    assert result[0]["status"] == "invalid"
+    assert JSONResponse(content=result).status_code == 200
+
+
+def test_validate_rows_rejects_surrogate_reference_code_without_raising():
+    result = validate_rows(
+        [{"row_number": 2, "function_name": "f"}],
+        reference_code="def f(): return '\ud800'\n",
+        reference_sha256="deadbeef",
+    )
+    assert result[0]["status"] == "invalid"
+    assert result[0]["source_sha256"] is None
+    assert "reference_code must be valid UTF-8" in result[0]["reasons"]
+    assert JSONResponse(content=result).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "bad_rows",
+    [
+        [{"row_number": 2, "function_name": "f", "description": "\ud800"}],
+        [{"row_number": 2, "function_name": "f", "python_source": "def f(): return '\ud800'"}],
+        [{"row_number": 2, "function_name": "f", "expected_output": {"\ud800": 1}}],
+        [{"row_number": 2, "function_name": "f", "expected_output": float("nan")}],
+    ],
+)
+def test_dataset_service_create_rejects_raw_surrogates_with_zero_db_commits(services, bad_rows):
+    datasets, _, owner_id, _, project_id = services
+    with pytest.raises(ValueError):
+        datasets.create(owner_id, project_id, bad_rows)
+    assert datasets.db.scalars(select(Dataset)).all() == []
+    assert datasets.db.scalars(select(DatasetVersion)).all() == []
+
+
+def test_dataset_service_create_persists_clean_utf8_when_nested_json_has_surrogate(services):
+    datasets, _, owner_id, _, project_id = services
+    version = datasets.create(
+        owner_id,
+        project_id,
+        [
+            {
+                "row_number": 2,
+                "function_name": "f",
+                "python_source": "def f(): return 1",
+                "expected_output": '"Tiếng Việt 😀"',
+            },
+            {
+                "row_number": 3,
+                "function_name": "g",
+                "python_source": "def g(): return 2",
+                "expected_output": r'"\ud800"',
+                "input_data": r'{"\udfff": [1]}',
+            },
+        ],
+    )
+    assert version.rows[0]["status"] == "valid"
+    assert version.rows[0]["expected_output"] == "Tiếng Việt 😀"
+    assert version.rows[1]["status"] == "invalid"
+    assert version.rows[1]["expected_output"] is None
+    assert version.rows[1]["input_data"] is None
+    json.dumps(version.rows, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    json.dumps(version.input_rows, ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+@pytest.mark.parametrize("field", ["expected_output", "input_data"])
+@pytest.mark.parametrize("depth", [100, MAX_JSON_NESTING_DEPTH])
+def test_validate_rows_accepts_nested_json_within_depth_limit(field, depth):
+    nested_list = "[" * depth + "1" + "]" * depth
+    nested_dict = '{"k":' * depth + "1" + "}" * depth
+    for payload in (nested_list, nested_dict):
+        result = validate_rows(
+            [
+                {
+                    "row_number": 2,
+                    "function_name": "f",
+                    "python_source": "def f(): return 1",
+                    field: payload,
+                }
+            ]
+        )
+        assert result[0]["status"] == "valid"
+        assert result[0][field] is not None
+        assert JSONResponse(content=result).status_code == 200
+
+
+@pytest.mark.parametrize("field", ["expected_output", "input_data"])
+@pytest.mark.parametrize("depth", [MAX_JSON_NESTING_DEPTH + 1, 255])
+def test_validate_rows_rejects_excessive_json_nesting_depth(field, depth):
+    nested_list = "[" * depth + "1" + "]" * depth
+    nested_dict = '{"k":' * depth + "1" + "}" * depth
+    for payload in (nested_list, nested_dict):
+        result = validate_rows(
+            [
+                {
+                    "row_number": 2,
+                    "function_name": "f",
+                    "python_source": "def f(): return 1",
+                    field: payload,
+                }
+            ]
+        )
+        assert result[0]["status"] == "invalid"
+        assert result[0][field] is None
+        assert f"{field} must be valid JSON" in result[0]["reasons"]
+        assert JSONResponse(content=result).status_code == 200
+
+
+def test_dataset_service_create_handles_max_depth_and_rejects_cyclic_or_overdeep_objects(services):
+    datasets, _, owner_id, _, project_id = services
+    at_limit = "[" * MAX_JSON_NESTING_DEPTH + "1" + "]" * MAX_JSON_NESTING_DEPTH
+    version = datasets.create(
+        owner_id,
+        project_id,
+        [
+            {
+                "row_number": 2,
+                "function_name": "f",
+                "python_source": "def f(): return 1",
+                "expected_output": at_limit,
+            }
+        ],
+    )
+    assert version.rows[0]["status"] == "valid"
+
+    cyclic: list = []
+    cyclic.append(cyclic)
+    deep_obj: object = 1
+    for _ in range(255):
+        deep_obj = [deep_obj]
+
+    for bad_val in (cyclic, deep_obj):
+        before_ds = len(datasets.db.scalars(select(Dataset)).all())
+        before_dv = len(datasets.db.scalars(select(DatasetVersion)).all())
+        with pytest.raises(ValueError):
+            datasets.create(
+                owner_id,
+                project_id,
+                [{"row_number": 2, "function_name": "f", "expected_output": bad_val}],
+            )
+        assert len(datasets.db.scalars(select(Dataset)).all()) == before_ds
+        assert len(datasets.db.scalars(select(DatasetVersion)).all()) == before_dv

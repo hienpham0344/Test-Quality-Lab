@@ -3,7 +3,7 @@ import { useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
 import { PythonEditor } from '../../components/sources/PythonEditor'
-import { AuthApiError, createPythonSource, getPythonSource, listPythonSources } from '../../services/api'
+import { AuthApiError, createPythonSource, getPythonSource, listPythonSources, withSessionRefresh } from '../../services/api'
 import { UploadedFiles, useUploadedFiles } from './UploadedFiles'
 
 const MAX_BYTES = 1024 * 1024
@@ -13,7 +13,7 @@ const formatSize = (size) => size >= 1024 * 1024
 const editorPanel = 'min-w-0 rounded-xl border border-slate-800 bg-slate-900'
 const action = 'inline-flex min-h-10 items-center gap-2 rounded-lg px-3 text-sm focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-50'
 
-function PythonUploadPanel({ session, onExpire, projectId }) {
+function PythonUploadPanel({ session, onExpire, onRefresh, projectId }) {
   const [draft, setDraft] = useState('')
   const [queue, setQueue] = useState([])
   const [active, setActive] = useState(null)
@@ -23,7 +23,8 @@ function PythonUploadPanel({ session, onExpire, projectId }) {
   const [notice, setNotice] = useState('')
   const [savedSources, setSavedSources] = useState([])
   const nextFileId = useRef(0)
-  const registry = useUploadedFiles(listPythonSources, session, projectId, onExpire)
+  const submittingRef = useRef(false)
+  const registry = useUploadedFiles(listPythonSources, session, projectId, onExpire, onRefresh)
   const item = queue.find(({ id }) => id === active)
   const code = opened?.code ?? item?.code ?? draft
   const bytes = new TextEncoder().encode(code).length
@@ -76,7 +77,8 @@ function PythonUploadPanel({ session, onExpire, projectId }) {
 
   async function handleSubmit(event) {
     event.preventDefault()
-    if (busy || opened || (!item && (!bytes || bytes > MAX_BYTES))) return
+    if (busy || submittingRef.current || opened || (!item && (!bytes || bytes > MAX_BYTES))) return
+    submittingRef.current = true
     setBusy('Validating…')
     setError('')
     setNotice('')
@@ -84,19 +86,31 @@ function PythonUploadPanel({ session, onExpire, projectId }) {
     const savedIds = new Set()
     const saved = []
     let firstFailed = null
+    let batchSession = session
     try {
       for (const entry of batch) {
+        let attemptedSession = batchSession
+        const refreshSession = onRefresh && (async (staleSession) => {
+          const refreshed = await onRefresh(staleSession)
+          if (refreshed?.accessToken) {
+            attemptedSession = refreshed
+            batchSession = refreshed
+          }
+          return refreshed
+        })
         try {
           if (!entry.code.trim()) throw new Error('Python source is empty.')
           if (new TextEncoder().encode(entry.code).length > MAX_BYTES) throw new Error('Source exceeds the 1 MB limit.')
-          const result = await createPythonSource(session.accessToken, projectId, entry.code)
+          const result = await withSessionRefresh(batchSession, refreshSession, (token) =>
+            createPythonSource(token, projectId, entry.code)
+          )
           const file = { id: result.source_id, filename: entry.name, current_revision: result.revision, updated_at: result.created_at, functions: result.functions }
           registry.addFile(file)
           saved.push(file)
           savedIds.add(entry.id)
         } catch (err) {
           if (err instanceof AuthApiError && err.status === 401) {
-            onExpire(session)
+            onExpire?.(attemptedSession)
             break
           }
           if (entry.id) {
@@ -106,6 +120,7 @@ function PythonUploadPanel({ session, onExpire, projectId }) {
         }
       }
     } finally {
+      submittingRef.current = false
       setQueue((current) => current.filter(({ id }) => !savedIds.has(id)))
       if (item) setActive(firstFailed)
       if (savedIds.has(null)) setDraft('')
@@ -116,16 +131,27 @@ function PythonUploadPanel({ session, onExpire, projectId }) {
   }
 
   async function openFile(file) {
+    if (busy || submittingRef.current) return
+    submittingRef.current = true
     setBusy('Loading source…')
     setError('')
     setNotice('')
+    let attemptedSession = session
+    const refreshSession = onRefresh && (async (staleSession) => {
+      const refreshed = await onRefresh(staleSession)
+      if (refreshed?.accessToken) attemptedSession = refreshed
+      return refreshed
+    })
     try {
-      const result = await getPythonSource(session.accessToken, projectId, file)
+      const result = await withSessionRefresh(session, refreshSession, (token) =>
+        getPythonSource(token, projectId, file)
+      )
       setOpened({ ...file, code: result.code, functions: result.functions })
     } catch (err) {
-      if (err instanceof AuthApiError && err.status === 401) onExpire(session)
+      if (err instanceof AuthApiError && err.status === 401) onExpire?.(attemptedSession)
       else setError(err.message)
     } finally {
+      submittingRef.current = false
       setBusy('')
     }
   }
@@ -210,7 +236,7 @@ function PythonUploadPanel({ session, onExpire, projectId }) {
   )
 }
 
-export function PythonSourcePage({ session, onExpire }) {
+export function PythonSourcePage({ session, onExpire, onRefresh }) {
   const { projectId } = useParams()
   const title = 'Python source'
 
@@ -218,7 +244,7 @@ export function PythonSourcePage({ session, onExpire }) {
     <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
       <ProjectPageHeader projectId={projectId} title={title}
         description="Add the Python code you want tests for. Saving checks the syntax and finds the functions that experiments can target. Code is never run here." />
-      <PythonUploadPanel key={projectId} session={session} onExpire={onExpire} projectId={projectId} />
+      <PythonUploadPanel key={projectId} session={session} onExpire={onExpire} onRefresh={onRefresh} projectId={projectId} />
     </section>
   )
 }
