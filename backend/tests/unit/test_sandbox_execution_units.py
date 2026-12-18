@@ -275,6 +275,10 @@ def test_logs_are_redacted_masked_and_capped():
     assert logs[0]["level"] == "PASS" and logs[-1] == {"stream": "stderr", "level": "FAIL", "message": "Traceback Error"}
     capped = sanitize_logs("y" * 100 + "\n" + "z" * 100, "", limit_bytes=150)
     assert capped[-1]["message"] == "[log truncated at 1 MiB]" and len(capped) == 2
+    assert sum(len(entry["message"].encode("utf-8")) + 1 for entry in capped) <= 150
+    tight_capped = sanitize_logs("y" * 140 + "\n" + "z" * 100, "", limit_bytes=150)
+    assert tight_capped[-1]["message"] == "[log truncated at 1 MiB]"
+    assert sum(len(entry["message"].encode("utf-8")) + 1 for entry in tight_capped) <= 150
 
 
 # ------------------------------------------------------------------ #48 oracle
@@ -317,12 +321,70 @@ def test_oracle_without_reference_run_never_invents_expected_values():
     sources = [r["source"] for r in result["rows"]]
     assert sources == ["DATASET_UNVERIFIED"] * 3 + ["UNAVAILABLE"] * 2
     assert all(not r["verified"] for r in result["rows"])
+    assert all(not r["usable"] and not r["is_ground_truth"] for r in result["rows"])
     assert result["reference_run"] is False
+
+
+def test_oracle_preserves_json_null_distinct_from_missing_or_blank():
+    rows = [
+        {
+            "row_number": 10,
+            "task_id": "null-parsed",
+            "function_name": "noop",
+            "input_data": "[]",
+            "expected_output": None,
+            "expected_output_provenance": "csv",
+        },
+        {
+            "row_number": 11,
+            "task_id": "null-string",
+            "function_name": "noop",
+            "input_data": "[]",
+            "expected_output": "null",
+            "expected_output_provenance": "csv",
+        },
+        {
+            "row_number": 12,
+            "task_id": "missing-none",
+            "function_name": "noop",
+            "input_data": "[]",
+            "expected_output": None,
+            "expected_output_provenance": None,
+        },
+    ]
+    unverified = resolve_rows(
+        rows,
+        references=None,
+        dataset_id="ds",
+        dataset_revision=1,
+        dataset_sha256="d" * 64,
+        reference_source_sha256="s" * 64,
+    )
+    by_row = {r["row_number"]: r for r in unverified["rows"]}
+    assert by_row[10]["source"] == "DATASET_UNVERIFIED"
+    assert by_row[10]["expected_output"] == "null"
+    assert by_row[10]["usable"] is False and by_row[10]["is_ground_truth"] is False
+    assert by_row[11]["source"] == "DATASET_UNVERIFIED" and by_row[11]["expected_output"] == "null"
+    assert by_row[12]["source"] == "UNAVAILABLE" and by_row[12]["expected_output"] is None
+
+    verified = resolve_rows(
+        rows,
+        references={10: ReferenceObservation(output="None"), 11: ReferenceObservation(output="0")},
+        dataset_id="ds",
+        dataset_revision=1,
+        dataset_sha256="d" * 64,
+        reference_source_sha256="s" * 64,
+    )
+    v_by_row = {r["row_number"]: r for r in verified["rows"]}
+    assert v_by_row[10]["source"] == "DATASET_VERIFIED"
+    assert v_by_row[10]["usable"] is True and v_by_row[10]["is_ground_truth"] is True
+    assert v_by_row[11]["source"] == "QUARANTINED" and v_by_row[11]["usable"] is False
 
 
 @pytest.mark.parametrize(("a", "b", "same"), [
     ("3", "3.0", True), ("0.1 + 0.2", "0.30000000000000004", False), ("0.30000000000000004", "0.3", True),
     ("'3'", "3", False), ("[1, 2]", "[1, 2]", True), ("True", "1", False), ("hello", "hello", True),
+    ("null", "None", True), ("null", "null", True), ("null", "0", False), ("null", "'null'", False),
 ])
 def test_outputs_match(a, b, same):
     assert outputs_match(a, b) is same

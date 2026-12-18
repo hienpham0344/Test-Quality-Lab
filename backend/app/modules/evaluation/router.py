@@ -49,6 +49,10 @@ def get_run_evaluation(
     "/snapshots/{snapshot_id}/generation-success",
     response_model=SnapshotGenerationSuccessOutput,
 )
+@router.post(
+    "/snapshots/{snapshot_id}/evaluate",
+    response_model=SnapshotGenerationSuccessOutput,
+)
 def compute_snapshot_generation_success(
     project_id: uuid.UUID,
     snapshot_id: uuid.UUID,

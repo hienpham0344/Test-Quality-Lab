@@ -1,39 +1,24 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-import sqlalchemy as sa
-from sqlalchemy import JSON, String, Text, Uuid, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import AppError, ErrorCode
 from app.modules.evaluation.eligibility import MetricOutcome
 from app.modules.evaluation.models import AssertionReview, MetricName, MetricRecord, RubricLabel
-from app.modules.experiments.models import ExperimentSnapshot
-
-_GENERATION_RUNS_TABLE = sa.table(
-    "generation_runs",
-    sa.column("id", Uuid(as_uuid=True)),
-    sa.column("project_id", Uuid(as_uuid=True)),
-    sa.column("snapshot_id", Uuid(as_uuid=True)),
-    sa.column("function_name", String),
-    sa.column("status", String),
-    sa.column("generated_code", Text),
-    sa.column("error_info", JSON),
-)
-
-_EXECUTIONS_TABLE = sa.table(
-    "executions",
-    sa.column("id", Uuid(as_uuid=True)),
-    sa.column("project_id", Uuid(as_uuid=True)),
-    sa.column("generation_run_id", Uuid(as_uuid=True)),
-    sa.column("source_sha256", String),
-)
+from app.modules.execution.models import Execution
+from app.modules.experiments.models import ExperimentSnapshot, ExperimentSnapshotRun
+from app.modules.generation.models import GenerationAttempt, GenerationRun
 
 
 class EvaluationRepository:
+    """Typed ORM repository for immutable append-only MetricRecord batches and AssertionReviews."""
+
     def __init__(self, db: Session) -> None:
         self.db = db
 
@@ -46,63 +31,180 @@ class EvaluationRepository:
         )
         return self.db.scalar(stmt)
 
-    def has_generation_runs_table(self) -> bool:
-        return bool(sa.inspect(self.db.connection()).has_table("generation_runs"))
+    def get_snapshot_run(self, snapshot_run_id: uuid.UUID) -> ExperimentSnapshotRun | None:
+        return self.db.get(ExperimentSnapshotRun, snapshot_run_id)
 
-    def has_executions_table(self) -> bool:
-        return bool(sa.inspect(self.db.connection()).has_table("executions"))
-
-    def lookup_execution(self, execution_id: uuid.UUID) -> dict[str, Any] | None:
-        if not self.has_executions_table():
-            return None
-        stmt = select(
-            _EXECUTIONS_TABLE.c.id,
-            _EXECUTIONS_TABLE.c.project_id,
-            _EXECUTIONS_TABLE.c.generation_run_id,
-            _EXECUTIONS_TABLE.c.source_sha256,
-        ).where(_EXECUTIONS_TABLE.c.id == execution_id)
-        row = self.db.execute(stmt).mappings().first()
-        return dict(row) if row is not None else None
-
-    def lookup_generation_run(self, run_id: uuid.UUID) -> dict[str, Any] | None:
-        if not self.has_generation_runs_table():
-            return None
-        stmt = select(
-            _GENERATION_RUNS_TABLE.c.id,
-            _GENERATION_RUNS_TABLE.c.project_id,
-            _GENERATION_RUNS_TABLE.c.snapshot_id,
-            _GENERATION_RUNS_TABLE.c.function_name,
-            _GENERATION_RUNS_TABLE.c.status,
-            _GENERATION_RUNS_TABLE.c.generated_code,
-            _GENERATION_RUNS_TABLE.c.error_info,
-        ).where(_GENERATION_RUNS_TABLE.c.id == run_id)
-        row = self.db.execute(stmt).mappings().first()
-        return dict(row) if row is not None else None
+    def get_generation_run(self, run_id: uuid.UUID) -> GenerationRun | None:
+        return self.db.get(GenerationRun, run_id)
 
     def list_generation_runs_for_snapshot(
         self, project_id: uuid.UUID, snapshot_id: uuid.UUID
-    ) -> list[dict[str, Any]]:
-        if not self.has_generation_runs_table():
-            return []
-        stmt = select(
-            _GENERATION_RUNS_TABLE.c.id,
-            _GENERATION_RUNS_TABLE.c.project_id,
-            _GENERATION_RUNS_TABLE.c.snapshot_id,
-            _GENERATION_RUNS_TABLE.c.function_name,
-            _GENERATION_RUNS_TABLE.c.status,
-            _GENERATION_RUNS_TABLE.c.generated_code,
-            _GENERATION_RUNS_TABLE.c.error_info,
-        ).where(
-            _GENERATION_RUNS_TABLE.c.project_id == project_id,
-            _GENERATION_RUNS_TABLE.c.snapshot_id == snapshot_id,
+    ) -> list[GenerationRun]:
+        stmt = (
+            select(GenerationRun)
+            .where(
+                GenerationRun.project_id == project_id,
+                GenerationRun.snapshot_id == snapshot_id,
+            )
+            .order_by(GenerationRun.ordinal.asc(), GenerationRun.created_at.asc())
         )
-        return [dict(row) for row in self.db.execute(stmt).mappings().all()]
+        return list(self.db.scalars(stmt))
+
+    def list_attempts_for_run(self, run_id: uuid.UUID) -> list[GenerationAttempt]:
+        stmt = (
+            select(GenerationAttempt)
+            .where(GenerationAttempt.run_id == run_id)
+            .order_by(GenerationAttempt.attempt_no.asc())
+        )
+        return list(self.db.scalars(stmt))
+
+    def list_attempts_for_runs(
+        self, run_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, list[GenerationAttempt]]:
+        if not run_ids:
+            return {}
+        stmt = (
+            select(GenerationAttempt)
+            .where(GenerationAttempt.run_id.in_(list(run_ids)))
+            .order_by(GenerationAttempt.run_id.asc(), GenerationAttempt.attempt_no.asc())
+        )
+        grouped: dict[uuid.UUID, list[GenerationAttempt]] = {rid: [] for rid in run_ids}
+        for attempt in self.db.scalars(stmt):
+            grouped.setdefault(attempt.run_id, []).append(attempt)
+        return grouped
+
+    def get_execution(self, execution_id: uuid.UUID) -> Execution | None:
+        return self.db.get(Execution, execution_id)
+
+    def list_executions_for_runs(
+        self, project_id: uuid.UUID, run_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, list[Execution]]:
+        if not run_ids:
+            return {}
+        stmt = (
+            select(Execution)
+            .where(
+                Execution.project_id == project_id,
+                Execution.generation_run_id.in_(list(run_ids)),
+            )
+            .order_by(Execution.created_at.desc(), Execution.id.desc())
+        )
+        grouped: dict[uuid.UUID, list[Execution]] = {rid: [] for rid in run_ids}
+        for ex in self.db.scalars(stmt):
+            if ex.generation_run_id is not None:
+                grouped.setdefault(ex.generation_run_id, []).append(ex)
+        return grouped
 
     def find_any_metric_for_run(self, run_id: uuid.UUID) -> MetricRecord | None:
         stmt = select(MetricRecord).where(MetricRecord.run_id == run_id).limit(1)
         return self.db.scalar(stmt)
 
-    def list_metrics_for_run(
+    def list_batch_by_evaluation_key(
+        self, project_id: uuid.UUID, evaluation_key: str
+    ) -> list[MetricRecord]:
+        stmt = (
+            select(MetricRecord)
+            .where(
+                MetricRecord.project_id == project_id,
+                MetricRecord.evaluation_key == evaluation_key,
+            )
+            .order_by(MetricRecord.metric_name.asc())
+        )
+        return list(self.db.scalars(stmt))
+
+    def insert_metric_batch(
+        self,
+        *,
+        project_id: uuid.UUID,
+        snapshot_id: uuid.UUID | None,
+        run_id: uuid.UUID | None,
+        execution_id: uuid.UUID | None,
+        evaluation_key: str,
+        source_sha256: str | None,
+        evaluated_at: datetime,
+        items: Sequence[tuple[MetricOutcome, dict[str, Any]]],
+    ) -> list[MetricRecord]:
+        """Append-only batch persistence keyed by deterministic evaluation_key (BR-03)."""
+        existing = self.list_batch_by_evaluation_key(project_id, evaluation_key)
+        if existing:
+            return existing
+
+        persisted: list[MetricRecord] = []
+        for outcome, provenance in items:
+            record = MetricRecord(
+                id=uuid.uuid4(),
+                project_id=project_id,
+                snapshot_id=snapshot_id,
+                run_id=run_id,
+                execution_id=execution_id,
+                evaluation_key=evaluation_key,
+                metric_name=outcome.metric_name.value,
+                state=outcome.state.value,
+                numeric_value=outcome.numeric_value,
+                numerator=outcome.numerator,
+                denominator=outcome.denominator,
+                reason=outcome.reason,
+                source_sha256=source_sha256,
+                details=dict(outcome.details),
+                provenance=provenance,
+                evaluated_at=evaluated_at,
+            )
+            self.db.add(record)
+            persisted.append(record)
+        self.db.flush()
+        return persisted
+
+    def get_latest_metrics_for_run(
+        self,
+        project_id: uuid.UUID,
+        run_id: uuid.UUID,
+        *,
+        execution_id: uuid.UUID | None = None,
+        strict_execution_filter: bool = False,
+    ) -> list[MetricRecord]:
+        """Return the latest immutable metric batch for run_id, strictly scoped by execution_id when requested."""
+        conditions = [
+            MetricRecord.project_id == project_id,
+            MetricRecord.run_id == run_id,
+        ]
+        if strict_execution_filter:
+            if execution_id is None:
+                conditions.append(MetricRecord.execution_id.is_(None))
+            else:
+                conditions.append(MetricRecord.execution_id == execution_id)
+
+        latest_stmt = (
+            select(MetricRecord)
+            .where(*conditions)
+            .order_by(MetricRecord.evaluated_at.desc(), MetricRecord.id.desc())
+            .limit(1)
+        )
+        head = self.db.scalar(latest_stmt)
+        if head is None:
+            return []
+
+        if head.evaluation_key is not None:
+            return self.list_batch_by_evaluation_key(project_id, head.evaluation_key)
+
+        # Legacy unkeyed records fallback (strictly within the same execution_id scope).
+        legacy_conditions = [
+            MetricRecord.project_id == project_id,
+            MetricRecord.run_id == run_id,
+            MetricRecord.evaluation_key.is_(None),
+        ]
+        if head.execution_id is None:
+            legacy_conditions.append(MetricRecord.execution_id.is_(None))
+        else:
+            legacy_conditions.append(MetricRecord.execution_id == head.execution_id)
+
+        stmt = (
+            select(MetricRecord)
+            .where(*legacy_conditions)
+            .order_by(MetricRecord.metric_name.asc())
+        )
+        return list(self.db.scalars(stmt))
+
+    def list_all_metrics_for_run(
         self, project_id: uuid.UUID, run_id: uuid.UUID
     ) -> list[MetricRecord]:
         stmt = (
@@ -111,69 +213,27 @@ class EvaluationRepository:
                 MetricRecord.project_id == project_id,
                 MetricRecord.run_id == run_id,
             )
-            .order_by(MetricRecord.metric_name.asc())
+            .order_by(MetricRecord.evaluated_at.asc(), MetricRecord.metric_name.asc())
         )
         return list(self.db.scalars(stmt))
 
-    def upsert_metric_record(
-        self,
-        *,
-        project_id: uuid.UUID,
-        snapshot_id: uuid.UUID | None,
-        run_id: uuid.UUID,
-        outcome: MetricOutcome,
-        source_sha256: str,
-        evaluated_at: datetime,
-        provenance: dict[str, Any] | None = None,
-    ) -> MetricRecord:
-        stmt = select(MetricRecord).where(
-            MetricRecord.run_id == run_id,
-            MetricRecord.metric_name == outcome.metric_name.value,
-        )
-        existing = self.db.scalar(stmt)
-        if existing is not None:
-            if existing.project_id != project_id:
-                raise AppError(ErrorCode.NOT_FOUND, "Evaluation run not found")
-            existing.snapshot_id = snapshot_id
-            existing.state = outcome.state.value
-            existing.numeric_value = outcome.numeric_value
-            existing.numerator = outcome.numerator
-            existing.denominator = outcome.denominator
-            existing.reason = outcome.reason
-            existing.source_sha256 = source_sha256
-            existing.details = dict(outcome.details)
-            existing.provenance = provenance
-            existing.evaluated_at = evaluated_at
-            return existing
-
-        record = MetricRecord(
-            id=uuid.uuid4(),
-            project_id=project_id,
-            snapshot_id=snapshot_id,
-            run_id=run_id,
-            metric_name=outcome.metric_name.value,
-            state=outcome.state.value,
-            numeric_value=outcome.numeric_value,
-            numerator=outcome.numerator,
-            denominator=outcome.denominator,
-            reason=outcome.reason,
-            source_sha256=source_sha256,
-            details=dict(outcome.details),
-            provenance=provenance,
-            evaluated_at=evaluated_at,
-        )
-        self.db.add(record)
-        return record
-
-    def list_snapshot_syntax_metrics(
+    def get_latest_snapshot_aggregate_metric(
         self, project_id: uuid.UUID, snapshot_id: uuid.UUID
-    ) -> list[MetricRecord]:
-        stmt = select(MetricRecord).where(
-            MetricRecord.project_id == project_id,
-            MetricRecord.snapshot_id == snapshot_id,
-            MetricRecord.metric_name == MetricName.SYNTAX_VALIDITY.value,
+    ) -> MetricRecord | None:
+        stmt = (
+            select(MetricRecord)
+            .where(
+                MetricRecord.project_id == project_id,
+                MetricRecord.snapshot_id == snapshot_id,
+                MetricRecord.run_id.is_(None),
+                MetricRecord.metric_name.in_(
+                    [MetricName.GENERATION_SUCCESS_RATE.value, MetricName.GENERATION_SUCCESS.value]
+                ),
+            )
+            .order_by(MetricRecord.evaluated_at.desc(), MetricRecord.id.desc())
+            .limit(1)
         )
-        return list(self.db.scalars(stmt))
+        return self.db.scalar(stmt)
 
     def find_any_review_for_run(self, run_id: uuid.UUID) -> AssertionReview | None:
         stmt = select(AssertionReview).where(AssertionReview.run_id == run_id).limit(1)

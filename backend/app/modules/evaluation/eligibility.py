@@ -24,6 +24,7 @@ class RunLifecycleStatus(StrEnum):
     QUEUED = "QUEUED"
     PENDING = "PENDING"
     RUNNING = "RUNNING"
+    PAUSED = "PAUSED"
     CANCELLING = "CANCELLING"
     CANCELLED = "CANCELLED"
     COMPLETED = "COMPLETED"
@@ -33,17 +34,22 @@ class RunLifecycleStatus(StrEnum):
 
 STATIC_METRICS: frozenset[MetricName] = frozenset(
     {
+        MetricName.STRUCTURAL_VALIDITY,
         MetricName.SYNTAX_VALIDITY,
         MetricName.ASSERTION_QUALITY,
+        MetricName.GENERATION_SUCCESS_RATE,
         MetricName.GENERATION_SUCCESS,
     }
 )
 
 DYNAMIC_RUNTIME_METRICS: frozenset[MetricName] = frozenset(
     {
+        MetricName.PYTEST_COLLECTION,
+        MetricName.RUNTIME_PASS_RATE,
         MetricName.LINE_COVERAGE,
         MetricName.BRANCH_COVERAGE,
         MetricName.MUTATION_SCORE,
+        MetricName.EXECUTION_DURATION,
     }
 )
 
@@ -52,6 +58,7 @@ _NON_ELIGIBLE_ACTIVE_OR_CANCELLED: frozenset[RunLifecycleStatus] = frozenset(
         RunLifecycleStatus.QUEUED,
         RunLifecycleStatus.PENDING,
         RunLifecycleStatus.RUNNING,
+        RunLifecycleStatus.PAUSED,
         RunLifecycleStatus.CANCELLING,
         RunLifecycleStatus.CANCELLED,
     }
@@ -107,6 +114,12 @@ class MetricOutcome:
             # Normalize -0.0 -> 0.0 and preserve 0.0 distinctly as float
             if as_float == 0.0:
                 as_float = 0.0
+            if (
+                self.metric_name != MetricName.EXECUTION_DURATION
+                and self.denominator is not None
+                and self.denominator <= 0
+            ):
+                raise ValueError("MEASURED ratio MetricOutcome requires a positive denominator")
             object.__setattr__(self, "numeric_value", as_float)
         else:
             if self.numeric_value is not None:
@@ -260,5 +273,249 @@ def score_line_coverage(
         numeric_value=pct,
         numerator=trace.covered_lines,
         denominator=trace.total_lines,
+        details={"unit": "percent", **details},
+    )
+
+
+@dataclass(frozen=True)
+class CollectionTracePayload:
+    """Verified pytest --collect-only evidence from internal sandbox runner."""
+
+    collected_count: int
+    collection_passed: bool = True
+    collected_nodeids: list[str] = field(default_factory=list)
+    runner_status: str = "COMPLETED"
+    error_message: str | None = None
+    tool_version: str | None = None
+    verified: bool = True
+
+
+@dataclass(frozen=True)
+class RuntimeExecutionPayload:
+    """Verified pytest case outcome counters from internal sandbox runner."""
+
+    passed: int
+    failed: int
+    error: int
+    skipped: int = 0
+    timeout: int = 0
+    runner_status: str = "COMPLETED"
+    error_message: str | None = None
+    tool_version: str | None = None
+    verified: bool = True
+
+
+@dataclass(frozen=True)
+class RunnerDurationPayload:
+    """Verified monotonic runner duration in milliseconds (never LLM latency or workspace prep)."""
+
+    duration_ms: int | None
+    runner_status: str = "COMPLETED"
+    error_message: str | None = None
+    verified: bool = True
+
+
+def score_pytest_collection(
+    *,
+    syntax_valid_artifacts: int,
+    trace: CollectionTracePayload | None = None,
+    execution_enabled: bool = False,
+    hash_mismatch_reason: str | None = None,
+) -> MetricOutcome:
+    """Appendix D #3: runner_collected_artifacts / syntax_valid_artifacts * 100 (never static AST)."""
+    if syntax_valid_artifacts < 0:
+        raise ValueError("syntax_valid_artifacts must be non-negative")
+    if hash_mismatch_reason:
+        return MetricOutcome(
+            metric_name=MetricName.PYTEST_COLLECTION,
+            state=MetricState.FAILED,
+            reason=hash_mismatch_reason,
+            details={"unit": "percent", "syntax_valid_artifacts": syntax_valid_artifacts},
+        )
+    if syntax_valid_artifacts == 0:
+        return MetricOutcome(
+            metric_name=MetricName.PYTEST_COLLECTION,
+            state=MetricState.NOT_APPLICABLE,
+            numerator=0,
+            denominator=0,
+            reason="No syntax-valid artifact available for pytest collection",
+            details={"unit": "percent", "syntax_valid_artifacts": 0},
+        )
+    if trace is None or not (execution_enabled or trace.verified):
+        return MetricOutcome(
+            metric_name=MetricName.PYTEST_COLLECTION,
+            state=MetricState.NOT_APPLICABLE,
+            reason=SANDBOX_DISABLE_REASON,
+            details={"unit": "percent", "syntax_valid_artifacts": syntax_valid_artifacts},
+        )
+    runner_state = trace.runner_status.strip().upper()
+    details = {
+        "unit": "percent",
+        "collected_count": trace.collected_count,
+        "collection_passed": trace.collection_passed,
+        "collected_nodeids": list(trace.collected_nodeids),
+        "syntax_valid_artifacts": syntax_valid_artifacts,
+    }
+    if runner_state == "TIMEOUT":
+        return MetricOutcome(
+            metric_name=MetricName.PYTEST_COLLECTION,
+            state=MetricState.TIMEOUT,
+            reason=trace.error_message or "Pytest collection runner timed out",
+            details=details,
+        )
+    if runner_state in {"FAILED", "ERROR"}:
+        return MetricOutcome(
+            metric_name=MetricName.PYTEST_COLLECTION,
+            state=MetricState.FAILED,
+            reason=trace.error_message or "Pytest collection runner failed",
+            details=details,
+        )
+    collected_artifacts = 1 if (trace.collection_passed and trace.collected_count > 0) else 0
+    if collected_artifacts > syntax_valid_artifacts:
+        collected_artifacts = syntax_valid_artifacts
+    pct = round((collected_artifacts / syntax_valid_artifacts) * 100.0, 2)
+    return MetricOutcome(
+        metric_name=MetricName.PYTEST_COLLECTION,
+        state=MetricState.MEASURED,
+        numeric_value=pct,
+        numerator=collected_artifacts,
+        denominator=syntax_valid_artifacts,
+        reason=(
+            None
+            if collected_artifacts == syntax_valid_artifacts
+            else (trace.error_message or "Pytest collection reported zero runnable test items")
+        ),
+        details=details,
+    )
+
+
+def score_runtime_pass_rate(
+    trace: RuntimeExecutionPayload | None = None,
+    *,
+    execution_enabled: bool = False,
+    hash_mismatch_reason: str | None = None,
+) -> MetricOutcome:
+    """Appendix D #4: Passed / (Passed + Failed + Error) * 100 (Skipped and Timeout excluded)."""
+    if hash_mismatch_reason:
+        return MetricOutcome(
+            metric_name=MetricName.RUNTIME_PASS_RATE,
+            state=MetricState.FAILED,
+            reason=hash_mismatch_reason,
+            details={"unit": "percent"},
+        )
+    if trace is None or not (execution_enabled or trace.verified):
+        return MetricOutcome(
+            metric_name=MetricName.RUNTIME_PASS_RATE,
+            state=MetricState.NOT_APPLICABLE,
+            reason=SANDBOX_DISABLE_REASON,
+            details={"unit": "percent"},
+        )
+    for field_name, val in (
+        ("passed", trace.passed),
+        ("failed", trace.failed),
+        ("error", trace.error),
+        ("skipped", trace.skipped),
+        ("timeout", trace.timeout),
+    ):
+        if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+            raise ValueError(f"Runtime count '{field_name}' must be a non-negative integer")
+
+    runner_state = trace.runner_status.strip().upper()
+    denominator = trace.passed + trace.failed + trace.error
+    details = {
+        "unit": "percent",
+        "passed": trace.passed,
+        "failed": trace.failed,
+        "error": trace.error,
+        "skipped": trace.skipped,
+        "timeout": trace.timeout,
+        "denominator": denominator,
+    }
+    if runner_state in {"FAILED", "ERROR"}:
+        return MetricOutcome(
+            metric_name=MetricName.RUNTIME_PASS_RATE,
+            state=MetricState.FAILED,
+            reason=trace.error_message or "Test runner failed before producing valid test outcomes",
+            details=details,
+        )
+    if runner_state == "TIMEOUT" or denominator == 0:
+        reason = (
+            trace.error_message
+            or (
+                "Suite timed out before completing valid test execution"
+                if runner_state == "TIMEOUT"
+                else "No completed Passed/Failed/Error test cases (Skipped and Timeout excluded)"
+            )
+        )
+        return MetricOutcome(
+            metric_name=MetricName.RUNTIME_PASS_RATE,
+            state=MetricState.NOT_APPLICABLE,
+            numerator=0,
+            denominator=0,
+            reason=reason,
+            details=details,
+        )
+    pct = round((trace.passed / denominator) * 100.0, 2)
+    return MetricOutcome(
+        metric_name=MetricName.RUNTIME_PASS_RATE,
+        state=MetricState.MEASURED,
+        numeric_value=pct,
+        numerator=trace.passed,
+        denominator=denominator,
+        details=details,
+    )
+
+
+def score_execution_duration(
+    trace: RunnerDurationPayload | None = None,
+    *,
+    execution_enabled: bool = False,
+    hash_mismatch_reason: str | None = None,
+) -> MetricOutcome:
+    """Appendix D #9: (runner_end - runner_start) in seconds (never queue time or LLM latency)."""
+    if hash_mismatch_reason:
+        return MetricOutcome(
+            metric_name=MetricName.EXECUTION_DURATION,
+            state=MetricState.FAILED,
+            reason=hash_mismatch_reason,
+            details={"unit": "seconds"},
+        )
+    if trace is None or not (execution_enabled or trace.verified):
+        return MetricOutcome(
+            metric_name=MetricName.EXECUTION_DURATION,
+            state=MetricState.NOT_APPLICABLE,
+            reason=SANDBOX_DISABLE_REASON,
+            details={"unit": "seconds"},
+        )
+    runner_state = trace.runner_status.strip().upper()
+    details = {"unit": "seconds", "duration_ms": trace.duration_ms}
+    if runner_state == "TIMEOUT":
+        return MetricOutcome(
+            metric_name=MetricName.EXECUTION_DURATION,
+            state=MetricState.TIMEOUT,
+            reason=trace.error_message or "Execution runner timed out",
+            details=details,
+        )
+    if runner_state in {"FAILED", "ERROR"}:
+        return MetricOutcome(
+            metric_name=MetricName.EXECUTION_DURATION,
+            state=MetricState.FAILED,
+            reason=trace.error_message or "Execution runner failed",
+            details=details,
+        )
+    if trace.duration_ms is None:
+        return MetricOutcome(
+            metric_name=MetricName.EXECUTION_DURATION,
+            state=MetricState.NOT_APPLICABLE,
+            reason="Runner execution timestamps are unavailable",
+            details=details,
+        )
+    if isinstance(trace.duration_ms, bool) or not isinstance(trace.duration_ms, int) or trace.duration_ms < 0:
+        raise ValueError(f"Invalid runner duration_ms: {trace.duration_ms!r}")
+    seconds = round(trace.duration_ms / 1000.0, 2)
+    return MetricOutcome(
+        metric_name=MetricName.EXECUTION_DURATION,
+        state=MetricState.MEASURED,
+        numeric_value=seconds,
         details=details,
     )

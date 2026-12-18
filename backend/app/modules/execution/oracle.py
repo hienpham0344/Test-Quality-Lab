@@ -29,7 +29,7 @@ class OracleSource(StrEnum):
 
 
 USABLE_SOURCES = frozenset(
-    {OracleSource.DATASET_VERIFIED, OracleSource.DATASET_UNVERIFIED, OracleSource.REFERENCE_OBSERVED}
+    {OracleSource.DATASET_VERIFIED, OracleSource.REFERENCE_OBSERVED}
 )
 
 
@@ -51,10 +51,20 @@ class OracleProvenance:
 
 
 def _literal(text: str) -> Any:
+    stripped = text.strip()
+    if stripped == "null":
+        return None
+    if stripped == "true":
+        return True
+    if stripped == "false":
+        return False
     try:
-        return ast.literal_eval(text.strip())
+        return ast.literal_eval(stripped)
     except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
-        return text.strip()
+        try:
+            return json.loads(stripped)
+        except (ValueError, TypeError, RecursionError):
+            return stripped
 
 
 def outputs_match(expected: str, observed: str) -> bool:
@@ -69,9 +79,11 @@ def outputs_match(expected: str, observed: str) -> bool:
     return bool(type(left) is type(right) and left == right)
 
 
-def _expected_text(raw: Any) -> str | None:
-    """Dataset rows keep expected_output as parsed JSON; None or blank means no expected value."""
+def _expected_text(raw: Any, *, provenance: Any = None, has_expected: bool = False) -> str | None:
+    """Dataset rows keep expected_output as parsed JSON; preserve explicit JSON null via provenance."""
     if raw is None:
+        if provenance is not None or has_expected:
+            return "null"
         return None
     if isinstance(raw, str):
         return raw.strip() or None
@@ -85,7 +97,11 @@ def resolve_oracle(
     provenance: OracleProvenance,
 ) -> dict[str, Any]:
     """One row's expected value with its source; QUARANTINED/UNAVAILABLE rows have no usable expected."""
-    expected = _expected_text(row.get("expected_output"))
+    expected = _expected_text(
+        row.get("expected_output"),
+        provenance=row.get("expected_output_provenance"),
+        has_expected=bool(row.get("has_expected_output")),
+    )
     observed = reference.output if reference is not None and reference.error is None else None
 
     if expected is not None:
@@ -122,7 +138,7 @@ def resolve_oracle(
         "reference_observed_output": observed,
         "source": source.value,
         "usable": source in USABLE_SOURCES,
-        "is_ground_truth": source in (OracleSource.DATASET_VERIFIED, OracleSource.DATASET_UNVERIFIED),
+        "is_ground_truth": source == OracleSource.DATASET_VERIFIED,
         "verified": source == OracleSource.DATASET_VERIFIED,
         "reason": reason,
         "provenance": {

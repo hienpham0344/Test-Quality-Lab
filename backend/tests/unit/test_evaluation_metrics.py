@@ -14,14 +14,20 @@ from app.modules.evaluation.assertions import (
 )
 from app.modules.evaluation.eligibility import (
     SANDBOX_DISABLE_REASON,
+    CollectionTracePayload,
     CoverageTracePayload,
     MetricOutcome,
     MetricState,
     RunLifecycleStatus,
+    RunnerDurationPayload,
+    RuntimeExecutionPayload,
     check_metric_eligibility,
+    score_execution_duration,
     score_line_coverage,
+    score_pytest_collection,
+    score_runtime_pass_rate,
 )
-from app.modules.evaluation.models import MetricName
+from app.modules.evaluation.models import MetricName, RubricLabel
 from app.modules.evaluation.mutation import (
     MutantStatus,
     MutationOperator,
@@ -31,7 +37,10 @@ from app.modules.evaluation.mutation import (
 )
 from app.modules.evaluation.validity import (
     extract_python_code,
+    is_response_structurally_valid,
     score_generation_success,
+    score_generation_success_rate,
+    score_structural_validity,
     score_syntax_validity,
     validate_generated_test_code,
 )
@@ -215,24 +224,36 @@ class TestStaticPythonValidityAndGenerationSuccess:
         assert analysis.is_valid is True
         assert analysis.extracted_from_fence is False
 
-    @pytest.mark.parametrize(
-        "invalid_code",
-        [
-            "",
-            "def test_broken(:\n    assert 1 == 1\n",
+    def test_syntax_validity_separates_pure_ast_parse_from_structure_and_target_linkage(
+        self,
+    ) -> None:
+        # Empty / missing artifact -> N/A (denominator = 0)
+        empty_outcome = score_syntax_validity(RunLifecycleStatus.COMPLETED, "")
+        assert empty_outcome.state == MetricState.NOT_APPLICABLE
+        assert empty_outcome.numeric_value is None
+
+        # Invalid Python syntax -> MEASURED 0.0%
+        broken_outcome = score_syntax_validity(
+            RunLifecycleStatus.COMPLETED, "def test_broken(:\n    assert 1 == 1\n"
+        )
+        assert broken_outcome.state == MetricState.MEASURED
+        assert broken_outcome.numeric_value == 0.0
+        assert broken_outcome.numerator == 0
+        assert broken_outcome.denominator == 1
+        assert broken_outcome.reason
+
+        # Valid Python syntax that fails structure_valid checks still scores 100.0% on pure syntax_validity
+        for valid_syntax_non_eligible in (
             "def helper_only(x):\n    return x + 1\n",
             "def test_pass_stub():\n    pass\n",
             "def test_ellipsis_stub():\n    '''Docstring only plus ellipsis.'''\n    ...\n",
             "def test_ok():\n    assert add(1, 2) == 3\n\ndef test_todo():\n    pass\n",
-        ],
-    )
-    def test_invalid_syntax_or_placeholder_test_bodies_score_zero(self, invalid_code: str) -> None:
-        outcome = score_syntax_validity(RunLifecycleStatus.COMPLETED, invalid_code)
-        assert outcome.state == MetricState.MEASURED
-        assert outcome.numeric_value == 0.0
-        assert outcome.numerator == 0
-        assert outcome.denominator == 1
-        assert outcome.reason
+        ):
+            outcome = score_syntax_validity(RunLifecycleStatus.COMPLETED, valid_syntax_non_eligible)
+            assert outcome.state == MetricState.MEASURED
+            assert outcome.numeric_value == 100.0
+            assert outcome.details["syntax_valid"] is True
+            assert outcome.details["structure_valid"] is False
 
     def test_target_function_call_verification(self) -> None:
         import_only = (
@@ -240,12 +261,19 @@ class TestStaticPythonValidityAndGenerationSuccess:
             "def test_unrelated():\n"
             "    assert 2 + 2 == 4\n"
         )
+        # validate_generated_test_code tracks target_referenced=False for static eligibility,
+        # while Appendix D syntax_validity stays 100.0% for pure ast.parse-valid Python!
+        analysis_missing = validate_generated_test_code(import_only, target_function="calculate_tax")
+        assert analysis_missing.is_valid is False
+        assert analysis_missing.syntax_valid is True
+        assert analysis_missing.target_referenced is False
+
         outcome_missing = score_syntax_validity(
             RunLifecycleStatus.COMPLETED, import_only, target_function="calculate_tax"
         )
         assert outcome_missing.state == MetricState.MEASURED
-        assert outcome_missing.numeric_value == 0.0
-        assert "calculate_tax" in (outcome_missing.reason or "")
+        assert outcome_missing.numeric_value == 100.0
+        assert outcome_missing.details["target_referenced"] is False
 
         attr_call = (
             "import target_module\n\n"
@@ -257,29 +285,138 @@ class TestStaticPythonValidityAndGenerationSuccess:
         )
         assert outcome_valid.state == MetricState.MEASURED
         assert outcome_valid.numeric_value == 100.0
+        assert outcome_valid.details["target_referenced"] is True
 
     def test_generation_success_batch_metric_preserves_zero_and_na(self) -> None:
-        na_none_evaluated = score_generation_success(
-            valid_runs=0, evaluated_runs=0, total_planned_runs=8
+        na_none_dispatched = score_generation_success(
+            valid_runs=0, evaluated_runs=0, total_planned_runs=10
         )
-        assert na_none_evaluated.state == MetricState.NOT_APPLICABLE
-        assert na_none_evaluated.numeric_value is None
+        assert na_none_dispatched.state == MetricState.NOT_APPLICABLE
+        assert na_none_dispatched.numeric_value is None
 
+        # 10 planned, 6 dispatched, 0 valid -> 0 / 6 = 0.0%
         zero_pct = score_generation_success(
-            valid_runs=0, evaluated_runs=4, total_planned_runs=8
+            valid_runs=0, evaluated_runs=6, total_planned_runs=10
         )
         assert zero_pct.state == MetricState.MEASURED
         assert zero_pct.numeric_value == 0.0
         assert zero_pct.numerator == 0
-        assert zero_pct.denominator == 8
+        assert zero_pct.denominator == 6
 
-        partial_pct = score_generation_success(
-            valid_runs=3, evaluated_runs=4, total_planned_runs=4
+        # 10 planned, 6 dispatched, 3 passing syntax + verified collection -> 3 / 6 = 50.0% (NOT 30%!)
+        partial_pct = score_generation_success_rate(
+            dispatched_calls=6, successful_calls=3, total_planned_runs=10
         )
         assert partial_pct.state == MetricState.MEASURED
-        assert partial_pct.numeric_value == 75.0
+        assert partial_pct.numeric_value == 50.0
         assert partial_pct.numerator == 3
-        assert partial_pct.denominator == 4
+        assert partial_pct.denominator == 6
+
+        # Unverified collection under SANDBOX_DISABLED -> N/A (never inferred from syntax!)
+        unverified = score_generation_success_rate(
+            dispatched_calls=6,
+            successful_calls=0,
+            unverified_syntax_valid_calls=3,
+            total_planned_runs=10,
+        )
+        assert unverified.state == MetricState.NOT_APPLICABLE
+        assert unverified.numeric_value is None
+        assert "collection" in (unverified.reason or "").lower()
+
+    def test_appendix_d_structural_collection_runtime_and_duration_scorers(self) -> None:
+        # 1. Structural validity
+        assert score_structural_validity(
+            received_responses=0, schema_valid_responses=0
+        ).state == MetricState.NOT_APPLICABLE
+        s_half = score_structural_validity(
+            received_responses=2, schema_valid_responses=1, schema_version="pytest-module/v1"
+        )
+        assert s_half.state == MetricState.MEASURED and s_half.numeric_value == 50.0
+        ok_prose, _, _ = is_response_structurally_valid("Sorry, I cannot write tests right now.")
+        assert ok_prose is False
+        ok_json, code_json, _ = is_response_structurally_valid(
+            '{"test_code": "def test_ok():\\n    assert 1 == 1\\n"}',
+            output_schema={
+                "type": "object",
+                "properties": {"test_code": {"type": "string"}},
+                "required": ["test_code"],
+            },
+        )
+        assert ok_json is True and code_json is not None
+
+        # 3. Pytest collection (fail-closed N/A without verified runner trace)
+        assert score_pytest_collection(syntax_valid_artifacts=1, trace=None).state == MetricState.NOT_APPLICABLE
+        assert score_pytest_collection(syntax_valid_artifacts=0, trace=None).state == MetricState.NOT_APPLICABLE
+        c_zero = score_pytest_collection(
+            syntax_valid_artifacts=1,
+            trace=CollectionTracePayload(collected_count=0, collection_passed=False),
+        )
+        assert c_zero.state == MetricState.MEASURED and c_zero.numeric_value == 0.0
+        c_ok = score_pytest_collection(
+            syntax_valid_artifacts=1,
+            trace=CollectionTracePayload(collected_count=3, collection_passed=True),
+        )
+        assert c_ok.state == MetricState.MEASURED and c_ok.numeric_value == 100.0
+        assert score_pytest_collection(
+            syntax_valid_artifacts=1,
+            trace=CollectionTracePayload(collected_count=0, runner_status="TIMEOUT"),
+        ).state == MetricState.TIMEOUT
+
+        # 4. Runtime pass rate: 1 Passed, 1 Failed, 1 Error, 1 Skipped, 1 Timeout -> 33.33%
+        r_33 = score_runtime_pass_rate(
+            RuntimeExecutionPayload(passed=1, failed=1, error=1, skipped=1, timeout=1)
+        )
+        assert r_33.state == MetricState.MEASURED and r_33.numeric_value == 33.33
+        assert (r_33.numerator, r_33.denominator) == (1, 3)
+
+        # Suite with only Skipped & Timeout -> N/A
+        r_only_timeout = score_runtime_pass_rate(
+            RuntimeExecutionPayload(passed=0, failed=0, error=0, skipped=1, timeout=2)
+        )
+        assert r_only_timeout.state == MetricState.NOT_APPLICABLE
+        assert score_runtime_pass_rate(
+            RuntimeExecutionPayload(passed=0, failed=0, error=0, timeout=2, runner_status="TIMEOUT")
+        ).state == MetricState.NOT_APPLICABLE
+        assert score_runtime_pass_rate(
+            RuntimeExecutionPayload(passed=0, failed=2, error=0)
+        ).numeric_value == 0.0
+
+        # 7. Mutation score separates ERROR from INVALID (2 Killed, 2 Survived, 1 Timeout, 1 Error, 1 Invalid, 1 Equivalent -> 50.0%)
+        mut = score_mutation_results(
+            RunLifecycleStatus.COMPLETED,
+            {
+                "runner_status": "COMPLETED",
+                "baseline_passed": True,
+                "mutants": [
+                    {"line": 1, "original": "a+b", "mutated": "a-b", "status": "KILLED"},
+                    {"line": 2, "original": "a+b", "mutated": "a*b", "status": "KILLED"},
+                    {"line": 3, "original": "a+b", "mutated": "a/b", "status": "SURVIVED"},
+                    {"line": 4, "original": "a+b", "mutated": "a%b", "status": "SURVIVED"},
+                    {"line": 5, "original": "a+b", "mutated": "a**b", "status": "TIMEOUT"},
+                    {"line": 6, "original": "a+b", "mutated": "a//b", "status": "ERROR"},
+                    {"line": 7, "original": "a+b", "mutated": "?", "status": "INVALID"},
+                    {"line": 8, "original": "a+b", "mutated": "a+b", "status": "EQUIVALENT"},
+                ],
+            },
+        )
+        assert mut.state == MetricState.MEASURED and mut.numeric_value == 50.0
+        assert mut.details["summary"]["error"] == 1
+        assert mut.details["summary"]["invalid"] == 1
+        assert (mut.numerator, mut.denominator) == (2, 4)
+
+        mut_bad_baseline = score_mutation_results(
+            RunLifecycleStatus.COMPLETED,
+            {"runner_status": "COMPLETED", "baseline_passed": False, "mutants": []},
+        )
+        assert mut_bad_baseline.state == MetricState.NOT_APPLICABLE
+
+        # 9. Execution duration in seconds
+        dur = score_execution_duration(RunnerDurationPayload(duration_ms=1254))
+        assert dur.state == MetricState.MEASURED and dur.numeric_value == 1.25
+        assert score_execution_duration(None).state == MetricState.NOT_APPLICABLE
+        assert score_execution_duration(
+            RunnerDurationPayload(duration_ms=60000, runner_status="TIMEOUT")
+        ).state == MetricState.TIMEOUT
 
 
 class TestMutmutParserAndScorer:
@@ -497,29 +634,56 @@ class TestStaticAssertionQualityAnalyzer:
         assert analysis.assertions[0].strength == AssertionStrength.HIGH
         assert analysis.assertions[-1].strength == AssertionStrength.LOW
 
-        # 9 total assertions across 3 test cases -> density = 3.0
-        # 1 assertion-less case -> coverage_factor = 2 / 3
-        # 6 non-trivial / 9 total * (2 / 3) * 100 = 44.44
+        # 9 total assertions across 3 test cases -> density = 3.0; AST evidence preserved for reviewer
         assert analysis.summary["total"] == 9
+        assert analysis.summary["effective"] == 6
         assert analysis.summary["ineffective"] == 3
         assert analysis.summary["density"] == 3.0
         assert analysis.summary["assertion_less_cases"] == 1
-        assert analysis.score == 44.44
+        assert analysis.score is None  # Unreviewed -> score is None / N/A per Appendix D!
 
-        outcome = score_assertion_quality(RunLifecycleStatus.COMPLETED, code)
-        assert outcome.state == MetricState.MEASURED
-        assert outcome.numeric_value == 44.44
-        assert outcome.numerator == 6
-        assert outcome.denominator == 9
+        unreviewed = score_assertion_quality(RunLifecycleStatus.COMPLETED, code)
+        assert unreviewed.state == MetricState.NOT_APPLICABLE
+        assert unreviewed.numeric_value is None
+        assert len(unreviewed.details["assertions"]) == 9
 
-    def test_valid_test_file_with_zero_assertions_scores_numeric_zero(self) -> None:
+        # Human rubric reviews drive MEASURED score: 2 EFFECTIVE, 1 TRIVIAL, 1 N/A -> 2 / 3 * 100 = 66.67%
+        reviewed = score_assertion_quality(
+            RunLifecycleStatus.COMPLETED,
+            code,
+            reviews=[
+                {"assertion_id": "AST-01", "rubric_label": RubricLabel.EFFECTIVE},
+                {"assertion_id": "AST-02", "rubric_label": RubricLabel.EFFECTIVE},
+                {"assertion_id": "AST-07", "rubric_label": RubricLabel.TRIVIAL},
+                {"assertion_id": "AST-08", "rubric_label": RubricLabel.NOT_APPLICABLE},
+            ],
+        )
+        assert reviewed.state == MetricState.MEASURED
+        assert reviewed.numeric_value == 66.67
+        assert reviewed.numerator == 2
+        assert reviewed.denominator == 3
+
+        # Reviewed assertions where 0 are EFFECTIVE -> MEASURED 0.0%
+        reviewed_zero = score_assertion_quality(
+            RunLifecycleStatus.COMPLETED,
+            code,
+            reviews=[
+                {"assertion_id": "AST-07", "rubric_label": RubricLabel.TRIVIAL},
+                {"assertion_id": "AST-08", "rubric_label": RubricLabel.INCORRECT},
+            ],
+        )
+        assert reviewed_zero.state == MetricState.MEASURED
+        assert reviewed_zero.numeric_value == 0.0
+        assert reviewed_zero.numerator == 0
+        assert reviewed_zero.denominator == 2
+
+    def test_valid_test_file_with_zero_assertions_returns_not_applicable(self) -> None:
         code = "def test_smoke_only():\n    result = add(1, 2)\n    return result\n"
         outcome = score_assertion_quality(RunLifecycleStatus.COMPLETED, code)
-        assert outcome.state == MetricState.MEASURED
-        assert outcome.numeric_value == 0.0
-        assert outcome.numerator == 0
-        assert outcome.denominator == 0
+        assert outcome.state == MetricState.NOT_APPLICABLE
+        assert outcome.numeric_value is None
         assert outcome.details["summary"]["assertion_less_cases"] == 1
+        assert "zero assertions" in (outcome.reason or "").lower()
 
     def test_syntax_invalid_file_returns_not_applicable(self) -> None:
         outcome = score_assertion_quality(RunLifecycleStatus.COMPLETED, "def test_broken(:\n")

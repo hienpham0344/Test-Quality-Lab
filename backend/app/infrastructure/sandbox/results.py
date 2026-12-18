@@ -138,7 +138,9 @@ def sanitize_logs(
 ) -> list[dict[str, str]]:
     """Safe log entries `{stream, level, message}`; redacted, path-masked, capped with a marker."""
     entries: list[dict[str, str]] = []
+    entry_sizes: list[int] = []
     used = 0
+    marker_bytes = len(_TRUNCATED.encode("utf-8")) + 1
     stdout = _REPORT_RE.sub("", stdout)
     for stream, text in (("stdout", stdout), ("stderr", stderr)):
         for line in text.splitlines():
@@ -151,9 +153,13 @@ def sanitize_logs(
             clean = redact_secrets(clean, extra_secrets=list(secrets))
             size = len(clean.encode("utf-8")) + 1
             if used + size > limit_bytes:
+                while entries and used + marker_bytes > limit_bytes:
+                    entries.pop()
+                    used -= entry_sizes.pop()
                 entries.append({"stream": "system", "level": "WARN", "message": _TRUNCATED})
                 return entries
             used += size
+            entry_sizes.append(size)
             level = "FAIL" if ("FAILED" in clean or "Error" in clean) else ("PASS" if "PASSED" in clean else "INFO")
             entries.append({"stream": stream, "level": level, "message": clean})
     return entries
