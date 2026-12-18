@@ -1,5 +1,13 @@
 # Authentication
 
+The Carbon sign-in, registration and password recovery forms share a persistent
+`LoginLayout`. Only the form inside the route outlet changes. The same four
+verification stages appear on the home page and beside the forms on wide screens.
+`tests/auth/AuthPage.test.jsx` checks workflow continuity and focus.
+`tests/auth/EmailPages.test.jsx` covers fragment handling and retries.
+`tests/home/HomePage.test.jsx` checks stage order, account links and the separate
+API health and sandbox policy indicators.
+
 - `/login` signs in through `POST /api/v1/auth/login`.
 - `/signup` sends `confirm_password` and an optional `display_name`, then prompts for email verification.
 - `/verify-email` consumes the one-time email link; `/resend-verification` requests a replacement.

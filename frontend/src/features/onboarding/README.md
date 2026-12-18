@@ -21,6 +21,13 @@ Entry points: the **Guide** button in the workspace header (`data-tour="tour-hel
 
 ## Anchor naming
 
+The responsive workspace sidebar uses one navigation tree. Project links are
+grouped under Inputs, Configuration, Pipeline and Evaluation & Reports.
+Keep each tour anchor unique across breakpoints. The shell stays mounted while
+a lazy route loads inside the main content area.
+`tests/audit/workspace-navigation.test.jsx` checks link order, destinations,
+active states and unique tour anchors.
+
 Put `data-tour="<tab>-<element>"` on the element a step points at. Lower-case words joined by `-`.
 
 - Tabs: `workspace`, `projects`, `project` (details/editor), `sources`, `ai-config`, `prompts`, `datasets`, `experiments`, `wizard` (experiment setup), `generation`, `artifacts`, `executions`, `reports`, `evaluations`, `audit`.

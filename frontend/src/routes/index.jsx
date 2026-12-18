@@ -1,3 +1,4 @@
+import { lazy } from 'react'
 import { Navigate, Routes, Route, matchPath, useLocation, useParams } from 'react-router-dom'
 import { MainLayout } from '../components/layout'
 import WorkspaceLayout from '../components/layout/WorkspaceLayout'
@@ -12,17 +13,47 @@ import { ProjectsPage } from '../features/projects/ProjectsPage'
 import { ProjectEditorPage } from '../features/projects/ProjectEditorPage'
 import { ProjectExperimentsTab } from '../features/projects/ProjectExperimentsTab'
 import { ProjectPageHeader } from '../components/projects/ProjectPageHeader'
-import { DatasetsManager } from '../features/datasets'
-import { ExecutionsManager } from '../features/executions'
 import { PythonSourcePage } from '../features/sources/PythonSourcePage'
-import { ProviderConfigurationPage } from '../features/ai-config/ProviderConfigurationPage'
-import { PromptsManagementPage } from '../features/prompts/PromptsManagementPage'
-import { ExperimentSetupPage } from '../features/experiments/ExperimentSetupPage'
-import { GenerationArtifactsPage } from '../features/generation/GenerationArtifactsPage'
-import { GenerationProgressPage } from '../features/generation/GenerationProgressPage'
-import { ResultsDashboardPage } from '../features/reports/ResultsDashboardPage'
-import { EvaluationsPage } from '../features/evaluations/EvaluationsPage'
-import { AuditLogPage } from '../features/audit/AuditLogPage'
+
+const loadDatasetsManager = () => import('../features/datasets')
+  .then((module) => ({ default: module.DatasetsManager }))
+const loadExecutionsManager = () => import('../features/executions')
+  .then((module) => ({ default: module.ExecutionsManager }))
+const loadProviderConfigurationPage = () => import('../features/ai-config/ProviderConfigurationPage')
+  .then((module) => ({ default: module.ProviderConfigurationPage }))
+const loadPromptsManagementPage = () => import('../features/prompts/PromptsManagementPage')
+  .then((module) => ({ default: module.PromptsManagementPage }))
+const loadExperimentSetupPage = () => import('../features/experiments/ExperimentSetupPage')
+  .then((module) => ({ default: module.ExperimentSetupPage }))
+const loadGenerationArtifactsPage = () => import('../features/generation/GenerationArtifactsPage')
+  .then((module) => ({ default: module.GenerationArtifactsPage }))
+const loadGenerationProgressPage = () => import('../features/generation/GenerationProgressPage')
+  .then((module) => ({ default: module.GenerationProgressPage }))
+const loadResultsDashboardPage = () => import('../features/reports/ResultsDashboardPage')
+  .then((module) => ({ default: module.ResultsDashboardPage }))
+const loadEvaluationsPage = () => import('../features/evaluations/EvaluationsPage')
+  .then((module) => ({ default: module.EvaluationsPage }))
+const loadAuditLogPage = () => import('../features/audit/AuditLogPage')
+  .then((module) => ({ default: module.AuditLogPage }))
+
+const DatasetsManager = lazy(loadDatasetsManager)
+const ExecutionsManager = lazy(loadExecutionsManager)
+const ProviderConfigurationPage = lazy(loadProviderConfigurationPage)
+const PromptsManagementPage = lazy(loadPromptsManagementPage)
+const ExperimentSetupPage = lazy(loadExperimentSetupPage)
+const GenerationArtifactsPage = lazy(loadGenerationArtifactsPage)
+const GenerationProgressPage = lazy(loadGenerationProgressPage)
+const ResultsDashboardPage = lazy(loadResultsDashboardPage)
+const EvaluationsPage = lazy(loadEvaluationsPage)
+const AuditLogPage = lazy(loadAuditLogPage)
+
+export function preloadWorkspaceRoutes() {
+  return Promise.all([
+    loadDatasetsManager(), loadExecutionsManager(), loadProviderConfigurationPage(),
+    loadPromptsManagementPage(), loadExperimentSetupPage(), loadGenerationArtifactsPage(),
+    loadGenerationProgressPage(), loadResultsDashboardPage(), loadEvaluationsPage(), loadAuditLogPage(),
+  ])
+}
 
 const workspacePaths = [
   '/workspace', '/projects', '/projects/:id', '/projects/:id/sources/new', '/projects/:id/ai-config',

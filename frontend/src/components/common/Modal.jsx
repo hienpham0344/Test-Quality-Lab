@@ -40,7 +40,7 @@ export function Modal({ children, className = '', labelledBy, describedBy, onClo
     <dialog ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={labelledBy} aria-describedby={describedBy}
       onCancel={(event) => { event.preventDefault(); if (dismissible) onClose() }}
       onKeyDown={handleTab}
-      className={`fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] overflow-y-auto rounded-xl border bg-slate-900 text-slate-100 shadow-2xl backdrop:bg-slate-950/80 ${className}`}>
+      className={`fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] overflow-y-auto rounded-lg border border-carbon-700 bg-carbon-850 text-zinc-100 shadow-2xl backdrop:bg-black/75 focus-visible:outline-[#e4e4e7] ${className}`}>
       {children}
     </dialog>
   )

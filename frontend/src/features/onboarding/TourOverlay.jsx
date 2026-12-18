@@ -181,56 +181,56 @@ export function TourOverlay({ tour, projectId, onClose, onNavigate }) {
   const popoverStyle = mobile || !popoverPosition || !showSpot ? undefined : { top: popoverPosition.top, left: popoverPosition.left }
   const placement = mobile ? 'docked' : popoverStyle ? 'anchored' : 'centered'
   const motion = 'motion-safe:transition-all motion-safe:duration-200'
-  const button = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-300'
+  const button = 'inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg px-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]'
 
   return createPortal(
     <div data-tour-overlay={tour.id} className="fixed inset-0 z-[70]">
-      <div aria-hidden="true" data-testid="tour-backdrop" className={'fixed inset-0 ' + (showSpot ? '' : 'bg-slate-950/70')} />
+      <div aria-hidden="true" data-testid="tour-backdrop" className={'fixed inset-0 ' + (showSpot ? '' : 'bg-black/75')} />
       {showSpot && (
         <div aria-hidden="true" data-tour-spotlight={step.target}
-          className={'pointer-events-none fixed rounded-xl ring-2 ring-indigo-400 ' + motion}
-          style={{ top: spot.top, left: spot.left, width: spot.width, height: spot.height, boxShadow: '0 0 0 9999px rgba(2, 6, 23, 0.72)' }} />
+          className={'pointer-events-none fixed rounded-lg ring-2 ring-zinc-200 ' + motion}
+          style={{ top: spot.top, left: spot.left, width: spot.width, height: spot.height, boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.75)' }} />
       )}
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={bodyId}
         aria-roledescription="guided tour" tabIndex={-1} data-placement={placement}
-        className={'fixed z-[71] rounded-xl border border-indigo-800/70 bg-slate-900 p-4 text-slate-100 shadow-2xl outline-none sm:w-[22rem] ' +
+        className={'fixed z-[71] rounded-lg border border-carbon-700 bg-carbon-850 p-4 text-zinc-100 shadow-2xl sm:w-[22rem] ' +
           (placement === 'docked' ? 'right-3 bottom-3 left-3 max-h-[60dvh] overflow-y-auto' : placement === 'centered'
             ? 'top-1/2 left-1/2 w-[calc(100%-1.5rem)] max-w-[26rem] -translate-x-1/2 -translate-y-1/2 sm:w-[26rem]'
             : 'w-[22rem] max-w-[calc(100vw-1.5rem)] ' + motion)}
         style={popoverStyle}>
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-xs font-medium text-indigo-300" aria-live="polite">
+            <p className="font-mono text-xs font-medium text-zinc-300 tabular-nums" aria-live="polite">
               {tour.title} · Step {position + 1} of {available.length}
             </p>
-            <h2 id={titleId} className="mt-1 text-base font-semibold text-white">{step.title}</h2>
+            <h2 id={titleId} className="mt-1 text-base font-semibold text-zinc-100">{step.title}</h2>
           </div>
           <button type="button" aria-label="Close tour" onClick={() => onClose('dismissed')}
-            className="grid size-9 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white focus-visible:outline-2 focus-visible:outline-indigo-300">
+            className="grid size-9 shrink-0 place-items-center rounded-lg text-zinc-400 hover:bg-carbon-800 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-[#e4e4e7]">
             <X size={17} aria-hidden="true" />
           </button>
         </div>
-        <p id={bodyId} className="mt-2 text-sm leading-6 text-slate-300">{step.body}</p>
+        <p id={bodyId} className="mt-2 text-sm leading-6 text-zinc-300">{step.body}</p>
         {step.target && !target && step.fallback === 'center' && (
-          <p className="mt-2 text-xs text-slate-400">This part of the page is not visible right now.</p>
+          <p className="mt-2 text-xs text-zinc-400">This part of the page is not visible right now.</p>
         )}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
           {!isLast ? (
-            <button type="button" onClick={() => onClose('skipped')} className={button + ' text-slate-300 hover:bg-slate-800'}>Skip tour</button>
+            <button type="button" onClick={() => onClose('skipped')} className={button + ' text-zinc-300 hover:bg-carbon-800'}>Skip tour</button>
           ) : <span />}
           <div className="flex flex-wrap gap-2">
             {previousIndex !== undefined && (
-              <button type="button" onClick={goBack} className={button + ' border border-slate-700 text-slate-200 hover:bg-slate-800'}>
+              <button type="button" onClick={goBack} className={button + ' border border-carbon-600 text-zinc-200 hover:bg-carbon-800'}>
                 <ArrowLeft size={15} aria-hidden="true" /> Back
               </button>
             )}
             {isLast && nextLink && (
               <button type="button" onClick={() => { onClose('finished'); onNavigate?.(nextLink) }}
-                className={button + ' border border-indigo-700 text-indigo-200 hover:bg-indigo-950'}>
+                className={button + ' border border-carbon-600 text-zinc-100 hover:bg-carbon-800'}>
                 Go to {next.title.toLowerCase()}
               </button>
             )}
-            <button type="button" onClick={goNext} data-tour-primary="" className={button + ' bg-indigo-600 text-white hover:bg-indigo-500'}>
+            <button type="button" onClick={goNext} data-tour-primary="" className={button + ' bg-zinc-100 text-zinc-950 hover:bg-white'}>
               {isLast ? 'Finish' : <>Next <ArrowRight size={15} aria-hidden="true" /></>}
             </button>
           </div>

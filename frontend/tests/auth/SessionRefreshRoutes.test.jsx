@@ -3,9 +3,12 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../src/App'
+import { preloadWorkspaceRoutes } from '../../src/routes'
 import { RequireSession } from '../../src/components/auth/RequireSession'
+
+beforeAll(() => preloadWorkspaceRoutes(), 20000)
 
 let container
 let root

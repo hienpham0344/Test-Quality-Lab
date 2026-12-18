@@ -1,26 +1,45 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  APPENDIX_D_METRIC_KEYS,
   ApiError,
+  METRIC_KEYS,
+  METRIC_STATES,
+  approvePromptVersion,
+  canonicalMetricName,
   createDataset,
   createProject,
+  createProjectExperiment,
+  createPromptVersion,
+  createSourceVersion,
   cancelExecution,
   downloadStrategyComparisonCsv,
+  evaluateSnapshot,
   getAssertionReviews,
   getDataset,
   getDatasetVersion,
   getExecution,
   getProject,
   getProjectHistory,
+  getProjectResults,
+  getPythonSource,
   getRunEvaluation,
+  getSourceVersion,
   getStrategySummary,
+  indexMetricsByCanonicalName,
   linkDatasetReference,
   listDatasets,
   listExecutions,
   listProjects,
+  listSourceVersions,
+  normalizeExperimentConfig,
+  normalizeMetricRecord,
+  normalizePromptVersion,
+  patchProjectExperiment,
   selectDatasetRows,
   triggerExecution,
   updateProject,
   upsertAssertionReviews,
+  validateExperimentConfig,
   getCurrentUser,
   getHealth,
   login,
@@ -607,6 +626,195 @@ describe('project API calls', () => {
             await getRunEvaluation(accessToken, projectId, 'run-1', controller.signal);
             expect(fetchMock.mock.calls[3][0]).toMatch(/\/evaluations\/runs\/run-1$/);
             expect(fetchMock.mock.calls[3][1].signal).toBe(controller.signal);
+        });
+
+        it('supports Python source revisions via createSourceVersion, listSourceVersions, getSourceVersion, and getPythonSource', async () => {
+            const controller = new AbortController();
+            const fetchMock = vi.fn().mockImplementation(async () => Response.json({ revision: 2 }));
+            vi.stubGlobal('fetch', fetchMock);
+
+            await createSourceVersion(accessToken, 'proj/1', 'src/9', 'def f(x):\n    return x\n', controller.signal);
+            expect(fetchMock.mock.calls[0][0]).toMatch(/\/projects\/proj%2F1\/sources\/src%2F9\/versions$/);
+            expect(fetchMock.mock.calls[0][1].method).toBe('POST');
+            expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ code: 'def f(x):\n    return x\n' });
+            expect(fetchMock.mock.calls[0][1].signal).toBe(controller.signal);
+
+            await createSourceVersion(accessToken, 'proj-1', 'src-9', { code: 'def g():\n    return 1\n' });
+            expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({ code: 'def g():\n    return 1\n' });
+
+            await listSourceVersions(accessToken, 'proj/1', 'src/9', controller.signal);
+            expect(fetchMock.mock.calls[2][0]).toMatch(/\/projects\/proj%2F1\/sources\/src%2F9\/versions$/);
+            expect(fetchMock.mock.calls[2][1].method).toBe('GET');
+
+            await getSourceVersion(accessToken, 'proj/1', 'src/9', 2, controller.signal);
+            expect(fetchMock.mock.calls[3][0]).toMatch(/\/projects\/proj%2F1\/sources\/src%2F9\/versions\/2$/);
+
+            await getPythonSource(accessToken, 'proj/1', { id: 'src/9', current_revision: 3 }, controller.signal);
+            expect(fetchMock.mock.calls[4][0]).toMatch(/\/projects\/proj%2F1\/sources\/src%2F9\/versions\/3$/);
+        });
+
+        it('preserves nullable source_id for CSV_ONLY experiments and leaves non-CSV or partial PATCH payloads intact', async () => {
+            const fetchMock = vi.fn().mockImplementation(async () => Response.json({ ok: true }));
+            vi.stubGlobal('fetch', fetchMock);
+
+            expect(normalizeExperimentConfig({
+                input_mode: 'CSV_ONLY',
+                dataset_id: 'ds-1',
+                dataset_revision: 1,
+                function_names: ['solve'],
+            })).toEqual({
+                input_mode: 'CSV_ONLY',
+                source_id: null,
+                source_revision: null,
+                dataset_id: 'ds-1',
+                dataset_revision: 1,
+                function_names: ['solve'],
+            });
+
+            await validateExperimentConfig(accessToken, projectId, {
+                source_id: null,
+                source_revision: null,
+                dataset_id: 'ds-1',
+                dataset_revision: 2,
+                function_names: ['add'],
+            });
+            expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+                source_id: null,
+                source_revision: null,
+                dataset_id: 'ds-1',
+                dataset_revision: 2,
+                function_names: ['add'],
+            });
+
+            await createProjectExperiment(accessToken, projectId, {
+                name: 'CSV Suite',
+                config: { input_mode: 'CSV_ONLY', dataset_id: 'ds-1', source_revision: '' },
+            });
+            expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+                name: 'CSV Suite',
+                config: { input_mode: 'CSV_ONLY', source_id: null, source_revision: null, dataset_id: 'ds-1' },
+            });
+
+            await patchProjectExperiment(accessToken, projectId, 'exp-1', { name: 'Renamed Only' });
+            expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toEqual({ name: 'Renamed Only' });
+        });
+
+        it('forwards output_schema and schema_version on prompt versions while keeping legacy empty-body approve intact', async () => {
+            const controller = new AbortController();
+            const fetchMock = vi.fn().mockImplementation(async () => Response.json({ version: 1 }));
+            vi.stubGlobal('fetch', fetchMock);
+
+            const schema = { type: 'object', required: ['test_code'] };
+            await createPromptVersion(accessToken, projectId, 'L1', {
+                system_template: 'sys',
+                user_template: 'usr',
+                output_schema: schema,
+                schema_version: 'pytest-module/v1',
+                notes: undefined,
+            });
+            expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+                system_template: 'sys',
+                user_template: 'usr',
+                output_schema: schema,
+                schema_version: 'pytest-module/v1',
+            });
+
+            await approvePromptVersion(accessToken, projectId, 'L1', 1, controller.signal);
+            expect(fetchMock.mock.calls[1][1].body).toBeUndefined();
+            expect(fetchMock.mock.calls[1][1].signal).toBe(controller.signal);
+
+            await approvePromptVersion(
+                accessToken,
+                projectId,
+                'L1',
+                1,
+                { output_schema: schema, schema_version: 'pytest-module/v1' },
+                controller.signal,
+            );
+            expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toEqual({
+                output_schema: schema,
+                schema_version: 'pytest-module/v1',
+            });
+            expect(fetchMock.mock.calls[2][1].signal).toBe(controller.signal);
+
+            expect(normalizePromptVersion({ version: 1, status: 'UNAPPROVED' })).toEqual({
+                version: 1,
+                status: 'UNAPPROVED',
+                origin: 'LEGACY_UNKNOWN',
+                output_schema: null,
+                schema_version: null,
+            });
+            expect(normalizePromptVersion({
+                version: 2,
+                origin: 'USER_CUSTOM',
+                output_schema: schema,
+                schema_version: 'pytest-module/v1',
+            }).origin).toBe('USER_CUSTOM');
+        });
+
+        it('supports filter-scoped getProjectResults while keeping 3-arg signal compatibility', async () => {
+            const controller = new AbortController();
+            const fetchMock = vi.fn().mockImplementation(async () => Response.json({ project_id: projectId, runs: [] }));
+            vi.stubGlobal('fetch', fetchMock);
+
+            await getProjectResults(accessToken, projectId, controller.signal);
+            expect(fetchMock.mock.calls[0][0]).toMatch(/\/reports\/results$/);
+            expect(fetchMock.mock.calls[0][1].signal).toBe(controller.signal);
+
+            await getProjectResults(
+                accessToken,
+                projectId,
+                { experimentId: 'exp-1', status: 'ALL', strategy: 'L3', search: 'divide' },
+                controller.signal,
+            );
+            expect(fetchMock.mock.calls[1][0]).toMatch(/\/reports\/results\?experiment_id=exp-1&strategy=L3&search=divide$/);
+        });
+
+        it('exposes all 10 Appendix D metric keys and preserves MEASURED 0 vs N/A, FAILED, TIMEOUT without double-counting legacy generation_success', async () => {
+            expect(APPENDIX_D_METRIC_KEYS).toEqual([
+                'structural_validity',
+                'syntax_validity',
+                'pytest_collection',
+                'runtime_pass_rate',
+                'line_coverage',
+                'branch_coverage',
+                'mutation_score',
+                'assertion_quality',
+                'execution_duration',
+                'generation_success_rate',
+            ]);
+            expect(METRIC_KEYS).toBe(APPENDIX_D_METRIC_KEYS);
+            expect(METRIC_STATES).toEqual(['MEASURED', 'N/A', 'FAILED', 'TIMEOUT']);
+            expect(canonicalMetricName('generation_success')).toBe('generation_success_rate');
+
+            const zeroRecord = normalizeMetricRecord({ metric_name: 'mutation_score', state: 'MEASURED', numeric_value: 0 });
+            expect(zeroRecord.numeric_value).toBe(0);
+            expect(zeroRecord.canonical_metric_name).toBe('mutation_score');
+
+            for (const nonMeasuredState of ['N/A', 'FAILED', 'TIMEOUT']) {
+                const rec = normalizeMetricRecord({ metric_name: 'line_coverage', state: nonMeasuredState, numeric_value: 0 });
+                expect(rec.state).toBe(nonMeasuredState);
+                expect(rec.numeric_value).toBeNull();
+            }
+
+            const indexed = indexMetricsByCanonicalName([
+                { metric_name: 'generation_success', state: 'MEASURED', numeric_value: 50 },
+                { metric_name: 'generation_success_rate', state: 'N/A', numeric_value: null, reason: 'SANDBOX_DISABLED' },
+                { metric_name: 'structural_validity', state: 'MEASURED', numeric_value: 100 },
+            ]);
+            expect(Object.keys(indexed)).toEqual([...APPENDIX_D_METRIC_KEYS]);
+            expect(indexed.generation_success_rate.state).toBe('N/A');
+            expect(indexed.generation_success_rate.reason).toBe('SANDBOX_DISABLED');
+            expect(indexed.structural_validity.numeric_value).toBe(100);
+            expect(indexed.branch_coverage).toBeNull();
+
+            const controller = new AbortController();
+            const fetchMock = vi.fn().mockImplementation(async () => Response.json({ snapshot_id: 's-1', metric_records: [] }));
+            vi.stubGlobal('fetch', fetchMock);
+            await evaluateSnapshot(accessToken, projectId, 'snap/1', controller.signal);
+            expect(fetchMock.mock.calls[0][0]).toMatch(/\/evaluations\/snapshots\/snap%2F1\/evaluate$/);
+            expect(fetchMock.mock.calls[0][1].body).toBeUndefined();
+            expect(fetchMock.mock.calls[0][1].signal).toBe(controller.signal);
         });
     });
 });

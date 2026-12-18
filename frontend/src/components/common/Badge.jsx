@@ -1,21 +1,16 @@
-export default function Badge({
-  children,
-  variant = 'neutral',
-  className = '',
-  ...props
-}) {
-  const variantStyles = {
-    neutral: 'bg-slate-800 text-slate-300 border-slate-700',
-    info: 'bg-indigo-950/60 text-indigo-300 border-indigo-800/60',
-    success: 'bg-emerald-950/60 text-emerald-300 border-emerald-800/60',
-    warning: 'bg-amber-950/60 text-amber-300 border-amber-800/60',
-  }
+const variants = {
+  neutral: 'border-carbon-600 bg-carbon-800 text-zinc-300',
+  info: 'border-sky-800 bg-sky-950 text-sky-200',
+  success: 'border-emerald-800 bg-emerald-950 text-emerald-200',
+  warning: 'border-amber-800 bg-amber-950 text-amber-200',
+  danger: 'border-red-800 bg-red-950 text-red-200',
+}
 
-  const selectedVariant = variantStyles[variant] || variantStyles.neutral
-
+export default function Badge({ children, variant = 'neutral', className = '', ...props }) {
+  const colors = Object.hasOwn(variants, variant) ? variants[variant] : variants.neutral
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium border ${selectedVariant} ${className}`}
+      className={`inline-flex items-center gap-1.5 rounded border px-2 py-0.5 text-xs font-medium tabular-nums ${colors} ${className}`}
       {...props}
     >
       {children}
