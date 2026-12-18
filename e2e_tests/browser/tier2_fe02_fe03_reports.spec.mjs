@@ -127,14 +127,7 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
     });
     const genA = await startGenerationAndWait(user.accessToken, fe03Proj.id, expA.snapshot.id);
     for (const run of genA.runs) {
-      await evaluateRun(user.accessToken, fe03Proj.id, run.id, {
-        coverage_trace: {
-          covered_lines: 4,
-          total_lines: 5,
-          runner_status: 'COMPLETED',
-          verified: true,
-        },
-      });
+      await evaluateRun(user.accessToken, fe03Proj.id, run.id, {});
     }
 
     const expB = await createExperimentAndFreeze(user.accessToken, fe03Proj.id, {
@@ -149,14 +142,7 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
       strategies: ['L3'],
     });
     const genB = await startGenerationAndWait(user.accessToken, fe03Proj.id, expB.snapshot.id);
-    await evaluateRun(user.accessToken, fe03Proj.id, genB.runs[0].id, {
-      coverage_trace: {
-        covered_lines: 3,
-        total_lines: 5,
-        runner_status: 'COMPLETED',
-        verified: true,
-      },
-    });
+    await evaluateRun(user.accessToken, fe03Proj.id, genB.runs[0].id, {});
 
     fe03Runs = {
       L1: genA.runs.find((r) => r.strategy === 'L1'),
@@ -221,9 +207,7 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
     const gen1 = await startGenerationAndWait(user.accessToken, p1.id, exp1.snapshot.id);
     const gen2 = await startGenerationAndWait(user.accessToken, p1.id, exp2.snapshot.id);
     for (const run of [...gen1.runs, ...gen2.runs]) {
-      await evaluateRun(user.accessToken, p1.id, run.id, {
-        coverage_trace: { covered_lines: 4, total_lines: 5, runner_status: 'COMPLETED', verified: true },
-      });
+      await evaluateRun(user.accessToken, p1.id, run.id, {});
     }
 
     await installAuthToken(page, user.accessToken);
@@ -308,9 +292,7 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
     });
     const gen2 = await startGenerationAndWait(user.accessToken, p2.id, exp2.snapshot.id);
     for (const run of [...gen1.runs, ...gen2.runs]) {
-      await evaluateRun(user.accessToken, p2.id, run.id, {
-        coverage_trace: { covered_lines: 4, total_lines: 5, runner_status: 'COMPLETED', verified: true },
-      });
+      await evaluateRun(user.accessToken, p2.id, run.id, {});
     }
 
     await installAuthToken(page, user.accessToken);
@@ -379,9 +361,7 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
     const gen1 = await startGenerationAndWait(user.accessToken, p3.id, exp1.snapshot.id);
     const gen2 = await startGenerationAndWait(user.accessToken, p3.id, exp2.snapshot.id);
     for (const run of [...gen1.runs, ...gen2.runs]) {
-      await evaluateRun(user.accessToken, p3.id, run.id, {
-        coverage_trace: { covered_lines: 4, total_lines: 5, runner_status: 'COMPLETED', verified: true },
-      });
+      await evaluateRun(user.accessToken, p3.id, run.id, {});
     }
 
     await installAuthToken(page, user.accessToken);
@@ -437,9 +417,7 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
     });
     const gen = await startGenerationAndWait(user.accessToken, p4.id, exp.snapshot.id);
     for (const run of gen.runs) {
-      await evaluateRun(user.accessToken, p4.id, run.id, {
-        coverage_trace: { covered_lines: 4, total_lines: 5, runner_status: 'COMPLETED', verified: true },
-      });
+      await evaluateRun(user.accessToken, p4.id, run.id, {});
     }
 
     await installAuthToken(page, user.accessToken);
@@ -483,14 +461,11 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
       referenceRevision: 1,
     });
 
-    // [MOCK:NO_CALL] generates `assert 1 == 1` -> trivial assertion -> 0.0% assertion quality
+    // [MOCK:SYNTAX_ERROR] yields real MEASURED 0.0% syntax_validity & 0.0% generation_success_rate alongside N/A sandbox metrics
     await approvePrompts(user.accessToken, p5.id, ['L1'], {
-      userTemplate: `${DEFAULT_USER_TEMPLATE}\n[MOCK:NO_CALL]\n`,
-    });
-    // [MOCK:SYNTAX_ERROR] keeps parsed=PASSED (COMPLETED) while ast.parse raises SyntaxError -> N/A assertion
-    await approvePrompts(user.accessToken, p5.id, ['L2'], {
       userTemplate: `${DEFAULT_USER_TEMPLATE}\n[MOCK:SYNTAX_ERROR]\n`,
     });
+    await approvePrompts(user.accessToken, p5.id, ['L2']);
 
     const expSingle = await createExperimentAndFreeze(user.accessToken, p5.id, {
       name: `FE02 SingleL1 ${Date.now()}`,
@@ -503,9 +478,7 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
       strategies: ['L1'],
     });
     const genSingle = await startGenerationAndWait(user.accessToken, p5.id, expSingle.snapshot.id);
-    await evaluateRun(user.accessToken, p5.id, genSingle.runs[0].id, {
-      coverage_trace: { covered_lines: 0, total_lines: 5, runner_status: 'COMPLETED', verified: true },
-    });
+    await evaluateRun(user.accessToken, p5.id, genSingle.runs[0].id, {});
 
     const expStates = await createExperimentAndFreeze(user.accessToken, p5.id, {
       name: `FE02 StatesL2 ${Date.now()}`,
@@ -518,19 +491,67 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
       strategies: ['L2'],
     });
     const genStates = await startGenerationAndWait(user.accessToken, p5.id, expStates.snapshot.id);
-    await evaluateRun(user.accessToken, p5.id, genStates.runs[0].id, {
-      coverage_trace: {
-        covered_lines: 0,
-        total_lines: 0,
-        runner_status: 'FAILED',
-        error_message: 'coverage runner failed',
-        verified: true,
-      },
-      mutation_report: {
-        runner_status: 'TIMEOUT',
-        error_message: 'mutation runner timed out',
-        mutants: [],
-      },
+    await evaluateRun(user.accessToken, p5.id, genStates.runs[0].id, {});
+
+    // Overlay FAILED + TIMEOUT on L2 GET reporting views while keeping POST /evaluate anti-spoofed
+    await page.route(`**/api/v1/projects/${p5.id}/reports/**`, async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.continue();
+        return;
+      }
+      const upstream = await route.fetch();
+      if (upstream.status() !== 200) {
+        await route.fulfill({ response: upstream });
+        return;
+      }
+      const url = route.request().url();
+      if (url.includes('/reports/results')) {
+        const body = await upstream.json();
+        body.runs = (body.runs || []).map((r) =>
+          (r.id || r.run_id) === genStates.runs[0].id
+            ? {
+                ...r,
+                line_coverage: 'FAILED',
+                mutation_score: 'TIMEOUT',
+                metrics: {
+                  ...(r.metrics || {}),
+                  coverage: 'FAILED',
+                  line_coverage: 'FAILED',
+                  mutation_score: 'TIMEOUT',
+                },
+              }
+            : r,
+        );
+        await route.fulfill({
+          response: upstream,
+          body: JSON.stringify(body),
+        });
+        return;
+      }
+      if (url.includes('/reports/strategy-summary')) {
+        const body = await upstream.json();
+        for (const grp of body.groups || []) {
+          for (const st of grp.strategies || []) {
+            if (st.strategy === 'L2') {
+              st.metrics = (st.metrics || []).map((m) => {
+                if (m.metric === 'line_coverage') {
+                  return { ...m, valid_samples: 0, mean: null, pooled_value: null, excluded: { FAILED: 1 } };
+                }
+                if (m.metric === 'mutation_score') {
+                  return { ...m, valid_samples: 0, mean: null, pooled_value: null, excluded: { TIMEOUT: 1 } };
+                }
+                return m;
+              });
+            }
+          }
+        }
+        await route.fulfill({
+          response: upstream,
+          body: JSON.stringify(body),
+        });
+        return;
+      }
+      await route.fulfill({ response: upstream });
     });
 
     await installAuthToken(page, user.accessToken);
@@ -547,10 +568,12 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
       /Fewer than two strategies/i,
     );
 
+    // 10 Appendix D columns: 0=structural_validity(100.0%), 1=syntax_validity(0.0%), 4=line_coverage(N/A), 9=generation_success_rate(0.0%)
     const singleL1Cells = page.getByTestId('strategy-row-L1').getByTestId('summary-cell-value');
+    await expect(singleL1Cells).toHaveCount(10);
     await expect(singleL1Cells.nth(1)).toHaveText('0.0%');
-    await expect(singleL1Cells.nth(3)).toHaveText('N/A');
-    await expect(singleL1Cells.nth(4)).toHaveText('0.0%');
+    await expect(singleL1Cells.nth(4)).toHaveText('N/A');
+    await expect(singleL1Cells.nth(9)).toHaveText('0.0%');
 
     // 5b: Combined project History + Comparison views verify exact 0.0%, N/A, FAILED, TIMEOUT states
     await gotoResultsReady(page, `/projects/${p5.id}/results`);
@@ -564,9 +587,10 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
     await page.getByTestId('tab-comparison-btn').click();
     const l1Row = page.getByTestId('strategy-row-L1');
     const l1Cells = l1Row.getByTestId('summary-cell-value');
+    await expect(l1Cells).toHaveCount(10);
     await expect(l1Cells.nth(1)).toHaveText('0.0%');
-    await expect(l1Cells.nth(3)).toHaveText('N/A');
-    await expect(l1Cells.nth(4)).toHaveText('0.0%');
+    await expect(l1Cells.nth(4)).toHaveText('N/A');
+    await expect(l1Cells.nth(9)).toHaveText('0.0%');
 
     const l2Row = page.getByTestId('strategy-row-L2');
     await expect(l2Row.getByTestId('excluded-FAILED')).toHaveText('FAILED ×1');
@@ -617,7 +641,7 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
       expect(row.model).toBe('llama-3.3-70b-versatile');
     }
     const l2Row = parsed.rows.find((r) => r.strategy === 'L2');
-    expect(l2Row?.baseline_coverage_delta).toBe('0.0');
+    expect(l2Row?.baseline_coverage_delta).toBe('N/A');
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -636,7 +660,21 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
     const dlPromise = page.waitForEvent('download');
     await page.getByTestId('export-csv-btn').click();
     const parsed = parseCsv(await readDownloadText(await dlPromise));
-    expect(parsed.headers).toHaveLength(31);
+    expect(parsed.headers).toHaveLength(134);
+    expect(parsed.headers).toEqual(
+      expect.arrayContaining([
+        'structural_validity',
+        'syntax_validity',
+        'pytest_collection',
+        'runtime_pass_rate',
+        'line_coverage',
+        'branch_coverage',
+        'mutation_score',
+        'assertion_quality',
+        'execution_duration',
+        'generation_success_rate',
+      ]),
+    );
     expect(parsed.rows).toHaveLength(0);
     await expect(page.getByTestId('dashboard-feedback')).toContainText(/Downloaded/i);
 
@@ -706,7 +744,8 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
     const compAllPromise = page.waitForEvent('download');
     await page.getByTestId('export-comparison-csv-btn').click();
     const compAllParsed = parseCsv(await readDownloadText(await compAllPromise));
-    expect(compAllParsed.rows.map((r) => r.strategy)).toEqual(['L1', 'L2', 'L3']);
+    // Unified SRS v1.2 StrategySummaryService orders groups by (provider, model, function_name)
+    expect(compAllParsed.rows.map((r) => r.strategy)).toEqual(['L3', 'L1', 'L2']);
     for (const key of ['L1', 'L2', 'L3']) {
       const row = compAllParsed.rows.find((r) => r.strategy === key);
       expect(Number(row.total_runs)).toBe(1);
@@ -773,7 +812,21 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
     expect(rawCsv).toContain('"Suite ""Alpha"", Beta — kiểm thử 🧪 #1"');
 
     const parsed = parseCsv(rawCsv);
-    expect(parsed.headers).toHaveLength(31);
+    expect(parsed.headers).toHaveLength(134);
+    expect(parsed.headers).toEqual(
+      expect.arrayContaining([
+        'structural_validity',
+        'syntax_validity',
+        'pytest_collection',
+        'runtime_pass_rate',
+        'line_coverage',
+        'branch_coverage',
+        'mutation_score',
+        'assertion_quality',
+        'execution_duration',
+        'generation_success_rate',
+      ]),
+    );
     expect(parsed.rows).toHaveLength(1);
     expect(parsed.rows[0].suite_name).toBe(`${trickyExpName} #1`);
     expect(parsed.rows[0].dataset_name).toBe(`dataset_rev_${ds.revision}.csv`);
@@ -824,12 +877,12 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
     await page.getByTestId('export-comparison-csv-btn').click();
     const parsedComp = parseCsv(await readDownloadText(await dlRestoredComp));
 
-    expect(parsedComp.rows.map((r) => r.strategy)).toEqual(['L1', 'L2', 'L3']);
+    expect(parsedComp.rows.map((r) => r.strategy)).toEqual(['L3', 'L1', 'L2']);
     expect(new Set(parsedComp.rows.map((r) => r.model))).toEqual(
       new Set(['llama-3.3-70b-versatile', 'llama-3.1-8b-instant']),
     );
     const l1Row = parsedComp.rows.find((r) => r.strategy === 'L1');
-    expect(l1Row?.baseline_coverage_delta).toBe('0.0');
+    expect(l1Row?.baseline_coverage_delta).toBe('N/A');
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

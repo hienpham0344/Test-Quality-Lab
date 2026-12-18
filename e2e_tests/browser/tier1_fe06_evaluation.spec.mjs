@@ -121,57 +121,19 @@ test.describe('FE-06 Tier 1: Evaluation API Metrics, Real Provenance, Assertion 
       suiteName: 'FE06 T1 Evaluated Execution',
     });
 
+    // SRS v1.2 anti-spoofing (H02): public /evaluate rejects client-supplied coverage_trace / mutation_report
+    await apiRequest(`/projects/${project.id}/evaluations/runs/${run.id}/evaluate`, {
+      method: 'POST',
+      token: user.accessToken,
+      body: {
+        execution_id: execution.id,
+        coverage_trace: { covered_lines: 4, total_lines: 5, runner_status: 'COMPLETED', verified: true },
+      },
+      expectedStatus: 422,
+    });
+
     await evaluateRun(user.accessToken, project.id, run.id, {
       execution_id: execution.id,
-      coverage_trace: {
-        covered_lines: 4,
-        total_lines: 5,
-        covered_ranges: ['1-4'],
-        missed_ranges: ['5'],
-        runner_status: 'COMPLETED',
-        verified: true,
-      },
-      mutation_report: {
-        runner_status: 'COMPLETED',
-        mutants: [
-          {
-            id: 'mut-1',
-            operator: 'AOR',
-            line: 2,
-            original: 'a + b',
-            mutated: 'a - b',
-            status: 'KILLED',
-            killed_by: 'test_add_positive',
-          },
-          {
-            id: 'mut-2',
-            operator: 'AOR',
-            line: 2,
-            original: 'a + b',
-            mutated: 'a * b',
-            status: 'KILLED',
-            killed_by: 'test_add_positive',
-          },
-          {
-            id: 'mut-3',
-            operator: 'ROR',
-            line: 2,
-            original: 'a + b',
-            mutated: 'a + 1',
-            status: 'KILLED',
-            killed_by: 'test_add_zero',
-          },
-          {
-            id: 'mut-4',
-            operator: 'SDL',
-            line: 2,
-            original: 'a + b',
-            mutated: 'a + b + 0',
-            status: 'SURVIVED',
-            killed_by: null,
-          },
-        ],
-      },
     });
   });
 
@@ -217,16 +179,16 @@ test.describe('FE-06 Tier 1: Evaluation API Metrics, Real Provenance, Assertion 
     const dialog = page.getByRole('dialog');
     await expect(dialog.locator('#execution-detail-title')).toHaveText(execution.suite_name);
 
-    await expect(dialog.getByTestId('metric-line-coverage')).toHaveText('80.0%');
-    await expect(dialog.getByTestId('metric-mutation-score')).toHaveText('75.0%');
-    await expect(dialog.getByTestId('metric-assertion-quality')).not.toHaveText('N/A');
-    await expect(dialog.getByTestId('metric-assertion-quality')).toContainText(/%$/);
-    await expect(dialog.getByTestId('metric-validity')).toContainText(/PASSED|100\.0%/i);
+    await expect(dialog.getByTestId('metric-line-coverage')).toHaveText('N/A');
+    await expect(dialog.getByTestId('metric-branch-coverage')).toHaveText('N/A');
+    await expect(dialog.getByTestId('metric-mutation-score')).toHaveText('N/A');
+    await expect(dialog.getByTestId('metric-assertion-quality')).toHaveText('N/A');
+    await expect(dialog.getByTestId('metric-syntax-validity')).toHaveText('100.0%');
 
     await dialog.getByTestId('tab-quality-evaluation').click();
-    await expect(dialog.getByTestId('coverage-status-pill')).toHaveText('80.0%');
-    await expect(dialog.getByTestId('mutation-status-pill')).toHaveText('75.0%');
-    await expect(dialog.getByTestId('assertion-status-pill')).toContainText(/%$/);
+    await expect(dialog.getByTestId('coverage-status-pill')).toHaveText('N/A');
+    await expect(dialog.getByTestId('mutation-status-pill')).toHaveText('N/A');
+    await expect(dialog.getByTestId('assertion-status-pill')).toHaveText('N/A');
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

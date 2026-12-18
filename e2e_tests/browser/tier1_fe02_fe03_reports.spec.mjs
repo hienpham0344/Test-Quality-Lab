@@ -107,38 +107,38 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
     });
     sharedExp = exp1.experiment;
     const gen1 = await startGenerationAndWait(user.accessToken, sharedProject.id, exp1.snapshot.id);
+    // SRS v1.2 anti-spoofing (H02): public /evaluate rejects spoofed coverage_trace / mutation_report
+    await apiRequest(`/projects/${sharedProject.id}/evaluations/runs/${gen1.runs[0].id}/evaluate`, {
+      method: 'POST',
+      token: user.accessToken,
+      body: {
+        coverage_trace: { covered_lines: 3, total_lines: 5, runner_status: 'COMPLETED', verified: true },
+      },
+      expectedStatus: 422,
+    });
+
+    const rubricByStrategy = { L1: 'EFFECTIVE', L2: 'WEAK', L3: 'TRIVIAL' };
     for (let i = 0; i < gen1.runs.length; i += 1) {
-      await evaluateRun(user.accessToken, sharedProject.id, gen1.runs[i].id, {
-        coverage_trace: {
-          covered_lines: 3 + (i % 2),
-          total_lines: 5,
-          runner_status: 'COMPLETED',
-          verified: true,
-        },
-        mutation_report: {
-          runner_status: 'COMPLETED',
-          mutants: [
-            {
-              id: `m-${i}-1`,
-              operator: 'AOR',
-              line: 2,
-              original: '+',
-              mutated: '-',
-              status: 'KILLED',
-              killed_by: 'test_add_positive',
-            },
-            {
-              id: `m-${i}-2`,
-              operator: 'ROR',
-              line: 2,
-              original: '+',
-              mutated: '*',
-              status: i === 0 ? 'SURVIVED' : 'KILLED',
-              killed_by: i === 0 ? null : 'test_add_zero',
-            },
-          ],
-        },
-      });
+      const r = gen1.runs[i];
+      const initialEval = await evaluateRun(user.accessToken, sharedProject.id, r.id, {});
+      const assertions = initialEval?.assertion_details?.assertions || [];
+      if (assertions.length > 0) {
+        const label = rubricByStrategy[r.strategy] || 'EFFECTIVE';
+        const isMixedWeak = r.strategy === 'L2';
+        await apiRequest(`/projects/${sharedProject.id}/evaluations/runs/${r.id}/assertion-reviews`, {
+          method: 'PUT',
+          token: user.accessToken,
+          body: {
+            reviews: assertions.map((a, idx) => ({
+              assertion_id: a.id,
+              rubric_label: isMixedWeak ? (idx % 2 === 0 ? 'EFFECTIVE' : 'WEAK') : label,
+              notes: `SRS v1.2 rubric ${label}`,
+            })),
+          },
+          expectedStatus: 200,
+        });
+        await evaluateRun(user.accessToken, sharedProject.id, r.id, {});
+      }
     }
 
     // 2. Multi-model project (2 models on L1 & L2 under identical frozen snapshot)
@@ -181,9 +181,7 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
     multiModelExp = exp2.experiment;
     const gen2 = await startGenerationAndWait(user.accessToken, multiModelProject.id, exp2.snapshot.id);
     for (const r of gen2.runs) {
-      await evaluateRun(user.accessToken, multiModelProject.id, r.id, {
-        coverage_trace: { covered_lines: 4, total_lines: 5, runner_status: 'COMPLETED', verified: true },
-      });
+      await evaluateRun(user.accessToken, multiModelProject.id, r.id, {});
     }
 
     // 3. Multi-snapshot experiment (Snapshot 1: source rev 1 L1; Snapshot 2: source rev 2 L2)
@@ -221,9 +219,7 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
     });
     multiSnapExp = exp3.experiment;
     const gen3a = await startGenerationAndWait(user.accessToken, multiSnapProject.id, exp3.snapshot.id);
-    await evaluateRun(user.accessToken, multiSnapProject.id, gen3a.runs[0].id, {
-      coverage_trace: { covered_lines: 4, total_lines: 5, runner_status: 'COMPLETED', verified: true },
-    });
+    await evaluateRun(user.accessToken, multiSnapProject.id, gen3a.runs[0].id, {});
 
     const msSrcV2 = await createSourceVersion(
       user.accessToken,
@@ -255,9 +251,7 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
       { method: 'POST', token: user.accessToken, expectedStatus: 201 },
     );
     const gen3b = await startGenerationAndWait(user.accessToken, multiSnapProject.id, snap3b.id);
-    await evaluateRun(user.accessToken, multiSnapProject.id, gen3b.runs[0].id, {
-      coverage_trace: { covered_lines: 5, total_lines: 5, runner_status: 'COMPLETED', verified: true },
-    });
+    await evaluateRun(user.accessToken, multiSnapProject.id, gen3b.runs[0].id, {});
   });
 
   // ---------------------------------------------------------------------------
@@ -398,8 +392,11 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
     const allModelsDl = page.waitForEvent('download');
     await page.getByTestId('export-comparison-csv-btn').click();
     const allModelsCsv = parseCsv(await readDownloadText(await allModelsDl));
-    expect(allModelsCsv.rows[0].comparability_status).toBe('CAUTION');
-    expect(allModelsCsv.rows[0].comparability_reasons).toMatch(/Multiple LLM models/i);
+    // Unified SRS v1.2 StrategySummaryService groups per (model, function_name)
+    expect(new Set(allModelsCsv.rows.map((r) => r.model))).toEqual(
+      new Set(['llama-3.3-70b-versatile', 'llama-3.1-8b-instant']),
+    );
+    expect(allModelsCsv.rows[0].comparability_status).toBe('COMPARABLE');
 
     await page.getByTestId('strategy-model-filter').selectOption('llama-3.3-70b-versatile');
     await expect(groups).toHaveCount(1);
@@ -413,7 +410,7 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
     expect(singleModelCsv.rows.length).toBeGreaterThanOrEqual(2);
     for (const row of singleModelCsv.rows) {
       expect(row.model).toBe('llama-3.3-70b-versatile');
-      expect(row.comparability_status).toBe('COMPATIBLE');
+      expect(row.comparability_status).toBe('COMPARABLE');
     }
 
     expect(consoleErrors).toEqual([]);
@@ -507,12 +504,18 @@ test.describe('FE-02 & FE-03 Tier 1: Provenance Comparison, Strategy Summary & S
 
     const l2Row = parsed.rows.find((r) => r.strategy === 'L2');
     const l1Row = parsed.rows.find((r) => r.strategy === 'L1');
+    const l3Row = parsed.rows.find((r) => r.strategy === 'L3');
     expect(l2Row).toBeTruthy();
     expect(l1Row).toBeTruthy();
-    expect(l2Row.baseline_coverage_delta).toBe('0.0');
-    expect(l2Row.baseline_mutation_delta).toBe('0.0');
-    const expectedL1CovDelta = Number((Number(l1Row.avg_coverage) - Number(l2Row.avg_coverage)).toFixed(2));
-    expect(Number(l1Row.baseline_coverage_delta)).toBe(expectedL1CovDelta);
+    expect(l3Row).toBeTruthy();
+    // Dynamic coverage & mutation deltas stay honest N/A while sandbox execution is disabled
+    expect(l2Row.baseline_coverage_delta).toBe('N/A');
+    expect(l2Row.baseline_mutation_delta).toBe('N/A');
+    expect(l1Row.baseline_coverage_delta).toBe('N/A');
+    // Static evaluated rubric & validity metrics export distinct numeric values (including 0.0 vs N/A)
+    expect(Number(l1Row.assertion_quality_mean)).toBe(100);
+    expect(Number(l2Row.assertion_quality_mean)).toBe(50);
+    expect(Number(l3Row.assertion_quality_mean)).toBe(0);
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);

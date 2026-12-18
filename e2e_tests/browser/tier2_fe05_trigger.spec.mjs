@@ -326,8 +326,9 @@ test.describe('FE-05 Tier 2: Snapshot Drift, Override Clarity, Empty/Ineligible 
       expect(sentBody.dataset_id).toBe(dsV1.dataset_id);
       expect(sentBody.source_id).toBe(srcV1.source_id);
       const detail = await getExecutionDetail(user.accessToken, project.id, created.id);
-      expect(detail.source_sha256).toBe(srcV2.sha256);
-      expect(detail.dataset_sha256).toBe(dsV2.sha256);
+      // SRS v1.2 execution input lock (FR-EXE-001 / BR-02): execution stays pinned to frozen snapshot hashes
+      expect(detail.source_sha256).toBe(srcV1.sha256);
+      expect(detail.dataset_sha256).toBe(dsV1.sha256);
     } else {
       // If override controls were removed altogether, frozen snapshot is strictly enforced
       const postReqPromise = page.waitForRequest(

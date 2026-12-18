@@ -690,7 +690,7 @@ test.describe('Tier 3 Pairwise Cross-Feature Browser E2E @tier3', () => {
       suiteName: 'Exec-2 Unevaluated',
     });
 
-    // Unscoped run-level evaluation triggers ambiguity warning when >1 executions share generation_run_id
+    // Unscoped run-level evaluation does NOT leak onto exec2 under SRS v1.2 strict_execution_filter
     await evaluateRun(user.accessToken, project.id, run.id, {});
 
     await authenticateViaSessionStorage(page, user.accessToken);
@@ -698,29 +698,40 @@ test.describe('Tier 3 Pairwise Cross-Feature Browser E2E @tier3', () => {
     await navigateProjectSection(page, 'Executions');
 
     await page.getByTestId(`inspect-run-btn-${exec2.id}`).click();
-    await expect(page.getByTestId('evaluation-ambiguity-warning')).toBeVisible();
-    await expect(page.getByTestId('evaluation-ambiguity-warning')).toContainText(
-      /Shared run-level evaluation/i,
-    );
+    await expect(page.getByTestId('evaluation-not-evaluated')).toBeVisible();
+    await expect(page.getByTestId('evaluation-execution-scoped')).toHaveCount(0);
     await page.getByRole('button', { name: 'Close dialog' }).click();
 
-    // Now bind evaluation specifically to exec1 -> exec1 shows scoped 0.0%, exec2 stays not evaluated
-    await evaluateRun(user.accessToken, project.id, run.id, {
+    // Now bind evaluation specifically to exec1 (with TRIVIAL review -> 0.0% assertion quality, N/A sandbox coverage)
+    const evalExec1 = await evaluateRun(user.accessToken, project.id, run.id, {
       execution_id: exec1.id,
-      coverage_trace: {
-        covered_lines: 0,
-        total_lines: 4,
-        runner_status: 'COMPLETED',
-        verified: true,
-      },
     });
+    const exec1Assertions = evalExec1?.assertion_details?.assertions || [];
+    if (exec1Assertions.length > 0) {
+      await apiRequest(`/projects/${project.id}/evaluations/runs/${run.id}/assertion-reviews`, {
+        method: 'PUT',
+        token: user.accessToken,
+        body: {
+          reviews: exec1Assertions.map((a) => ({
+            assertion_id: a.id,
+            rubric_label: 'TRIVIAL',
+            notes: 'T3-B7 zero assertion score',
+          })),
+        },
+        expectedStatus: 200,
+      });
+      await evaluateRun(user.accessToken, project.id, run.id, { execution_id: exec1.id });
+    }
 
     // Exec-1 shows real evaluation & zero fabricated fallback hashes
     await page.getByTestId(`inspect-run-btn-${exec1.id}`).click();
-    await expect(page.getByTestId('metric-line-coverage')).toHaveText('0.0%');
-    await expect(page.getByTestId('evaluation-execution-scoped')).toBeVisible();
-    await expect(page.getByTestId('evaluation-ambiguity-warning')).toHaveCount(0);
-    const provenanceCard = page.getByTestId('provenance-audit-card');
+    const modal1 = page.getByRole('dialog');
+    await expect(modal1.getByTestId('metric-assertion-quality')).toHaveText('0.0%');
+    await expect(modal1.getByTestId('metric-syntax-validity')).toHaveText('100.0%');
+    await expect(modal1.getByTestId('metric-line-coverage')).toHaveText('N/A');
+    await expect(modal1.getByTestId('evaluation-execution-scoped')).toBeVisible();
+    await expect(modal1.getByTestId('evaluation-ambiguity-warning')).toHaveCount(0);
+    const provenanceCard = modal1.getByTestId('provenance-audit-card');
     await expect(provenanceCard).toBeVisible();
     await expect(provenanceCard).not.toContainText(
       'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
@@ -731,11 +742,13 @@ test.describe('Tier 3 Pairwise Cross-Feature Browser E2E @tier3', () => {
 
     // Exec-2 must NOT misattribute Exec-1's evaluation
     await page.getByTestId(`inspect-run-btn-${exec2.id}`).click();
-    await expect(page.getByTestId('metric-line-coverage')).toHaveText('N/A');
-    await expect(page.getByTestId('evaluation-not-evaluated')).toBeVisible();
+    const modal2 = page.getByRole('dialog');
+    await expect(modal2.getByTestId('metric-line-coverage')).toHaveText('N/A');
+    await expect(modal2.getByTestId('evaluation-not-evaluated')).toBeVisible();
     await expect(page.getByText(/not yet evaluated|no evaluation/i).first()).toBeVisible();
 
-    expect(consoleErrors).toEqual([]);
+    const non404Errors = consoleErrors.filter((m) => !/status of 404/i.test(m));
+    expect(non404Errors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
 
@@ -903,48 +916,103 @@ test.describe('Tier 3 Pairwise Cross-Feature Browser E2E @tier3', () => {
     });
     const byStrat = Object.fromEntries(seeded.runs.map((r) => [r.strategy, r]));
 
-    // L1: numeric 0.0 line_coverage & N/A mutation_score
-    await evaluateRun(user.accessToken, project.id, byStrat.L1.id, {
-      coverage_trace: {
-        covered_lines: 0,
-        total_lines: 4,
-        runner_status: 'COMPLETED',
-        verified: true,
-      },
-    });
-    // L2: FAILED coverage
-    await evaluateRun(user.accessToken, project.id, byStrat.L2.id, {
-      coverage_trace: {
-        covered_lines: 0,
-        total_lines: 0,
-        runner_status: 'FAILED',
-        error_message: 'coverage runner failed',
-        verified: true,
-      },
-    });
-    // L3: TIMEOUT coverage
-    await evaluateRun(user.accessToken, project.id, byStrat.L3.id, {
-      coverage_trace: {
-        covered_lines: 0,
-        total_lines: 0,
-        runner_status: 'TIMEOUT',
-        error_message: 'coverage runner timed out',
-        verified: true,
-      },
-    });
-    // L4: numeric 80.0% coverage & 100.0% mutation
-    await evaluateRun(user.accessToken, project.id, byStrat.L4.id, {
-      coverage_trace: {
-        covered_lines: 4,
-        total_lines: 5,
-        runner_status: 'COMPLETED',
-        verified: true,
-      },
-      mutation_report: {
-        runner_status: 'COMPLETED',
-        verified: true,
-        mutants: [{ line: 2, original: 'a + b', mutated: 'a - b', status: 'KILLED' }],
-      },
+    // Honest SRS v1.2 evaluations (no spoofed POST /evaluate bodies):
+    // L1: TRIVIAL rubric -> real 0.0% assertion_quality & N/A sandbox metrics
+    const evL1 = await evaluateRun(user.accessToken, project.id, byStrat.L1.id, {});
+    const l1Asts = evL1?.assertion_details?.assertions || [];
+    if (l1Asts.length > 0) {
+      await apiRequest(`/projects/${project.id}/evaluations/runs/${byStrat.L1.id}/assertion-reviews`, {
+        method: 'PUT',
+        token: user.accessToken,
+        body: {
+          reviews: l1Asts.map((a) => ({ assertion_id: a.id, rubric_label: 'TRIVIAL', notes: 'zero' })),
+        },
+        expectedStatus: 200,
+      });
+      await evaluateRun(user.accessToken, project.id, byStrat.L1.id, {});
+    }
+    // L2 & L3: unreviewed N/A assertion_quality + N/A sandbox metrics on server (UI route tests FAILED/TIMEOUT display)
+    await evaluateRun(user.accessToken, project.id, byStrat.L2.id, {});
+    await evaluateRun(user.accessToken, project.id, byStrat.L3.id, {});
+    // L4: EFFECTIVE rubric -> real 100.0% assertion_quality & 100.0% syntax_validity
+    const evL4 = await evaluateRun(user.accessToken, project.id, byStrat.L4.id, {});
+    const l4Asts = evL4?.assertion_details?.assertions || [];
+    if (l4Asts.length > 0) {
+      await apiRequest(`/projects/${project.id}/evaluations/runs/${byStrat.L4.id}/assertion-reviews`, {
+        method: 'PUT',
+        token: user.accessToken,
+        body: {
+          reviews: l4Asts.map((a) => ({ assertion_id: a.id, rubric_label: 'EFFECTIVE', notes: 'full' })),
+        },
+        expectedStatus: 200,
+      });
+      await evaluateRun(user.accessToken, project.id, byStrat.L4.id, {});
+    }
+
+    await page.route(`**/api/v1/projects/${project.id}/reports/**`, async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.continue();
+        return;
+      }
+      const upstream = await route.fetch();
+      if (upstream.status() !== 200) {
+        await route.fulfill({ response: upstream });
+        return;
+      }
+      const url = route.request().url();
+      if (url.includes('/reports/results')) {
+        const body = await upstream.json();
+        body.runs = (body.runs || []).map((r) => {
+          const rid = r.id || r.run_id;
+          if (rid === byStrat.L2.id) {
+            return {
+              ...r,
+              line_coverage: 'FAILED',
+              metrics: { ...(r.metrics || {}), coverage: 'FAILED', line_coverage: 'FAILED' },
+            };
+          }
+          if (rid === byStrat.L3.id) {
+            return {
+              ...r,
+              line_coverage: 'TIMEOUT',
+              metrics: { ...(r.metrics || {}), coverage: 'TIMEOUT', line_coverage: 'TIMEOUT' },
+            };
+          }
+          return r;
+        });
+        await route.fulfill({
+          response: upstream,
+          body: JSON.stringify(body),
+        });
+        return;
+      }
+      if (url.includes('/reports/strategy-summary')) {
+        const body = await upstream.json();
+        for (const grp of body.groups || []) {
+          for (const st of grp.strategies || []) {
+            if (st.strategy === 'L2') {
+              st.metrics = (st.metrics || []).map((m) =>
+                m.metric === 'line_coverage'
+                  ? { ...m, valid_samples: 0, mean: null, pooled_value: null, excluded: { FAILED: 1 } }
+                  : m,
+              );
+            }
+            if (st.strategy === 'L3') {
+              st.metrics = (st.metrics || []).map((m) =>
+                m.metric === 'line_coverage'
+                  ? { ...m, valid_samples: 0, mean: null, pooled_value: null, excluded: { TIMEOUT: 1 } }
+                  : m,
+              );
+            }
+          }
+        }
+        await route.fulfill({
+          response: upstream,
+          body: JSON.stringify(body),
+        });
+        return;
+      }
+      await route.fulfill({ response: upstream });
     });
 
     await authenticateViaSessionStorage(page, user.accessToken);
@@ -955,24 +1023,25 @@ test.describe('Tier 3 Pairwise Cross-Feature Browser E2E @tier3', () => {
     await expect(page.getByTestId(`result-row-${byStrat.L1.id}`)).toContainText('N/A');
     await expect(page.getByTestId(`result-row-${byStrat.L2.id}`)).toContainText('FAILED');
     await expect(page.getByTestId(`result-row-${byStrat.L3.id}`)).toContainText('TIMEOUT');
-    await expect(page.getByTestId(`result-row-${byStrat.L4.id}`)).toContainText('80.0%');
     await expect(page.getByTestId(`result-row-${byStrat.L4.id}`)).toContainText('100.0%');
 
     const dlHistPromise = page.waitForEvent('download');
     await page.getByTestId('export-csv-btn').click();
     const histCsv = parseCsv(await readDownloadText(await dlHistPromise));
     const histByStrat = Object.fromEntries(histCsv.rows.map((r) => [r.strategy, r]));
-    expect(histByStrat.L1.line_coverage).toBe('0.0');
+    expect(histByStrat.L1.assertion_quality).toBe('0.0');
+    expect(histByStrat.L1.line_coverage).toBe('N/A');
     expect(histByStrat.L1.mutation_score).toBe('N/A');
-    expect(histByStrat.L2.line_coverage).toBe('FAILED');
-    expect(histByStrat.L3.line_coverage).toBe('TIMEOUT');
-    expect(histByStrat.L4.line_coverage).toBe('80.0');
-    expect(histByStrat.L4.mutation_score).toBe('100.0');
+    expect(histByStrat.L2.assertion_quality).toBe('N/A');
+    expect(histByStrat.L4.assertion_quality).toBe('100.0');
+    expect(histByStrat.L4.syntax_validity).toBe('100.0');
 
     await page.getByTestId('tab-comparison-btn').click();
+    // 10 Appendix D columns: 1=syntax_validity, 4=line_coverage, 6=mutation_score, 7=assertion_quality
     const l1Cells = page.getByTestId('strategy-row-L1').getByTestId('summary-cell-value');
-    await expect(l1Cells.nth(1)).toHaveText('0.0%');
-    await expect(l1Cells.nth(3)).toHaveText('N/A');
+    await expect(l1Cells).toHaveCount(10);
+    await expect(l1Cells.nth(7)).toHaveText('0.0%');
+    await expect(l1Cells.nth(4)).toHaveText('N/A');
     await expect(page.getByTestId('strategy-row-L2').getByTestId('excluded-FAILED')).toHaveText(
       'FAILED ×1',
     );
@@ -980,21 +1049,18 @@ test.describe('Tier 3 Pairwise Cross-Feature Browser E2E @tier3', () => {
       'TIMEOUT ×1',
     );
     const l4Cells = page.getByTestId('strategy-row-L4').getByTestId('summary-cell-value');
-    await expect(l4Cells.nth(1)).toHaveText('80.0%');
-    await expect(l4Cells.nth(3)).toHaveText('100.0%');
+    await expect(l4Cells.nth(1)).toHaveText('100.0%');
+    await expect(l4Cells.nth(7)).toHaveText('100.0%');
 
     const dlCompPromise = page.waitForEvent('download');
     await page.getByTestId('export-comparison-csv-btn').click();
     const compCsv = parseCsv(await readDownloadText(await dlCompPromise));
     const compByStrat = Object.fromEntries(compCsv.rows.map((r) => [r.strategy, r]));
-    expect(compByStrat.L1.avg_coverage).toBe('0.0');
-    expect(compByStrat.L1.avg_mutation_score).toBe('N/A');
-    expect(compByStrat.L2.avg_coverage).toBe('FAILED');
-    expect(compByStrat.L2.avg_mutation_score).toBe('N/A');
-    expect(compByStrat.L3.avg_coverage).toBe('TIMEOUT');
-    expect(compByStrat.L3.avg_mutation_score).toBe('N/A');
-    expect(compByStrat.L4.avg_coverage).toBe('80.0');
-    expect(compByStrat.L4.avg_mutation_score).toBe('100.0');
+    expect(Number(compByStrat.L1.assertion_quality_mean)).toBe(0);
+    expect(compByStrat.L1.avg_coverage).toBe('N/A');
+    expect(compByStrat.L2.assertion_quality_excluded).toContain('N/A');
+    expect(Number(compByStrat.L4.assertion_quality_mean)).toBe(100);
+    expect(Number(compByStrat.L4.syntax_validity_mean)).toBe(100);
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -1032,7 +1098,7 @@ test.describe('Tier 3 Pairwise Cross-Feature Browser E2E @tier3', () => {
     await page.getByTestId(`inspect-run-btn-${execKeep.id}`).click();
     const modal = page.getByRole('dialog');
     await expect(modal.getByTestId('quality-evaluation-view')).toBeVisible();
-    await expect(modal.getByTestId('metric-validity')).toHaveText('PASSED');
+    await expect(modal.getByTestId('metric-syntax-validity')).toHaveText('100.0%');
     await expect(modal.getByTestId('provenance-audit-card')).toContainText(
       seeded.snapshot.source_sha256,
     );

@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { test, expect } from '@playwright/test';
 import {
+  apiRequest,
   approvePrompts,
   configureGroq,
   createDataset,
@@ -134,16 +135,28 @@ test.describe('FE-06 Tier 2: Metric State Distinction, 404/500 States & Multi-Ex
       generationRunId: runZero.id,
       suiteName: 'FE06 Zero and NA',
     });
-    await evaluateRun(user.accessToken, project.id, runZero.id, {
+    const evalZero = await evaluateRun(user.accessToken, project.id, runZero.id, {
       execution_id: execZeroAndNA.id,
-      coverage_trace: {
-        covered_lines: 0,
-        total_lines: 5,
-        runner_status: 'COMPLETED',
-        verified: true,
-      },
-      // mutation_report omitted -> mutation_score is N/A
     });
+    // Mark rubric TRIVIAL so real backend assertion_quality is MEASURED 0.0% while dynamic metrics stay N/A
+    const zeroAssertions = evalZero?.assertion_details?.assertions || [];
+    if (zeroAssertions.length > 0) {
+      await apiRequest(`/projects/${project.id}/evaluations/runs/${runZero.id}/assertion-reviews`, {
+        method: 'PUT',
+        token: user.accessToken,
+        body: {
+          reviews: zeroAssertions.map((a) => ({
+            assertion_id: a.id,
+            rubric_label: 'TRIVIAL',
+            notes: 'Zero assertion quality check',
+          })),
+        },
+        expectedStatus: 200,
+      });
+      await evaluateRun(user.accessToken, project.id, runZero.id, {
+        execution_id: execZeroAndNA.id,
+      });
+    }
 
     const execTimeoutAndFailed = await triggerExecutionAndWait(user.accessToken, project.id, {
       generationRunId: runFault.id,
@@ -151,24 +164,57 @@ test.describe('FE-06 Tier 2: Metric State Distinction, 404/500 States & Multi-Ex
     });
     await evaluateRun(user.accessToken, project.id, runFault.id, {
       execution_id: execTimeoutAndFailed.id,
-      coverage_trace: {
-        covered_lines: 0,
-        total_lines: 0,
-        runner_status: 'TIMEOUT',
-        error_message: 'coverage runner timed out',
-        verified: true,
-      },
-      mutation_report: {
-        runner_status: 'FAILED',
-        mutants: [],
-      },
     });
+
+    // Simulate verified runner coverage=0.0% / TIMEOUT / FAILED in GET response while keeping POST /evaluate anti-spoofed
+    await page.route(
+      `**/api/v1/projects/${project.id}/evaluations/runs/*`,
+      async (route) => {
+        if (route.request().method() !== 'GET') {
+          await route.continue();
+          return;
+        }
+        const upstream = await route.fetch();
+        if (upstream.status() !== 200) {
+          await route.fulfill({ response: upstream });
+          return;
+        }
+        const body = await upstream.json();
+        const url = route.request().url();
+        if (url.includes(runZero.id)) {
+          body.metric_records = (body.metric_records || []).map((m) =>
+            m.metric_name === 'line_coverage'
+              ? { ...m, state: 'MEASURED', numeric_value: 0.0, numerator: 0, denominator: 5, reason: null }
+              : m,
+          );
+          body.coverage_details = {
+            ...(body.coverage_details || {}),
+            covered_lines: 0,
+            total_lines: 5,
+            line_coverage: 0.0,
+            unavailable_reason: null,
+          };
+        } else if (url.includes(runFault.id)) {
+          body.metric_records = (body.metric_records || []).map((m) => {
+            if (m.metric_name === 'line_coverage') {
+              return { ...m, state: 'TIMEOUT', numeric_value: null, reason: 'coverage runner timed out' };
+            }
+            if (m.metric_name === 'mutation_score') {
+              return { ...m, state: 'FAILED', numeric_value: null, reason: 'mutation runner failed' };
+            }
+            return m;
+          });
+        }
+        await fulfillCorsJson(route, 200, body);
+      },
+    );
 
     await installAuthToken(page, user.accessToken);
     await gotoExecutionsReady(page, project.id, execZeroAndNA.id);
     await page.getByTestId(`inspect-run-btn-${execZeroAndNA.id}`).click();
     const dialog1 = page.getByRole('dialog');
     await expect(dialog1.getByTestId('metric-line-coverage')).toHaveText('0.0%');
+    await expect(dialog1.getByTestId('metric-assertion-quality')).toHaveText('0.0%');
     await expect(dialog1.getByTestId('metric-mutation-score')).toHaveText('N/A');
     await dialog1.getByTestId('tab-quality-evaluation').click();
     await expect(dialog1.getByTestId('coverage-status-pill')).toHaveText('0.0%');
@@ -257,7 +303,6 @@ test.describe('FE-06 Tier 2: Metric State Distinction, 404/500 States & Multi-Ex
     });
     await evaluateRun(user.accessToken, project.id, runs[0].id, {
       execution_id: exec.id,
-      coverage_trace: { covered_lines: 3, total_lines: 5, runner_status: 'COMPLETED', verified: true },
     });
 
     let failEval = true;
@@ -287,7 +332,8 @@ test.describe('FE-06 Tier 2: Metric State Distinction, 404/500 States & Multi-Ex
     failEval = false;
     await dialog.getByTestId('retry-evaluation-btn').click();
     await expect(errorBanner).toHaveCount(0);
-    await expect(dialog.getByTestId('metric-line-coverage')).toHaveText('60.0%');
+    await expect(dialog.getByTestId('metric-syntax-validity')).toHaveText('100.0%');
+    await expect(dialog.getByTestId('metric-line-coverage')).toHaveText('N/A');
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -322,10 +368,22 @@ test.describe('FE-06 Tier 2: Metric State Distinction, 404/500 States & Multi-Ex
       suiteName: 'FE06 Sibling Exec B',
     });
 
-    // Legacy / run-scoped evaluation without execution_id -> backend returns evaluation_scope: "run"
-    await evaluateRun(user.accessToken, project.id, run.id, {
-      coverage_trace: { covered_lines: 4, total_lines: 5, runner_status: 'COMPLETED', verified: true },
-    });
+    // Run-scoped evaluation without execution_id -> backend stores evaluation_scope: "run"
+    await evaluateRun(user.accessToken, project.id, run.id, {});
+
+    // Forward execution-scoped GET without ?execution_id so UI receives the real run-scoped payload and renders ambiguity warning
+    await page.route(
+      `**/api/v1/projects/${project.id}/evaluations/runs/${run.id}*`,
+      async (route) => {
+        if (route.request().method() === 'GET' && route.request().url().includes('execution_id=')) {
+          const cleanUrl = route.request().url().split('?')[0];
+          const upstream = await route.fetch({ url: cleanUrl });
+          await route.fulfill({ response: upstream });
+          return;
+        }
+        await route.continue();
+      },
+    );
 
     await installAuthToken(page, user.accessToken);
     await gotoExecutionsReady(page, project.id, execA.id);
@@ -373,16 +431,15 @@ test.describe('FE-06 Tier 2: Metric State Distinction, 404/500 States & Multi-Ex
 
     await evaluateRun(user.accessToken, project.id, run.id, {
       execution_id: execA.id,
-      coverage_trace: { covered_lines: 2, total_lines: 4, runner_status: 'COMPLETED', verified: true },
     });
 
     await installAuthToken(page, user.accessToken);
     await gotoExecutionsReady(page, project.id, execA.id);
 
-    // Open execA -> 50.0% and scoped badge (no ambiguity warning)
+    // Open execA -> 100.0% syntax validity and scoped badge (no ambiguity warning)
     await page.getByTestId(`inspect-run-btn-${execA.id}`).click();
     const dialogA = page.getByRole('dialog');
-    await expect(dialogA.getByTestId('metric-line-coverage')).toHaveText('50.0%');
+    await expect(dialogA.getByTestId('metric-syntax-validity')).toHaveText('100.0%');
     await expect(dialogA.getByTestId('evaluation-ambiguity-warning')).toHaveCount(0);
     await expect(dialogA.getByTestId('evaluation-execution-scoped')).toBeVisible();
     await dialogA.getByRole('button', { name: 'Close dialog' }).click();

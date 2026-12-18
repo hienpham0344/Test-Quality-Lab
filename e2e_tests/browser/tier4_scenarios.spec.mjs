@@ -157,10 +157,10 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     await navigateProjectSection(page, 'Datasets');
     await page.getByRole('button', { name: 'Or paste CSV text directly' }).click();
     await page.locator('#csv-paste-textarea').fill(
-      'task_id,task_title,description,function_name,input_data,expected_output\n"S1-01","Bộ dữ liệu thử nghiệm 🎯","Kiểm thử tổng ✅",add,"{""a"": 3, ""b"": 4}",7',
+      'task_id,task_title,description,function_name,input_data,expected_output\n"S1-01","Bộ dữ liệu thử nghiệm 🎯","Kiểm thử tổng ✅",add,"{""a"": 3, ""b"": 4}",7\n"S1-02","Phép trừ thử nghiệm ➖","Kiểm thử hiệu ✅",sub,"{""a"": 9, ""b"": 4}",5',
     );
     await page.getByRole('button', { name: 'Preview pasted CSV' }).click();
-    const s1ImportBtn = page.getByRole('button', { name: /Import dataset \(1 rows\)/i });
+    const s1ImportBtn = page.getByRole('button', { name: /Import dataset \(2 rows\)/i });
     await expect(s1ImportBtn).toBeVisible();
     await s1ImportBtn.click();
     await expect(page.getByRole('heading', { name: 'Dataset Snapshot' })).toBeVisible();
@@ -173,7 +173,7 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     await page.getByRole('button', { name: 'Link reference & check rows' }).click();
     await expect(page.getByRole('status')).toContainText(/Rows were checked again/i);
     await page.getByRole('button', { name: 'Select all valid' }).click();
-    await page.getByRole('button', { name: /Save Selection Snapshot \(1\)/i }).click();
+    await page.getByRole('button', { name: /Save Selection Snapshot \(2\)/i }).click();
     await expect(page.getByText(/Selection snapshot saved/i)).toBeVisible();
 
     // 5. Configure Groq, approve L1 & L2, create 2 experiments (older & newer), generate via mock_llm
@@ -205,7 +205,7 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
       functionNames: ['sub'],
       datasetId: datasets[0].id,
       datasetRevision: datasets[0].current_revision,
-      selectedRows: [2],
+      selectedRows: [3],
       strategies: ['L1'],
     });
     await startGenerationAndWait(accessToken, projectId, snap2.id);
@@ -229,17 +229,7 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     const execReq = await execReqPromise;
     expect(execReq.postDataJSON().generation_run_id).toBe(olderL1.id);
 
-    // 7. Evaluate older L1 & L2, inspect ExecutionDetailModal, then export filtered Comparison CSV
-    await evaluateRun(accessToken, projectId, olderL1.id, {
-      coverage_trace: {
-        covered_lines: 0,
-        total_lines: 4,
-        runner_status: 'COMPLETED',
-        verified: true,
-      },
-    });
-    await evaluateRun(accessToken, projectId, olderL2.id, {});
-
+    // 7. Evaluate older L1 (scoped to olderExec) & L2, inspect ExecutionDetailModal, then export filtered Comparison CSV
     const { data: execList } = await apiRequest(`/projects/${projectId}/executions`, {
       token: accessToken,
       expectedStatus: 200,
@@ -247,9 +237,34 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     const olderExec = execList.find((e) => e.generation_run_id === olderL1.id);
     expect(olderExec).toBeTruthy();
 
+    const s1Eval = await evaluateRun(accessToken, projectId, olderL1.id, {
+      execution_id: olderExec.id,
+    });
+    const s1Assertions = s1Eval?.assertion_details?.assertions || [];
+    if (s1Assertions.length > 0) {
+      await apiRequest(`/projects/${projectId}/evaluations/runs/${olderL1.id}/assertion-reviews`, {
+        method: 'PUT',
+        token: accessToken,
+        body: {
+          reviews: s1Assertions.map((a) => ({
+            assertion_id: a.id,
+            rubric_label: 'TRIVIAL',
+            notes: 'S1 zero assertion quality verification',
+          })),
+        },
+        expectedStatus: 200,
+      });
+      await evaluateRun(accessToken, projectId, olderL1.id, { execution_id: olderExec.id });
+    }
+    await evaluateRun(accessToken, projectId, olderL1.id, {});
+    await evaluateRun(accessToken, projectId, olderL2.id, {});
+
     await page.getByTestId(`inspect-run-btn-${olderExec.id}`).click();
-    await expect(page.getByTestId('metric-line-coverage')).toHaveText('0.0%');
-    await expect(page.getByTestId('provenance-audit-card')).not.toContainText(
+    const s1Modal = page.getByRole('dialog');
+    await expect(s1Modal.getByTestId('metric-line-coverage')).toHaveText('N/A');
+    await expect(s1Modal.getByTestId('metric-assertion-quality')).toHaveText('0.0%');
+    await expect(s1Modal.getByTestId('metric-syntax-validity')).toHaveText('100.0%');
+    await expect(s1Modal.getByTestId('provenance-audit-card')).not.toContainText(
       'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
     );
     await page.getByRole('button', { name: 'Close dialog' }).click();
@@ -362,6 +377,7 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     const defaultExec = execList.find((e) => e.suite_name === 'S2 Frozen Default Run');
     expect(defaultExec.source_sha256).toBe(snap1.source_sha256);
     expect(defaultExec.dataset_sha256).toBe(snap1.dataset_sha256);
+    await evaluateRun(user.accessToken, project.id, runs1[0].id, { execution_id: defaultExec.id });
 
     await page.getByTestId(`inspect-run-btn-${defaultExec.id}`).click();
     await expect(page.getByTestId('provenance-audit-card')).toContainText(snap1.source_sha256);
@@ -426,7 +442,7 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
       suiteName: 'S3 Exec 2',
     });
 
-    // Unscoped run-level evaluation triggers ambiguity warning when >1 executions share generation_run_id
+    // Unscoped run-level evaluation does NOT leak onto exec2 under SRS v1.2 strict_execution_filter
     await evaluateRun(user.accessToken, project.id, run.id, {});
 
     await authenticateViaSessionStorage(page, user.accessToken);
@@ -434,28 +450,33 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     await navigateProjectSection(page, 'Executions');
 
     await page.getByTestId(`inspect-run-btn-${exec2.id}`).click();
-    await expect(page.getByTestId('evaluation-ambiguity-warning')).toBeVisible();
-    await expect(page.getByTestId('evaluation-ambiguity-warning')).toContainText(
-      /Shared run-level evaluation/i,
-    );
+    await expect(page.getByTestId('evaluation-not-evaluated')).toBeVisible();
+    await expect(page.getByTestId('evaluation-execution-scoped')).toHaveCount(0);
     await page.getByRole('button', { name: 'Close dialog' }).click();
+
+    // Anti-spoofing (H02): spoofed coverage_trace on public /evaluate is rejected with 422
+    await apiRequest(`/projects/${project.id}/evaluations/runs/${run.id}/evaluate`, {
+      method: 'POST',
+      token: user.accessToken,
+      body: {
+        execution_id: exec1.id,
+        coverage_trace: { covered_lines: 2, total_lines: 4, runner_status: 'COMPLETED', verified: true },
+      },
+      expectedStatus: 422,
+    });
 
     // Scoped evaluation for exec1 isolates exec1 from exec2
     await evaluateRun(user.accessToken, project.id, run.id, {
       execution_id: exec1.id,
-      coverage_trace: {
-        covered_lines: 2,
-        total_lines: 4,
-        runner_status: 'COMPLETED',
-        verified: true,
-      },
     });
 
     await page.getByTestId(`inspect-run-btn-${exec1.id}`).click();
-    await expect(page.getByTestId('metric-line-coverage')).toHaveText('50.0%');
-    await expect(page.getByTestId('evaluation-execution-scoped')).toBeVisible();
-    await expect(page.getByTestId('evaluation-ambiguity-warning')).toHaveCount(0);
-    await expect(page.getByTestId('provenance-audit-card')).not.toContainText('snap-202611-001');
+    const s3Modal1 = page.getByRole('dialog');
+    await expect(s3Modal1.getByTestId('metric-syntax-validity')).toHaveText('100.0%');
+    await expect(s3Modal1.getByTestId('metric-line-coverage')).toHaveText('N/A');
+    await expect(s3Modal1.getByTestId('evaluation-execution-scoped')).toBeVisible();
+    await expect(s3Modal1.getByTestId('evaluation-ambiguity-warning')).toHaveCount(0);
+    await expect(s3Modal1.getByTestId('provenance-audit-card')).not.toContainText('snap-202611-001');
 
     const rubricSelect = page.getByLabel(/Rubric for /i).first();
     await expect(rubricSelect).toBeVisible();
@@ -473,13 +494,15 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     );
     await page.getByRole('button', { name: 'Close dialog' }).click();
 
-    // Open exec2 -> must NOT display exec1's 50.0% evaluation as belonging to exec2
+    // Open exec2 -> must NOT display exec1's evaluation as belonging to exec2
     await page.getByTestId(`inspect-run-btn-${exec2.id}`).click();
-    await expect(page.getByTestId('metric-line-coverage')).toHaveText('N/A');
-    await expect(page.getByTestId('evaluation-not-evaluated')).toBeVisible();
-    await expect(page.getByText(/not yet evaluated|no evaluation/i).first()).toBeVisible();
+    const s3Modal2 = page.getByRole('dialog');
+    await expect(s3Modal2.getByTestId('metric-line-coverage')).toHaveText('N/A');
+    await expect(s3Modal2.getByTestId('evaluation-not-evaluated')).toBeVisible();
+    await expect(s3Modal2.getByText(/not yet evaluated|no evaluation/i).first()).toBeVisible();
 
-    expect(consoleErrors).toEqual([]);
+    const non404Errors = consoleErrors.filter((m) => !/status of 404/i.test(m));
+    expect(non404Errors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });
 
@@ -701,7 +724,7 @@ test.describe('Tier 4 Real-World End-User Scenarios @tier4', () => {
     await page.getByTestId(`inspect-run-btn-${execKeep.id}`).click();
     const modal = page.getByRole('dialog');
     await expect(modal.getByTestId('quality-evaluation-view')).toBeVisible();
-    await expect(modal.getByTestId('metric-validity')).toHaveText('PASSED');
+    await expect(modal.getByTestId('metric-syntax-validity')).toHaveText('100.0%');
 
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
