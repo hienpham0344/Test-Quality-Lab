@@ -1,15 +1,14 @@
 # Test Quality Lab
 
-Web application for generating and evaluating Python tests with LLMs.
-This repository contains the **application only**; research notebooks, studies,
-and a separate research repository are explicitly out of scope.
+Web application for generating and evaluating Python **pytest** suites across `L1`–`L5` LLM prompt strategies (`SRS v1.2`).
+This repository contains the **application only**; offline statistical studies, research notebooks, and the separate NCKH research repository are explicitly out of scope (`AGENTS.md`, [`docs/requirements/srs-notes.md`](docs/requirements/srs-notes.md)).
 
 ## Stack
-- Frontend: React, Vite, JavaScript / JSX, React Router, TanStack Query, Tailwind CSS
-- API: FastAPI, SQLAlchemy 2, Alembic, PostgreSQL
-- Background jobs: Celery with Redis
-- Runtime: Docker Compose for local development
-- Sandbox: a separate runner image and hardened launch policy; execution is **disabled by default**
+- **Frontend**: React 19, Vite, JavaScript / JSX, React Router, TanStack Query, Tailwind CSS — Carbon Dark workbench UI with 4-group project navigation and route-level code splitting (`< 500 kB` per production JS chunk)
+- **API**: FastAPI modular monolith (`router -> service -> repository`), SQLAlchemy 2, Alembic (head **`20261218_0017`**), PostgreSQL 16
+- **Background jobs**: Celery `worker` + `beat` with Redis 7
+- **Runtime**: Docker Compose (`postgres`, `redis`, `mailpit`, `backend`, `worker`, `beat`, `frontend`)
+- **Sandbox**: Hardened `SandboxPolicy` and isolated runner image; **untrusted execution is disabled by default (`SANDBOX_DISABLED`)**
 
 ## Quick start (requires Docker Engine + Compose)
 
@@ -18,53 +17,42 @@ cp .env.example .env
 # Change local-only passwords before using outside a disposable dev environment.
 # Set CREDENTIAL_ENCRYPTION_KEYS in .env first (see docs/development/setup.md 2.1), or AI config answers 503.
 docker compose up --build -d
-# The backend applies Alembic migrations on start; check with:
+# The backend applies Alembic migrations on start; confirm schema head (20261218_0017) with:
 docker compose exec backend alembic current
 ```
 
-- Frontend: http://localhost:5173
-- API OpenAPI docs: http://localhost:8000/docs
-- API live check: http://localhost:8000/health
-- API readiness: http://localhost:8000/ready
-- Mailpit: http://localhost:8025
+- Frontend workbench: `http://localhost:5173`
+- API OpenAPI docs: `http://localhost:8000/docs`
+- API live check: `http://localhost:8000/health`
+- API readiness: `http://localhost:8000/ready`
+- Mailpit (local email inbox): `http://localhost:8025`
 
-## What is implemented
+## What is implemented (`SRS v1.2`)
 
-All data is owner-scoped; API contracts are in `docs/api/contracts/`.
+All data is owner-scoped (`404 NOT_FOUND` on foreign resources). Itemized requirement traceability is in [`docs/requirements/traceability.md`](docs/requirements/traceability.md) and module API contracts are in [`docs/api/contracts/`](docs/api/contracts/README.md).
 
-- **Auth:** registration, email verification, login, refresh sessions, password reset.
-- **Projects:** metadata with revision history.
-- **Python sources:** upload and versioning with static AST inspection (nothing is run).
-- **CSV datasets:** UTF-8/BOM preview and import, column mapping, immutable row selections.
-- **Experiments:** configuration and frozen SHA-256 snapshots.
-- **AI providers:** Groq, Gemini and OpenRouter credentials, encrypted at rest (AES-256-GCM)
-  with key rotation; keys are never returned or logged.
-- **Prompt registry:** versioned L1–L5 slots with approval, readiness and bundle finalize.
-  Official L1–L5 templates are still undecided (SRS TBD-04), so none are bundled: slots start
-  `UNAPPROVED` until a user adds and approves their own text.
-- **Test generation:** idempotent, cancellable Celery jobs that store redacted responses and
-  statically validated pytest artifacts.
-- **Evaluation:** static metrics (syntax validity, assertion quality, generation success).
-  Runtime metrics such as coverage and mutation score are `N/A` without a verified runtime
-  trace; numeric zero, `N/A`, `FAILED` and `TIMEOUT` stay distinct.
-- **Reports:** summaries, history, strategy comparison and formula-safe CSV exports.
-- **Audit:** audit event log, integrity check, orphan cleanup, backup export and restore.
+- **Auth (`FR-AUT-001`..`006`, `NFR-SEC-001`):** registration, 24h hashed email verification, login, **`1 hour` (`3600s`) access token TTL**, `1 day` rotating refresh sessions, serialized `refresh` vs `logout` revocation, and 30m password reset.
+- **Projects (`FR-PRJ-001`..`003`):** owner-scoped metadata (`1..120` Unicode code points), append-only revision history, and 4-group project sidebar (**Inputs**, **Configuration**, **Pipeline**, **Evaluation & Reports**).
+- **Python sources (`FR-PYS-001`..`004`):** paste or `.py` upload up to **`1 MiB`** (`origin`: `PASTE | FILE`), up to **`500` top-level AST functions** with human-readable `signature`, immutable SHA-256 revisions, and fail-closed static safety checks (`SOURCE_SYNTAX` / `SOURCE_UNSUPPORTED`; zero uploaded code is executed).
+- **CSV datasets (`FR-CSV-001`..`006`):** strict UTF-8 / UTF-8 BOM preview and import up to **`20 MiB`** and **`10,000` rows**, duplicate-mapping `422` rejection, raw-byte `original_sha256`, immutable row selections, and owned Python reference linking.
+- **AI providers (`FR-AIC-001`..`005`):** Groq, Gemini (`x-goog-api-key` header only), and OpenRouter credentials encrypted at rest (`AES-256-GCM`) with KEK rotation; keys are never returned, exported, or logged.
+- **Prompt registry (`FR-PRM-001`..`003`, `TBD-04`):** versioned `L1`–`L5` slots, pre-save secret blocking (`PROMPT_SECRET_DETECTED`), mandatory JSON `output_schema` + `schema_version` (`pytest-module/v1`), readiness check, and atomic bundle finalization. **Official `L1`–`L5` prompt templates remain unapproved (`TBD-04`)**: zero official text is bundled (`tbd04_official_approved: false`); user-authored versions are stamped `origin = "USER_CUSTOM"`.
+- **Experiments (`FR-EXP-001`..`007`):** supports **`PYTHON`**, **`CSV_WITH_REFERENCE`**, and independent **`CSV_ONLY` (`source_id: null`)** modes (`<= 500` functions, `<= 1,000` planned runs) and freezes immutable SHA-256 snapshots (`BR-03`).
+- **Test generation (`FR-GEN-001`..`005`):** idempotent Celery queue, `GenerationAttempt` dispatch ledger with redacted rendered prompt, cross-job `(owner_id, provider, model)` **`PAUSED`** quota cooldown, serialized cancellation, and strict static completion gating (`ARTIFACT_INVALID` -> `FAILED`).
+- **Evaluation (`FR-EVL-001`..`007`, `Phụ lục D`):** anti-spoofing public `POST .../evaluate` (`extra="forbid"`), append-only `evaluation_key` metric batches, human assertion rubric review, and all **10 `Phụ lục D` metrics** (`Structural Validity`, `Syntax Validity`, `Pytest Collection`, `Runtime Pass Rate`, `Statement Coverage`, `Branch Coverage`, `Mutation Score`, `Assertion Quality`, `Execution Duration`, `Generation Success Rate`), strictly distinguishing measured `0.0` from `N/A`, `FAILED`, and `TIMEOUT`.
+- **Reports & delete (`FR-RPT-001`..`006`):** filter-scoped honest KPIs (zero fabricated pass rates or LLM-latency execution durations), unified `StrategySummaryService` across UI and CSV, formula-safe RFC 4180 CSV exports, and transactional **`UC-13` cascade run deletion** (`Execution` + `MetricRecord` + `AssertionReview` + `artifact_cleanup_outbox`).
+- **Audit, backup & retention (`NFR-OBS-001`, `NFR-DAT-001`/`002`):** owner-scoped audit log, `CSV_ONLY`-aware SHA-256 integrity check and zero-secret backup/restore, plus daily Celery Beat `90-day` audit/execution-log and `30-day` `BACKUP_STORAGE_DIR` retention.
 
-**Untrusted test execution is disabled** pending the sandbox security review. The
-executions API records and queues runs, but the default sandbox launcher is disabled, so
-every run ends `BLOCKED` (`SANDBOX_DISABLED`) without executing generated code.
-**Do not upload real secrets.**
+**Untrusted test execution is disabled (`SANDBOX_DISABLED`)** pending external sandbox security review ([`infra/security/sandbox-policy.md`](infra/security/sandbox-policy.md)). Every triggered execution ends `BLOCKED` (`SANDBOX_DISABLED`, runner exit `78`) without executing generated code, and dynamic runtime/collection metrics honestly report `N/A`. **Do not upload real secrets.**
 
-## Run tests
+## Run tests & quality gates
 
 ```bash
-cd backend && python -m pip install -r requirements-dev.txt && pytest && ruff check app tests
+cd backend && python -m pip install -r requirements-dev.txt && pytest && ruff check app tests ../sandbox/tests
 cd frontend && npm ci && npm run lint && npm test -- --run && npm run build
 ```
 
 ## Git workflow
-`main` <- reviewed `feature/*` pull requests. Keep migrations, app changes,
-security tests and API contracts in the same PR when appropriate.
+`main` <- reviewed `feature/*` pull requests. Keep migrations, app changes, security tests, traceability, and API contracts synchronized in reviewed PRs.
 
-See `docs/architecture/overview.md`, `docs/development/setup.md`, and `AGENTS.md`.
-For a Supabase connection, see `docs/development/setup.md` before running migrations.
+See [`docs/user-guide.md`](docs/user-guide.md), [`docs/operations/user-guide-and-release-checks.md`](docs/operations/user-guide-and-release-checks.md), [`docs/development/setup.md`](docs/development/setup.md), [`docs/architecture/overview.md`](docs/architecture/overview.md), and [`AGENTS.md`](AGENTS.md).

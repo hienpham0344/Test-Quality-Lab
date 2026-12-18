@@ -67,6 +67,9 @@ CREDENTIAL_ENCRYPTION_KEYS=local-dev-k1:<generated-32-byte-urlsafe-secret>
 | `GEMINI_BASE_URL` | Optional | `https://generativelanguage.googleapis.com/v1beta` | Upstream base URL for the Gemini adapter (API key sent via `x-goog-api-key` header only) |
 | `OPENROUTER_BASE_URL` | Optional | `https://openrouter.ai/api/v1` | Upstream base URL for the OpenRouter adapter |
 | `LLM_TIMEOUT_SECONDS` | Optional | `30.0` | Default per-request HTTP timeout (seconds) for upstream LLM provider calls |
+| `LOG_AUDIT_RETENTION_DAYS` | Optional | `90` | Daily Celery Beat (`audit.run_retention`) retention window (days) for `audit_events` and terminal `Execution` raw log payloads (`NFR-OBS-001`) |
+| `BACKUP_RETENTION_DAYS` | Optional | `30` | Daily Celery Beat (`audit.run_retention`) retention window (days) for regular `.json` archives inside `BACKUP_STORAGE_DIR` (`NFR-DAT-002`) |
+| `BACKUP_STORAGE_DIR` | Optional | `None` | Validated non-symlink directory for `.json` backup archives; when unset/blank, filesystem backup pruning is a safe no-op |
 
 ---
 
@@ -84,7 +87,7 @@ docker compose ps
 
 ### 3.2 Run & Verify Alembic Migrations
 
-All schema migrations live under `backend/migrations/versions/` and must be applied to head (`20261127_0015_metric_provenance`).
+All schema migrations live under `backend/migrations/versions/` and must be applied to head (`20261218_0017`, `20261218_0017_srs_v12_foundation.py`).
 The backend container runs `alembic upgrade head` before uvicorn starts, so it only reports healthy with a current
 schema, and the worker waits for a healthy backend. A failed migration stops the backend container (see `docker compose logs backend`).
 Running it by hand is still safe (no-op at head):
@@ -114,6 +117,8 @@ docker compose exec backend alembic current
 14. `20261127_0013_generation_artifacts.py` — `generation_runs.response_metadata`, `parsed_code`, `validation` and `generation_jobs.error_summary` (#39, #40, #41)
 15. `20261127_0014_executions.py` - `executions` (sandbox runs: status, cases, safe logs, oracle, policy; #45-#49)
 16. `20261127_0015_metric_provenance.py` - `metric_records.provenance` (formula, tool version, parameters, input hashes; #57)
+17. `20261209_0016_artifact_cleanup_outbox.py` - `artifact_cleanup_outbox` durable on-disk artifact deletion queue
+18. `20261218_0017_srs_v12_foundation.py` - SRS v1.2 schema foundation (`SourceVersion.origin`, `Dataset.original_sha256`, `DatasetVersion.{mapping,delimiter,schema_version}`, `PromptVersion.{origin,output_schema,schema_version}` + `ck_prompt_versions_approved_schema`, `Experiment.input_mode` + nullable `CSV_ONLY` `ExperimentSnapshot` source columns, `generation_attempts` ledger, `executions.generation_run_id` `ON DELETE CASCADE`, and append-only `MetricRecord.{execution_id,evaluation_key,unit}` constraints)
 
 ### 3.3 Access Local Services
 
@@ -147,12 +152,13 @@ pytest sandbox/tests backend/tests/unit/test_sandbox_isolation_verification.py
 
 ```bash
 cd frontend
-npm ci            # install exactly package-lock.json; rerun after every pull that changes it
+npm ci            # install exact package-lock.json; rerun after every pull that changes it
 npm run lint
 npm test -- --run
+npm run build     # verifies code-split production bundles (< 500 kB per JS chunk)
 ```
 
-`npm run dev` first runs `scripts/check-deps.js`, which stops with `Run: npm ci` when `node_modules` does not
+`npm run dev` first runs `frontend/scripts/check-deps.js`, which stops with `Run: npm ci` when `node_modules` does not
 match `package-lock.json` (for example Vite 6 installed while the lockfile pins Vite 8). The Docker image installs
 with `npm ci`, and `.dockerignore` keeps the host `node_modules` out of the build context.
 
@@ -183,10 +189,10 @@ migration contents.
 ## 6. Authentication and Project APIs
 
 The backend exposes `POST /api/v1/auth/register`, `/auth/verify`, `/auth/login`,
-`/auth/refresh`, `/auth/logout`, `/auth/verification/request`,
+`/auth/refresh`, `/auth/logout`, `/auth/verification/request` (plus alias `/auth/verify-email/resend`),
 `/auth/password/forgot`, `/auth/password/reset` and `GET /auth/me`. The full
 request/response/error contract is [`docs/api/contracts/auth.md`](../api/contracts/auth.md); Postman requests
-are in `docs/api/postman/`. Access tokens last 15 minutes, refresh tokens 1 day,
+are in `docs/api/postman/`. Access tokens last **1 hour (`3600` seconds)** (`NFR-SEC-001`), refresh tokens 1 day,
 verification links 24 hours and reset links 30 minutes. Verification and reset
 tokens are accepted in JSON request bodies and stored only as hashes. Mailpit
 receives the links in local Compose. The frontend must read the link fragment
@@ -204,8 +210,9 @@ experiments remain outside these endpoints.
 
 The frontend handles `/verify-email#token=...` and `/reset-password#token=...`.
 It removes the fragment from the address bar and sends the token in a JSON body.
-After a failed registration email, retrying the same unverified email/password
-resends verification without creating another user or changing the password.
+Re-registering an existing email (verified or unverified) returns `409 AUTH_DUPLICATE_EMAIL`;
+use `POST /api/v1/auth/verification/request` (or `/auth/verify-email/resend`) to request a fresh
+verification link without invalidating the previous link until the replacement is queued.
 
 Mailpit uses `SMTP_SECURITY=none` locally. Remote SMTP requires `starttls` or
 `ssl` and a configured `SMTP_SENDER`. `PUBLIC_APP_URL` (the link host inside
@@ -253,9 +260,11 @@ Registration still reports duplicate accounts explicitly (409, as SRS 3.15 requi
 it is not an account-enumeration-resistant endpoint. Login returns the same 401 for an
 unknown email and a wrong password, and spends the same hashing time for both.
 
-Run one `beat` service alongside the worker. At 03:00 UTC daily it removes auth
-tokens and sessions whose expiry is older than seven days. It does not remove users,
-projects, project history, or active credentials.
+Run one `beat` service alongside the worker. At `03:00 UTC` daily it removes auth
+tokens and sessions whose expiry is older than seven days, and at `03:30 UTC` daily
+(`audit.run_retention`) it prunes `audit_events` and terminal `Execution` raw log payloads older
+than `90` days plus regular `.json` backup archives older than `30` days inside `BACKUP_STORAGE_DIR`
+(when configured). It never deletes users, projects, sources, datasets, snapshots, artifacts, or metrics.
 
 ### 6.2 Auth/Project Coverage & Live Verification
 
@@ -296,9 +305,8 @@ raw UTF-8 file bytes with `Content-Type: text/x-python` or
 `application/octet-stream`. The source limit is 1 MiB. Identical bytes keep
 the current revision. Each stored revision has a SHA-256 digest of its bytes.
 
-AST inspection lists top-level synchronous functions. It rejects invalid
-syntax, module-level behavior, decorators, async functions, unsupported imports,
-and common dynamic calls with a reason. The import allowlist is `math`, `cmath`,
-`decimal`, `fractions`, `itertools`, and `statistics`. These checks are for
-function selection and early feedback, **not** a security boundary. No route
-executes uploaded code; the sandbox remains disabled.
+AST inspection lists up to **500** top-level synchronous functions with human-readable `signature` and `origin` (`PASTE` | `FILE`). It rejects invalid
+syntax (`422 SOURCE_SYNTAX`), duplicate function names, `> 500` functions, module-level/class-body side effects, decorators, `async`/`yield`/`global`/`nonlocal`, unsupported imports,
+nondeterministic calls (`random`, `time`, `datetime`, `uuid`), I/O, network, concurrency, and unsafe attributes (`422 SOURCE_UNSUPPORTED`). The import allowlist is `math`, `cmath`,
+`decimal`, `fractions`, `itertools`, and `statistics`. See [`docs/api/contracts/sources.md`](../api/contracts/sources.md). No route
+executes uploaded code; the sandbox remains disabled (`SANDBOX_DISABLED`).

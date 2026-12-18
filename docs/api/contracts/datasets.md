@@ -22,10 +22,10 @@ Base path: `/api/v1/projects/{project_id}/datasets`.
   Ambiguous headers require an explicit separator. Single-column CSV defaults to
   comma. Use the delimiter returned by preview when importing.
 
-Files must use strict UTF-8; a UTF-8 BOM is accepted. Limits are 25 MiB per request,
+Files must use strict UTF-8; a UTF-8 BOM is accepted. Limits (`NFR-SEC-004`, Bảng 3-A) are **20 MiB (`20,971,520` bytes)** per request,
 10,000 data records, and 256 columns. CRLF, quoted separators, escaped double quotes
 and multiline quoted cells are supported. Header whitespace is trimmed; empty or
-duplicate headers after trimming are rejected. Every data record must have the
+duplicate headers after trimming are rejected with `422 INPUT_INVALID` / `CSV_SCHEMA`. Every data record must have the
 same column count as the header. Empty physical records are skipped. `row_number`
 is the starting physical line of a record, including any preceding multiline cells
 or empty lines; it is not the preview array index.
@@ -33,10 +33,10 @@ or empty lines; it is not the preview array index.
 Mapping requires `function_name`. Optional targets are `task_id`, `python_source`,
 `expected_output`, `input_data`, `description`, `task_title`, and `difficulty`.
 Every target must be recognized and every mapped header must exist. Omit unmapped
-optional fields. Multiple targets may use the same header. Duplicate target keys
-in the mapping JSON are rejected. Blank optional cells are omitted; nonblank
-values are preserved, including Python indentation and JSON `0`, `false`, and
-`null`. A blank function cell remains an invalid row, rather than disappearing.
+optional fields. **Duplicate column mappings (mapping two canonical targets to the same CSV header) and duplicate target keys are rejected with `422 INPUT_INVALID` and `fields.mapping.<canonical-field>`** (`FR-CSV-002`, Bảng 3-A).
+`Dataset.original_sha256` is computed directly over the raw uploaded CSV bytes, and each immutable `DatasetVersion` persists `mapping`, `delimiter`, and `schema_version` across revisions (`SRS §4.6`). Blank optional cells are omitted; nonblank
+values are preserved verbatim, including Python indentation and explicit JSON `0`, `false`, and
+`null` (preserved distinctly from missing/blank values during oracle resolution). A blank function cell remains an invalid row, rather than disappearing.
 
 Example browser integration (same file sent again after preview):
 

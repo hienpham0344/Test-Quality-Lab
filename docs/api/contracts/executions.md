@@ -1,236 +1,92 @@
-# Execution Status, Test Case Details, Safe Logs & Quality Evaluation API — UC-08 / UC-09 / UC-10 (Sprint 5 & Sprint 6)
+# Execution Status, Snapshot Input Lock, Safe Logs & Oracle Provenance API — `FR-EXE-001`–`004`, `FR-EVL-002`, `UC-07`–`09`
 
-Issues #50, #51 & #58 implement execution status, cancellation, test case inspection, safe logs, and coverage/mutation quality evaluation UX.
-All endpoints require authentication and an owned project context.
+Base path: `/api/v1/projects/{project_id}/executions` · All endpoints require `Authorization: Bearer <access_token>` and an owned project (`404 NOT_FOUND` on missing or foreign resources).
 
-## Sandbox Security & Execution Policy
+## Sandbox Security & Fail-Closed Execution Gate (`NFR-SEC-002`)
 
-Untrusted Python execution remains **DISABLED** pending sandbox security signoff (see `infra/security/sandbox-policy.md`).
-The backend (#45-#49) records executions and hands a read-only workspace to a launcher. The default launcher is **disabled**:
-every run ends `BLOCKED` with `error.code = "SANDBOX_DISABLED"`, no cases and no metrics. Nothing is simulated or invented.
-Running needs `SANDBOX_EXECUTION_ENABLED=true`, `SANDBOX_SECURITY_REVIEW_ID` and a `SANDBOX_IMAGE` pinned by `@sha256:` digest, a dedicated launcher service (API and worker never mount the Docker socket), and a reviewed runner image. The current runner (`sandbox/runner/main.py`) still fails closed with exit 78, which is also recorded as `BLOCKED`.
-Isolation applied by the launcher (`app/infrastructure/sandbox/policy.py`, stored per run as `sandbox_policy`):
-- Network: Disabled
-- Root filesystem: Read-only
-- Resource limits: 1 CPU core, 1 GiB memory
-- Execution timeout: 60s hard limit
+Untrusted Python execution remains **DISABLED** pending sandbox security sign-off (see [`infra/security/sandbox-policy.md`](../../../infra/security/sandbox-policy.md)):
+- `DisabledLauncher` is active by default: every triggered run ends `BLOCKED` with `error.code = "SANDBOX_DISABLED"`, `cases: []`, `duration_ms: null` (never workspace-prep wall-clock time or LLM latency), and no runtime metrics. Nothing is simulated or fabricated.
+- Enabling execution requires `SANDBOX_EXECUTION_ENABLED=true`, `SANDBOX_SECURITY_REVIEW_ID`, a `@sha256:` digest-pinned `SANDBOX_IMAGE`, an external privileged launcher service (neither `backend` nor `worker` mounts `/var/run/docker.sock`), and a reviewed runner image (`sandbox/runner/main.py` currently exits with status `78`, which also maps to `BLOCKED`).
+- Hardened `SandboxPolicy` (`app/infrastructure/sandbox/policy.py`, stored per run as `sandbox_policy`):
+  - Network: `--network none`
+  - Root filesystem: read-only (`--read-only`, `noexec` `/tmp` tmpfs)
+  - Privileges: non-root UID `65534`, `--cap-drop ALL`, `no-new-privileges`
+  - Resource limits: `1` CPU core, `1 GiB` RAM (swap disabled), `60 s` hard timeout
 
-## Statuses & Cancellation Eligibility
+## Statuses & Cancellation Lifecycle (`SRS §3.13`, `FR-EXE-004`)
 
-| Status | Eligible for Cancellation | Description |
+| Status | Cancellable | Semantics |
 |---|---|---|
-| `QUEUED` | Yes | Waiting in sandbox execution queue |
-| `PENDING` | Yes | Preparing sandbox runner container |
-| `RUNNING` | Yes | Actively executing test suite cases |
-| `CANCELLING` | No (in-transition) | Termination signal sent to sandbox container |
-| `CANCELLED` | No (terminal) | Cancelled by user before completion |
-| `COMPLETED` | No (terminal) | All cases completed successfully |
-| `FAILED` | No (terminal) | Execution terminated with test failure errors |
-| `TIMEOUT` | No (terminal) | Exceeded sandbox 60s hard timeout limit |
-| `BLOCKED` | No (terminal) | Sandbox disabled pending the security review; nothing was executed (`SANDBOX_DISABLED`) |
+| `QUEUED` | Yes (immediate -> `CANCELLED`) | Waiting in Celery execution queue |
+| `PENDING` | Yes (immediate -> `CANCELLED`) | Pre-launch workspace preparation |
+| `RUNNING` | Yes (`-> CANCELLING -> CANCELLED` after worker stop) | Active sandbox runner container |
+| `CANCELLING` | No (in-transition) | Termination requested; waiting for worker stop confirmation |
+| `CANCELLED` | No (terminal) | Cancelled by owner before completion |
+| `COMPLETED` | No (terminal) | Runner finished cleanly (pytest exit `0` or `1`); individual test cases may be `PASSED` or `FAILED` |
+| `FAILED` | No (terminal) | Runner error (`RUNNER_ERROR`), `NO_TESTS_COLLECTED` (exit `5`), `WORKSPACE_ERROR`, or `BROKER_ENQUEUE_FAILED` |
+| `TIMEOUT` | No (terminal) | Exceeded `60 s` timeout or `1 GiB` OOM limit (`RUNNER_TIMEOUT`) |
+| `BLOCKED` | No (terminal) | Sandbox disabled pending security review (`SANDBOX_DISABLED`); zero code executed |
 
-`COMPLETED` means the runner finished (pytest exit 0 or 1); individual tests can still be `FAILED`. Runner problems never become results:
-no structured report or pytest exit 2/3/4 -> `FAILED` `RUNNER_ERROR`; exit 5 -> `FAILED` `NO_TESTS_COLLECTED`; over 60 s or over 1 GiB (SRS 3.15) -> `TIMEOUT` `RUNNER_TIMEOUT`
-with every collected test marked `TIMEOUT`; cancelled -> `CANCELLED`. A cancel of a `RUNNING` run returns `CANCELLING` and becomes
-`CANCELLED` only after the worker confirms the stop (SRS 3.13); a cancel that lands while the workspace is being prepared (`PENDING`)
-stops the run before the sandbox starts. Container and workspace cleanup always runs; a cleanup problem is logged as a `SECURITY` incident.
-While the sandbox is disabled the worker returns `BLOCKED` before staging anything, so no generated code is written to the host.
-A workspace that cannot be prepared ends `FAILED` with `error.stage = "workspace"`, `WORKSPACE_ERROR`; an unexpected launcher
-error ends `FAILED` `RUNNER_ERROR`. An execution is never left `PENDING` or `RUNNING` by a worker error.
-A started run is never replayed. If its worker is lost, the `execution.recover_stale` job (every 5 minutes) ends it after
-the 60 s limit plus 5 minutes: container and workspace are removed, then `FAILED` `RUNNER_ERROR` (`CANCELLED` when a cancel was
-pending and the stop was confirmed), never `COMPLETED` (SRS 3.13).
+If a worker loses contact mid-run, `execution.recover_stale` (every 5 minutes) cleans up any container/workspace after `60 s + 5 min` and transitions the run to `FAILED` (`RUNNER_ERROR`) or `CANCELLED` (when a cancel was pending) — never replaying untrusted code and never marking `COMPLETED`.
 
-## Metric States & DoD Verification
+## Official `Phụ lục D` Runtime & Assertion Metric Equations
 
-In accordance with system requirements and the Definition of Done (DoD):
-- **Numeric zero** (`0.0%` / `0`): distinct from missing data or failure (e.g. executed code with 0 statements covered or 0 mutants killed)
-- **N/A**: not available / not evaluated yet (e.g. mutation testing skipped or pending)
-- **FAILED**: metric evaluation failed due to syntax or profiling errors
-- **TIMEOUT**: execution timed out before metric evaluation
-- **Non-fabricated provenance**: All scores are derived strictly from test suite traces and mutant kill records without synthetic or fabricated values.
-
-### Metric Equations (UC-10)
-- **Line Coverage**:
-  $$\text{Line Coverage} = \frac{\text{Covered Executable Lines}}{\text{Total Executable Lines}} \times 100\%$$
-- **Mutation Score**:
-  $$\text{Mutation Score} = \frac{\text{Killed Mutants}}{\text{Total Mutants} - \text{Equivalent Mutants}} \times 100\%$$
-- **Assertion Quality Score**:
-  $$\text{Assertion Quality Score} = \frac{\text{Effective Non-Trivial Assertions}}{\text{Total Assertions}} \times \text{Assertion Coverage Factor} \times 100\%$$
-- **Assertion Pass Rate**:
-  $$\text{Assertion Pass Rate} = \frac{\text{Verified Assertions}}{\text{Total Evaluated Assertions}} \times 100\%$$
-- **Assertion Density**:
-  $$\text{Assertion Density} = \frac{\text{Total Assertions}}{\text{Total Test Cases}}$$
+Runtime and assertion views in the Execution Detail and Quality Evaluation drawers follow SRS v1.2 `Phụ lục D` strictly (`0.0` vs `N/A` vs `FAILED` vs `TIMEOUT` kept distinct):
+- **Runtime Pass Rate (`runtime_pass_rate`)**:
+  $$\text{Runtime Pass Rate} = \frac{\text{Passed}}{\text{Passed} + \text{Failed} + \text{Error}} \times 100\%$$
+  (`Skipped` and `Timeout` cases are reported separately and excluded from the denominator; `denominator == 0`, incomplete suite timeout, or `BLOCKED` -> `N/A`.)
+- **Statement Coverage (`line_coverage`)**:
+  $$\text{Statement Coverage} = \frac{\text{Executed Executable Target Statements}}{\text{Total Executable Target Statements}} \times 100\%$$
+- **Branch Coverage (`branch_coverage`)**:
+  $$\text{Branch Coverage} = \frac{\text{Executed Feasible Branch Arcs}}{\text{Total Feasible Branch Arcs}} \times 100\%$$
+- **Mutation Score (`mutation_score`, `BR-10`)**:
+  $$\text{Mutation Score} = \frac{\text{Killed}}{\text{Killed} + \text{Survived}} \times 100\%$$
+  (`Timeout`, `Error`, `Invalid`, and confirmed `Equivalent` mutants are excluded from the denominator; `Killed + Survived == 0` -> `N/A`.)
+- **Assertion Quality (`assertion_quality`)**:
+  $$\text{Assertion Quality} = \frac{\text{Meaningful Reviewed Assertions}}{\text{Reviewed Assertions}} \times 100\%$$
+  (`0` assertions or unreviewed suite -> `N/A`; reviewed with `0` meaningful -> `MEASURED 0.0%`; static AST assertion traces serve as supporting review evidence.)
+- **Execution Duration (`execution_duration`)**:
+  $$\text{Execution Duration} = t_{\text{runner\_end}} - t_{\text{runner\_start}}\ \text{(seconds)}$$
+  (`duration_ms` is `null` and `execution_duration` is `N/A` whenever the runner did not execute.)
 
 ## Endpoints
 
-Base path: `/api/v1/projects/{project_id}/executions`
+### 1. List Executions
+`GET /api/v1/projects/{project_id}/executions` -> `200 OK` array newest-first (`cases: []`, `logs: []`, `oracle: null` in list summary; full details via `GET .../executions/{execution_id}`). Each execution belongs to its `GenerationRun` (`ON DELETE CASCADE` under `UC-13`).
 
-### 1. List executions
-`GET /api/v1/projects/{project_id}/executions`
-- Headers: `Authorization: Bearer <token>`
-- Returns: `200 OK` with JSON array of execution summary objects, newest first. List items have `cases: []`, `logs: []` and `oracle: null`; the detail endpoint returns them.
-- Execution object fields: `id`, `project_id`, `suite_name`, `status`, `generation_run_id`, `source_id`, `source_name`, `source_sha256`, `dataset_id`, `dataset_name`, `dataset_sha256`, `artifact_sha256`, `total_cases`, `completed_cases`, `passed_cases`, `failed_cases`, `error_cases`, `skipped_cases`, `timeout_cases`, `duration_ms`, `metrics` (always `null` here; evaluation computes metrics), `cases`, `logs`, `oracle`, `sandbox_policy`, `error {stage, code, message, occurred_at}`, `cancel_reason`, `cancelled_at`, `started_at`, `completed_at`, `created_at`, `updated_at`.
-- Errors: `401`; `404 NOT_FOUND` for a missing or foreign project.
+### 2. Trigger Execution (Frozen Snapshot Input Lock — `BR-03`, `FR-EXP-003`)
+`POST /api/v1/projects/{project_id}/executions` (`201 Created`)
 
-### 2. Trigger execution
-`POST /api/v1/projects/{project_id}/executions`
-- Headers: `Authorization: Bearer <token>`, `Content-Type: application/json`
-- Body:
-  ```json
-  {
-    "suite_name": "Regression Suite Run",
-    "dataset_id": "ds-uuid-optional",
-    "source_id": "src-uuid-optional"
-  }
-  ```
-- Optional `generation_run_id`: the generated test artifact to run. It must belong to the project and have `validation.eligible = true` (FR-GEN-004). When omitted, the newest eligible completed run of the project is used.
-- `source_id` / `dataset_id` override the snapshot's frozen source/dataset (current revision; must be owned, else `404`).
-- Returns: `201 Created` with the initial execution object (status: `QUEUED`), `total_cases` = statically collected tests, `sandbox_policy`, and `oracle` (below).
-- Errors: `401`; `404 NOT_FOUND` (project, run, source or dataset missing or foreign); `422 INPUT_INVALID` with `fields.generation_run_id` when no eligible artifact exists or the chosen one is not eligible, or for unknown body fields; `503 SERVICE_UNAVAILABLE` when the job queue (Celery broker) refuses the job.
-- Broker unavailable: the run row was already saved (with its `execution.started` audit event), so it is ended in the same request as `FAILED` with `error = {stage: "queue", code: "BROKER_ENQUEUE_FAILED"}`, `completed_at` set and no cases or metrics. It is never left `QUEUED`, and a late delivery of the job does not start it (SRS 3.13, NFR-REL-002). The broker's own error text is not returned. Frontend should show "Execution queue unavailable, try again later", refresh the list (the `FAILED` run appears there) and let the user start a new execution.
-
-#### Oracle (`oracle`, FR-EVL-002, #48)
-`{"rows": [...], "summary": {"DATASET_VERIFIED": n, "DATASET_UNVERIFIED": n, "REFERENCE_OBSERVED": n, "QUARANTINED": n, "UNAVAILABLE": n}, "reference_run": false}`.
-Each row: `row_number`, `task_id`, `function_name`, `input_data`, `expected_output` (usable value or `null`), `dataset_expected_output`, `reference_observed_output`, `source`, `usable`, `is_ground_truth`, `verified`, `reason`, `provenance {expected_from, dataset_id, dataset_revision, dataset_sha256, row_number, reference_source_sha256}`.
-Rules: dataset expected + reference agrees -> `DATASET_VERIFIED`; disagrees or the reference fails -> `QUARANTINED` (row isolated, no guessed answer); no reference run yet -> `DATASET_UNVERIFIED`; no expected + reference observed -> `REFERENCE_OBSERVED` (never ground truth); neither -> `UNAVAILABLE` (`ORACLE_UNAVAILABLE`, no pass/mutation from it). While the sandbox is disabled there is no reference run, so rows are `DATASET_UNVERIFIED` or `UNAVAILABLE`.
-
-### 3. Get single execution (UC-09 Details & UC-10 Quality Evaluation)
-`GET /api/v1/projects/{project_id}/executions/{execution_id}`
-- Headers: `Authorization: Bearer <token>`
-- Returns: `200 OK` with full execution object including individual test `cases`, `logs`, `metrics`, `coverage_details`, `mutation_details`, `source_sha256`, and `sandbox_policy`.
-
-#### Coverage Details Schema (`coverage_details` object):
 ```json
 {
-  "covered_lines": 14,
-  "total_lines": 20,
-  "covered_ranges": ["L1-L8", "L11-L16"],
-  "missed_ranges": ["L9-L10", "L17-L20"]
+  "generation_run_id": "run-uuid-optional",
+  "suite_name": "Regression Suite Run"
 }
 ```
 
-#### Mutation Details Schema (`mutation_details` object):
-```json
-{
-  "mutants": [
-    {
-      "id": "MUT-01",
-      "operator": "AOR",
-      "line": 12,
-      "original": "a + b",
-      "mutated": "a - b",
-      "status": "KILLED",
-      "killed_by": "test_add"
-    },
-    {
-      "id": "MUT-04",
-      "operator": "LCR",
-      "line": 22,
-      "original": "mode and edge",
-      "mutated": "mode or edge",
-      "status": "SURVIVED",
-      "killed_by": null
-    }
-  ],
-  "summary": {
-    "killed": 3,
-    "survived": 1,
-    "timeout": 0,
-    "error": 0
-  }
-}
-```
+- **`generation_run_id`**: Must belong to the project and have `validation.eligible == true` (`FR-GEN-004`). When omitted, selects the newest eligible completed run in the project (`422 INPUT_INVALID` if none exists).
+- **Strict Frozen Snapshot Input Lock (`409 SNAPSHOT_IMMUTABLE`)**: The execution resolves its target code, `source_sha256`, and `dataset_sha256` strictly from the run's frozen `ExperimentSnapshot` (supporting `PYTHON`, `CSV_WITH_REFERENCE`, and independent **`CSV_ONLY`** snapshots where `snapshot.source_id == null` and target code comes from the frozen embedded `CSV_ONLY` row). Passing any `source_id`, `source_revision`, `dataset_id`, or `dataset_revision` that diverges from the frozen snapshot fails closed with **`409 SNAPSHOT_IMMUTABLE`**.
+- **Broker outage (`NFR-REL-002`)**: If Celery enqueue fails, the persisted execution row immediately transitions to `FAILED` (`error = {stage: "queue", code: "BROKER_ENQUEUE_FAILED"}`) and returns `503 SERVICE_UNAVAILABLE` rather than remaining stuck in `QUEUED`.
 
-#### Assertion Details Schema (`assertion_details` object):
-```json
-{
-  "score": 85.0,
-  "summary": {
-    "total": 6,
-    "verified": 5,
-    "failed": 1,
-    "ineffective": 0,
-    "unchecked": 0,
-    "pass_rate": 83.3,
-    "density": 1.2,
-    "assertion_less_cases": 0
-  },
-  "assertions": [
-    {
-      "id": "AST-01",
-      "test_case": "test_add",
-      "statement": "assert add(2, 3) == 5",
-      "type": "EQUALITY",
-      "line": 12,
-      "status": "VERIFIED",
-      "strength": "HIGH",
-      "explanation": "Validates exact arithmetic return value equivalence."
-    },
-    {
-      "id": "AST-04",
-      "test_case": "test_edge_cases",
-      "statement": "assert result == 1",
-      "type": "EQUALITY",
-      "line": 28,
-      "status": "FAILED",
-      "strength": "HIGH",
-      "explanation": "Expected 1 but got 0 due to edge case failure."
-    }
-  ],
-  "unavailable_reason": null
-}
-```
+### 3. Oracle Provenance (`oracle`, `FR-EVL-002`, `BR-07`, `BR-08`, `BR-15`)
 
-#### Individual Test Case Schema (`cases` array element):
-```json
-{
-  "id": "case-1",
-  "name": "test_add",
-  "status": "PASSED",
-  "duration_ms": 12,
-  "coverage": 100,
-  "covered_lines": ["L1-L8", "L11-L12"],
-  "mutation_score": 85.0,
-  "killed_mutants": ["MUT-01: AOR (L12) a + b -> a - b"],
-  "input": { "a": 2, "b": 3 },
-  "expected_output": 5,
-  "actual_output": 5,
-  "traceback": null
-}
-```
+`{"rows": [...], "summary": {"DATASET_VERIFIED": n, "DATASET_UNVERIFIED": n, "REFERENCE_OBSERVED": n, "QUARANTINED": n, "UNAVAILABLE": n}, "reference_run": false}`
 
-#### Safe Log Format & Classification:
-Log entries can be string lines or structured objects with stream classification:
-- Streams: `stdout`, `stderr`, `system`
-- Levels: `INFO`, `PASS`, `FAIL`, `WARN`, `SECURITY`
-- Security guarantees: All logs are sanitized against XSS, credentials/tokens are redacted, and host paths are masked into sandbox paths.
-- Diagnostic explanations: System classifies error types (`AssertionError`, `ZeroDivisionError`, `IndexError`, `TypeError`, `TimeoutExpired`, `SecurityBoundary`) and provides actionable recommendations.
+- **JSON `null` fidelity (`BR-07`)**: Explicit JSON `"null"` in CSV `expected_output` is preserved as the recorded JSON value `null` with `csv` provenance, strictly distinct from missing/blank cells (`UNAVAILABLE`).
+- **Honest oracle classification (`BR-08`, `BR-15`)**:
+  - `DATASET_VERIFIED`: CSV `expected_output` confirmed against reference execution (`usable: true`, `is_ground_truth: true`).
+  - `DATASET_UNVERIFIED`: CSV `expected_output` present without reference execution verification (`usable: false`, **`is_ground_truth: false`** — never treated as verified ground truth while `SANDBOX_DISABLED`).
+  - `REFERENCE_OBSERVED`: Output observed by executing the reference function when CSV has no expected value (`usable: true`, **`is_ground_truth: false`** — regression baseline only, never independent ground truth).
+  - `QUARANTINED`: CSV `expected_output` contradicts reference function output (`usable: false`, isolated from runtime pass rate and mutation scoring until resolved with audit record).
+  - `UNAVAILABLE`: Neither CSV expected value nor reference observation exists (`ORACLE_UNAVAILABLE`, `usable: false`).
 
-### 4. Cancel execution
-`POST /api/v1/projects/{project_id}/executions/{execution_id}/cancel`
-- Headers: `Authorization: Bearer <token>`, `Content-Type: application/json`
-- Body:
-  ```json
-  {
-    "reason": "Aborted by user"
-  }
-  ```
-- Success: `200 OK` with updated execution object (status: `CANCELLED`, `cancelled_at`, `cancel_reason`).
-- `QUEUED`/`PENDING` -> `CANCELLED` immediately. `RUNNING` -> `CANCELLING`; the worker stops the container and records `CANCELLED` with the logs up to the stop.
-- Conflict Error: `409 Conflict` if the run is already in a non-cancellable state (`CANCELLING`, `COMPLETED`, `CANCELLED`, `FAILED`, `TIMEOUT`, `BLOCKED`):
-  ```json
-  {
-    "detail": {
-      "code": "EXECUTION_CANNOT_BE_CANCELLED",
-      "message": "Execution run cannot be cancelled because it is already in state 'COMPLETED'."
-    }
-  }
-  ```
+### 4. Get Single Execution (`UC-09`)
+`GET /api/v1/projects/{project_id}/executions/{execution_id}` -> `200 OK` returning `cases`, `logs`, `oracle`, `source_sha256`, `dataset_sha256`, `artifact_sha256`, `duration_ms` (`null` when unexecuted), and `sandbox_policy`. Unrecorded `covered_lines`, `input`, `expected_output`, or `actual_output` on `cases` remain `null` / empty (never backfilled with synthetic line ranges or inferred strings).
 
-## Safe logs (FR-EXE-003, #49)
-Entries `{stream: stdout|stderr|system, level: INFO|PASS|FAIL|WARN|SECURITY, message}`. Runner output is redacted (`redact_secrets`), host workspace paths are masked to `/workspace`, control characters are removed, the JUnit report is not repeated, and the total is capped at **1 MiB per run** with a final `[log truncated at 1 MiB]` entry. Logs stay attached to their own execution.
+### 5. Cancel Execution (`UC-08`, `FR-EXE-004`)
+`POST /api/v1/projects/{project_id}/executions/{execution_id}/cancel` with optional `{"reason": "..."}` -> `200 OK` (`CANCELLED` immediately for `QUEUED`/`PENDING`; `CANCELLING` for `RUNNING` until worker confirms container termination). Non-cancellable states return `409 EXECUTION_CANNOT_BE_CANCELLED`.
 
-## Runner results (FR-EXE-002, #47)
-The runner prints a JUnit XML report between `<<<TQL-JUNIT-BEGIN>>>` and `<<<TQL-JUNIT-END>>>`. The backend rejects reports over 2 MiB or with `DOCTYPE`/`ENTITY`, keeps at most 5000 cases, and records one case per `<testcase>`: `{id, name, node_id, status: PASSED|FAILED|ERROR|SKIPPED|TIMEOUT, duration_ms, traceback}`. If the number of cases differs from the statically collected tests, a `WARN` log explains the mismatch.
-More than one report, or a report that contradicts the pytest exit code (0 with failures or no cases, 1 without failures), ends `FAILED` `RUNNER_ERROR`.
+## Safe Logs & JUnit Result Boundaries (`FR-EXE-002`, `FR-EXE-003`)
+
+- **Safe `1 MiB` logs**: Entries `{stream: stdout|stderr|system, level: INFO|PASS|FAIL|WARN|SECURITY, message}` pass through `redact_secrets()`, host-path masking (`/workspace`), and control-character stripping. Total serialized output is capped strictly at **`1 MiB` (`1,048,576` bytes) inclusive of the trailing `[log truncated at 1 MiB]` marker**.
+- **Bounded JUnit XML**: Parses `<<<TQL-JUNIT-BEGIN>>>...<<<TQL-JUNIT-END>>>` (`<= 2 MiB`, `<= 5000` cases, rejects `DOCTYPE`/`ENTITY` XXE, verifies pytest exit-code consistency, classifies `PASSED | FAILED | ERROR | SKIPPED | TIMEOUT` independently).

@@ -1,12 +1,7 @@
-# Test strategy
+# Test Strategy
 
-- Backend: pytest unit and integration with real disposable PostgreSQL/Redis.
-- Auth/project API security: test invalid ownership and credentials, token
-  purpose and reuse, generic email flows, email queue failure, per-session logout
-  revocation and owner isolation in `backend/tests/integration/test_auth_projects.py`;
-  run the live service checks in CI with a disposable PostgreSQL/Redis/Mailpit stack.
-- Frontend: Vitest unit, later Playwright E2E with API mock/real service.
-- Platform: Docker Compose integration smoke.
-- Security: dependency audit, leak checks and strict sandbox isolation tests
-  before enabling runtime; scaffold only asserts fail-closed behavior.
-- Performance and NFR threshold tests are scheduled as product features land.
+- **Backend (`backend/tests/unit`, `backend/tests/integration`)**: `pytest` unit and integration suites covering all `56` SRS v1.2 functional requirements, all `10` `Phụ lục D` metric formulas (`0.0` vs `N/A` vs `FAILED` vs `TIMEOUT`), Alembic migration `0016 -> 0017` upgrade parity (`backend/tests/integration/test_srs_migration_0017.py`), anti-spoofing evaluation gates (`backend/tests/integration/test_evaluations_api.py`), unified reporting/CSV exports, transactional `UC-13` cascade delete (`backend/tests/integration/test_reports_and_audit_api.py`), and `90d`/`30d` retention (`backend/tests/unit/test_retention.py`).
+- **Auth & project API security**: Test invalid ownership (`404 NOT_FOUND`), `1 hour` (`3600s`) access token TTL and `1 day` refresh rotation, single-use hashed email tokens, safe link replacement, serialized concurrent `refresh` vs `logout` revocation, and owner isolation in `backend/tests/integration/test_auth_api.py`, `backend/tests/integration/test_projects_api.py`, and live disposable PostgreSQL/Redis/Mailpit checks in `backend/tests/live/test_auth_projects_live.py`.
+- **Frontend (`frontend/tests`, `frontend/src/services/api.test.js`)**: ESLint + Vitest unit/component/accessibility tests across all feature screens, plus Vite production bundle verification (`npm run build`, enforcing `< 500 kB` per JS chunk).
+- **Opaque-Box E2E (`e2e_tests/`)**: Isolated Docker Compose stack (`compose.yaml` + `e2e_tests/compose.e2e.yaml`) with `mock_llm`, Mailpit, Celery `worker`/`beat`, API tier tests, and headless Chromium Playwright tests (`e2e_tests/run_e2e.py`).
+- **Security & Sandbox Isolation (`sandbox/tests/`)**: Dependency audits, secret-redaction checks (`backend/tests/unit/test_secret_redaction.py`), and fail-closed sandbox verification (`sandbox/tests/test_disabled.py`, `sandbox/tests/test_isolation_policy.py`, and conditional trusted probes in `backend/tests/live/test_sandbox_isolation_live.py`) while untrusted execution remains `SANDBOX_DISABLED` pending external security sign-off.
