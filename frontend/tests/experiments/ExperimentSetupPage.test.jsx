@@ -508,4 +508,66 @@ describe('Experiment setup wizard', () => {
       expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
     })
   })
+
+  it('supports CSV_ONLY input mode with source_id: null and raises function limit to 500 (M06, H05)', async () => {
+    const csvRows = [
+      { row_number: 2, function_name: 'square', status: 'valid', source_sha256: 'a'.repeat(64) },
+      { row_number: 3, function_name: 'is_even', status: 'valid', source_sha256: 'b'.repeat(64) },
+      { row_number: 4, function_name: 'bad_fn', status: 'invalid', source_sha256: null },
+    ]
+    intercept('/datasets/dataset-1/versions/3', () => Response.json({
+      dataset_id: 'dataset-1',
+      revision: 3,
+      rows: csvRows,
+      selected_rows: [2, 3],
+      reference_source_id: null,
+      reference_revision: null,
+    }))
+    let createdBody = null
+    intercept('/experiments', async ({ body }) => {
+      createdBody = JSON.parse(body)
+      return Response.json({ id: 'csv-draft-1', input_mode: 'CSV_ONLY', ...createdBody, run_count: 2 }, { status: 201 })
+    })
+
+    await renderWizard()
+    await vi.waitFor(() => expect(get('[role="radiogroup"][aria-label="Input mode"]')).not.toBeNull())
+    const csvModeRadio = [...container.querySelectorAll('[role="radio"]')].find((el) => el.textContent.includes('CSV_ONLY'))
+    await act(async () => csvModeRadio.click())
+
+    await vi.waitFor(() => expect(get('#experiment-csv-dataset')).not.toBeNull())
+    await setInput('#experiment-csv-dataset', dataset.id)
+    await vi.waitFor(() => expect(container.textContent).toContain('limit 500'))
+    expect(container.textContent).toContain('square')
+    expect(container.textContent).toContain('is_even')
+    expect(container.textContent).not.toContain('bad_fn')
+
+    await click('Select all functions')
+    await click('Continue')
+    await vi.waitFor(() => expect(get('#experiment-provider').value).toBe('groq'))
+    await setInput('#experiment-name', 'CSV Only Experiment')
+    await click('groq/model-a')
+    await act(async () => get('#experiment-strategies input').click())
+    await click('Continue')
+
+    expect(get('[data-testid="experiment-matrix-preview"]').textContent).toContain('CSV_ONLY Dataset:')
+    expect(get('[data-testid="matrix-total-runs"]').textContent).toBe('2')
+
+    await click('Save Draft')
+    await vi.waitFor(() => expect(createdBody).not.toBeNull())
+    expect(createdBody).toEqual({
+      name: 'CSV Only Experiment',
+      config: {
+        source_id: null,
+        source_revision: null,
+        function_names: ['square', 'is_even'],
+        dataset_id: 'dataset-1',
+        dataset_revision: 3,
+        selected_rows: [2, 3],
+        models: [{ provider: 'groq', model: 'model-a' }],
+        strategies: ['L1'],
+        repeats: 1,
+        parameters,
+      },
+    })
+  })
 })

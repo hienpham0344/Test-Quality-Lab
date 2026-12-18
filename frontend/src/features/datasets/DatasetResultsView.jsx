@@ -178,31 +178,34 @@ export function DatasetResultsView({
   return (
     <div className="space-y-6">
       {/* Dataset Header / Metadata Banner */}
-      <div className="rounded-2xl border border-slate-700 bg-slate-900 p-6 md:p-8 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-800 pb-4">
+      <div className="rounded-lg border border-carbon-700 bg-carbon-850 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-carbon-700 pb-4">
           <div>
-            <div className="flex items-center gap-2.5">
-              <h2 className="text-xl font-bold text-white">Dataset Snapshot</h2>
-              <Badge variant="info">Revision {shown.revision}</Badge>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-semibold text-zinc-100">Dataset Snapshot</h2>
+              <Badge variant="neutral" className="font-mono">Revision {shown.revision}</Badge>
+              {shown.schema_version && (
+                <Badge variant="info" className="font-mono">{shown.schema_version}</Badge>
+              )}
               {shown.selected_rows?.length > 0 && (
                 <Badge variant="success">{shown.selected_rows.length} Selected</Badge>
               )}
             </div>
-            <p className="text-xs text-slate-400 mt-1">
-              Dataset ID: <span className="font-mono text-slate-300">{shown.dataset_id}</span> · Created {formatDate(shown.created_at)}
+            <p className="text-xs text-zinc-400 mt-1">
+              Dataset ID: <span className="font-mono text-zinc-300">{shown.dataset_id}</span> · Created {formatDate(shown.created_at)}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {dataset.revision > 1 && (
               <div className="flex items-center gap-1.5">
-                <History size={14} className="text-slate-400" aria-hidden="true" />
-                <label htmlFor="dataset-revision-select" className="text-xs text-slate-300">View revision</label>
+                <History size={14} className="text-zinc-400" aria-hidden="true" />
+                <label htmlFor="dataset-revision-select" className="text-xs text-zinc-300">View revision</label>
                 <select
                   id="dataset-revision-select"
                   value={shown.revision}
                   disabled={revisionLoading}
                   onChange={(event) => { void handleRevisionChange(event.target.value) }}
-                  className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
+                  className="rounded-lg border border-carbon-700 bg-carbon-850 px-2 py-1 text-xs text-zinc-200 focus:outline-none focus:border-zinc-300"
                 >
                   {revisionOptions.map((value) => (
                     <option key={value} value={value}>Revision {value}{value === dataset.revision ? ' (latest)' : ''}</option>
@@ -215,7 +218,7 @@ export function DatasetResultsView({
               disabled={readOnly}
               aria-expanded={showLinkRef}
               onClick={() => setShowLinkRef(!showLinkRef)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-600 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-carbon-600 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-carbon-800 hover:text-white transition"
             >
               <LinkIcon size={14} />
               {showLinkRef ? 'Hide Reference Link' : 'Link Reference Source'}
@@ -223,7 +226,7 @@ export function DatasetResultsView({
             <button
               type="button"
               onClick={onNewUpload}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 transition"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-3.5 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white transition"
             >
               <PlusCircle size={14} />
               Import new CSV
@@ -231,20 +234,31 @@ export function DatasetResultsView({
           </div>
         </div>
 
-        {/* SHA256 Snapshot Checksum */}
-        {shown.sha256 && (
-          <div className="flex items-center gap-2 text-xs font-mono text-slate-400 bg-slate-950/60 p-2.5 rounded-lg border border-slate-800 overflow-x-auto">
-            <Hash size={14} className="text-indigo-400 shrink-0" />
-            <span className="text-slate-500 uppercase">SHA256:</span>
-            <span className="text-slate-300 select-all">{shown.sha256}</span>
+        {/* SHA256 Snapshot & Original Upload Checksums */}
+        {(shown.sha256 || shown.original_sha256) && (
+          <div className="space-y-1.5 rounded-lg border border-carbon-700 bg-carbon-900 p-2.5 font-mono text-xs text-zinc-400 overflow-x-auto">
+            {shown.sha256 && (
+              <div className="flex items-center gap-2">
+                <Hash size={13} className="shrink-0 text-zinc-300" />
+                <span className="uppercase text-zinc-400">SHA256:</span>
+                <span className="select-all text-zinc-200">{shown.sha256}</span>
+              </div>
+            )}
+            {shown.original_sha256 && (
+              <div className="flex items-center gap-2">
+                <Hash size={13} className="shrink-0 text-zinc-400" />
+                <span className="uppercase text-zinc-400">Original SHA-256:</span>
+                <span className="select-all text-zinc-300">{shown.original_sha256}</span>
+              </div>
+            )}
           </div>
         )}
 
         {revisionLoading && (
-          <p role="status" className="text-xs text-slate-400">Loading revision…</p>
+          <p role="status" className="text-xs text-zinc-400">Loading revision…</p>
         )}
         {revisionError && (
-          <p role="alert" className="text-xs text-rose-300 bg-rose-950/50 border border-rose-800 p-2 rounded">
+          <p role="alert" className="text-xs text-red-300 bg-red-950/50 border border-red-800 p-2 rounded">
             Could not load that revision. {revisionError}
           </p>
         )}
@@ -268,35 +282,35 @@ export function DatasetResultsView({
 
         {/* KPI Summary Cards */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-2">
-          <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5">
-            <span className="text-xs text-slate-400">Total Rows</span>
-            <p className="text-2xl font-bold text-white mt-1">{stats.total}</p>
+          <div className="rounded-lg border border-carbon-700 bg-carbon-900 p-3.5">
+            <span className="text-xs text-zinc-400">Total Rows</span>
+            <p className="text-2xl font-bold text-zinc-100 mt-1">{stats.total}</p>
           </div>
-          <div className="rounded-xl border border-emerald-900/60 bg-emerald-950/20 p-3.5">
+          <div className="rounded-lg border border-emerald-900/60 bg-emerald-950/20 p-3.5">
             <div className="flex items-center gap-1.5 text-xs text-emerald-400">
               <CheckCircle2 size={14} />
               <span>Valid Rows</span>
             </div>
             <p className="text-2xl font-bold text-emerald-300 mt-1">{stats.valid}</p>
           </div>
-          <div className="rounded-xl border border-amber-900/60 bg-amber-950/20 p-3.5">
+          <div className="rounded-lg border border-amber-900/60 bg-amber-950/20 p-3.5">
             <div className="flex items-center gap-1.5 text-xs text-amber-400">
               <Eye size={14} />
               <span>Preview Only</span>
             </div>
             <p className="text-2xl font-bold text-amber-300 mt-1">{stats.previewOnly}</p>
           </div>
-          <div className="rounded-xl border border-rose-900/60 bg-rose-950/20 p-3.5">
-            <div className="flex items-center gap-1.5 text-xs text-rose-400">
+          <div className="rounded-lg border border-red-900/60 bg-red-950/20 p-3.5">
+            <div className="flex items-center gap-1.5 text-xs text-red-400">
               <AlertOctagon size={14} />
               <span>Invalid Rows</span>
             </div>
-            <p className="text-2xl font-bold text-rose-300 mt-1">{stats.invalid}</p>
+            <p className="text-2xl font-bold text-red-300 mt-1">{stats.invalid}</p>
           </div>
         </div>
 
         {/* Security Sandbox Alert */}
-        <div className="flex items-start gap-3 rounded-xl border border-amber-800/60 bg-amber-950/30 p-4 text-xs text-amber-200/90">
+        <div className="flex items-start gap-3 rounded-lg border border-amber-800/60 bg-amber-950/30 p-4 text-xs text-amber-200/90">
           <ShieldAlert size={18} className="text-amber-400 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <p className="font-semibold text-amber-300">Sandbox Security Review & Execution Policy</p>
@@ -308,13 +322,13 @@ export function DatasetResultsView({
       </div>
 
       {/* Row Selection & Inspection Table Card */}
-      <div className="rounded-2xl border border-slate-700 bg-slate-900 p-6 md:p-8 space-y-5">
+      <div className="rounded-lg border border-carbon-700 bg-carbon-850 p-4 sm:p-5 space-y-5">
         {/* Acceptance & Policy Guidance Banner */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-xl border border-indigo-900/50 bg-indigo-950/20 px-4 py-2.5 text-xs text-indigo-300">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-lg border border-zinc-500 bg-carbon-800 px-4 py-2.5 text-xs text-zinc-200">
           <p>
-            <strong className="font-semibold text-indigo-200">Selection Policy:</strong> Valid rows are selectable for execution snapshots. Invalid and preview-only rows are explained below and disabled from selection.
+            <strong className="font-semibold text-zinc-200">Selection Policy:</strong> Valid rows are selectable for execution snapshots. Invalid and preview-only rows are explained below and disabled from selection.
           </p>
-          <div className="flex items-center gap-2 text-indigo-200 shrink-0 font-mono">
+          <div className="flex items-center gap-2 text-zinc-200 shrink-0 font-mono">
             <span>Selected:</span>
             <Badge variant={shownSelection.length > 0 ? 'success' : 'neutral'}>
               {shownSelection.length} of {stats.valid} valid
@@ -322,17 +336,17 @@ export function DatasetResultsView({
           </div>
         </div>
 
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-slate-800 pb-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 border-b border-carbon-700 pb-4">
           {/* Filters & Search */}
           <div className="flex flex-wrap items-center gap-3">
-            <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-slate-950 p-1 border border-slate-800">
+            <div className="flex flex-wrap items-center gap-1.5 rounded-lg bg-carbon-900 p-1 border border-carbon-700">
               <button
                 type="button"
                 onClick={() => setFilter('all')}
                 className={`rounded px-3 py-1.5 text-xs font-medium transition ${
                   filter === 'all'
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-zinc-100 text-zinc-950'
+                    : 'text-zinc-400 hover:text-white'
                 }`}
               >
                 All ({stats.total})
@@ -342,8 +356,8 @@ export function DatasetResultsView({
                 onClick={() => setFilter('valid')}
                 className={`rounded px-3 py-1.5 text-xs font-medium transition ${
                   filter === 'valid'
-                    ? 'bg-emerald-600 text-white'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-emerald-600 text-zinc-100'
+                    : 'text-zinc-400 hover:text-white'
                 }`}
               >
                 Valid ({stats.valid})
@@ -353,8 +367,8 @@ export function DatasetResultsView({
                 onClick={() => setFilter('preview_only')}
                 className={`rounded px-3 py-1.5 text-xs font-medium transition ${
                   filter === 'preview_only'
-                    ? 'bg-amber-600 text-white'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-amber-600 text-zinc-100'
+                    : 'text-zinc-400 hover:text-white'
                 }`}
               >
                 Preview Only ({stats.previewOnly})
@@ -364,8 +378,8 @@ export function DatasetResultsView({
                 onClick={() => setFilter('invalid')}
                 className={`rounded px-3 py-1.5 text-xs font-medium transition ${
                   filter === 'invalid'
-                    ? 'bg-rose-600 text-white'
-                    : 'text-slate-400 hover:text-white'
+                    ? 'bg-red-600 text-zinc-100'
+                    : 'text-zinc-400 hover:text-white'
                 }`}
               >
                 Invalid ({stats.invalid})
@@ -379,7 +393,7 @@ export function DatasetResultsView({
               placeholder="Filter by function or task ID…"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 w-52"
+              className="rounded-lg border border-carbon-700 bg-carbon-900 px-3 py-1.5 text-xs text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-zinc-300 w-52"
             />
           </div>
 
@@ -389,7 +403,7 @@ export function DatasetResultsView({
               <button
                 type="button"
                 onClick={handleToggleAllValid}
-                className="rounded-lg border border-slate-600 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800 transition"
+                className="rounded-lg border border-carbon-600 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-carbon-800 transition"
               >
                 {allValidSelected ? 'Deselect all' : 'Select all valid'}
               </button>
@@ -398,7 +412,7 @@ export function DatasetResultsView({
               type="button"
               onClick={handleSaveSelection}
               disabled={readOnly || selectedRows.length === 0 || savingSelection}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50 transition"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-100 px-4 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-50 transition"
             >
               {savingSelection ? (
                 'Saving snapshot…'
@@ -421,19 +435,19 @@ export function DatasetResultsView({
         )}
 
         {selectionError && (
-          <div role="alert" className="flex items-center gap-2 rounded-lg border border-rose-800/80 bg-rose-950/50 p-3 text-xs text-rose-300">
-            <AlertOctagon size={16} className="text-rose-400 shrink-0" />
+          <div role="alert" className="flex items-center gap-2 rounded-lg border border-red-800/80 bg-red-950/50 p-3 text-xs text-red-300">
+            <AlertOctagon size={16} className="text-red-400 shrink-0" />
             <span>{selectionError}</span>
           </div>
         )}
 
         {/* Validated Rows Table */}
-        <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950">
-          <table className="w-full text-left text-xs text-slate-300">
-            <thead className="border-b border-slate-800 bg-slate-900/80 font-mono text-slate-400">
+        <div className="overflow-x-auto rounded-lg border border-carbon-700 bg-carbon-900">
+          <table className="w-full text-left text-xs text-zinc-300">
+            <thead className="border-b border-carbon-700 bg-carbon-850 font-mono text-zinc-400">
               <tr>
                 <th className="px-3 py-3 w-10 text-center">Select</th>
-                <th className="px-3 py-3 w-14 text-slate-500">Line</th>
+                <th className="px-3 py-3 w-14 text-zinc-400">Line</th>
                 <th className="px-3 py-3">Task ID</th>
                 <th className="px-3 py-3">Function Name</th>
                 <th className="px-3 py-3">Status</th>
@@ -442,10 +456,10 @@ export function DatasetResultsView({
                 <th className="px-3 py-3">Runtime</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/60 font-mono">
+            <tbody className="divide-y divide-carbon-700 font-mono">
               {filteredRows.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="p-8 text-center text-slate-500 font-sans">
+                  <td colSpan={8} className="p-6 text-center text-zinc-400 font-sans">
                     No rows match current filter &quot;{filter}&quot;{searchTerm ? ` and search "${searchTerm}"` : ''}.
                   </td>
                 </tr>
@@ -464,9 +478,9 @@ export function DatasetResultsView({
                   return (
                     <tr
                       key={row.row_number}
-                      className={`hover:bg-slate-900/40 transition ${
-                        isSelected ? 'bg-indigo-950/20' : ''
-                      } ${row.status === 'invalid' ? 'bg-rose-950/10' : ''}`}
+                      className={`hover:bg-carbon-850 transition ${
+                        isSelected ? 'bg-carbon-800' : ''
+                      } ${row.status === 'invalid' ? 'bg-red-950/10' : ''}`}
                     >
                       <td className="px-3 py-2 text-center">
                         <input
@@ -476,15 +490,15 @@ export function DatasetResultsView({
                           checked={isSelected}
                           disabled={!isSelectable}
                           onChange={() => handleToggleRow(row.row_number)}
-                          className="rounded border-slate-700 bg-slate-900 text-indigo-600 focus:ring-indigo-500 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                          className="rounded border-carbon-700 bg-carbon-850 text-zinc-200 focus:ring-zinc-300 disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
                         />
                       </td>
-                      <td className="px-3 py-2 text-slate-500 font-mono">{row.row_number}</td>
-                      <td className="px-3 py-2 whitespace-nowrap text-indigo-300">
-                        {row.task_id || <span className="text-slate-600">—</span>}
+                      <td className="px-3 py-2 text-zinc-400 font-mono">{row.row_number}</td>
+                      <td className="px-3 py-2 whitespace-nowrap text-zinc-200">
+                        {row.task_id || <span className="text-zinc-400">—</span>}
                       </td>
-                      <td className="px-3 py-2 whitespace-nowrap font-semibold text-slate-100">
-                        {row.function_name || <span className="text-rose-400 italic">missing</span>}
+                      <td className="px-3 py-2 whitespace-nowrap font-semibold text-zinc-100">
+                        {row.function_name || <span className="text-red-400 italic">missing</span>}
                       </td>
                       <td className="px-3 py-2 whitespace-nowrap">
                         {row.status === 'valid' && <Badge variant="success">Valid</Badge>}
@@ -493,13 +507,13 @@ export function DatasetResultsView({
                       </td>
                       <td className="px-3 py-2 max-w-xs text-xs">
                         {row.reasons && row.reasons.length > 0 ? (
-                          <ul className="list-disc pl-4 text-slate-400 space-y-0.5">
+                          <ul className="list-disc pl-4 text-zinc-400 space-y-0.5">
                             {row.reasons.map((reason, i) => (
                               <li
                                 key={i}
                                 className={
                                   row.status === 'invalid'
-                                    ? 'text-rose-300 font-sans'
+                                    ? 'text-red-300 font-sans'
                                     : 'text-amber-300/90 font-sans'
                                 }
                               >
@@ -508,7 +522,7 @@ export function DatasetResultsView({
                             ))}
                           </ul>
                         ) : row.status === 'invalid' ? (
-                          <span className="text-rose-300 font-sans text-[11px]">
+                          <span className="text-red-300 font-sans text-[11px]">
                             Invalid: Row failed validation criteria
                           </span>
                         ) : row.status === 'preview_only' ? (
@@ -526,16 +540,16 @@ export function DatasetResultsView({
                           <span title={JSON.stringify(row.expected_output)}>
                             {JSON.stringify(row.expected_output)}
                             {row.expected_output_provenance && (
-                              <span className="text-[10px] text-slate-500 ml-1">
+                              <span className="text-[10px] text-zinc-400 ml-1">
                                 ({row.expected_output_provenance})
                               </span>
                             )}
                           </span>
                         ) : (
-                          <span className="text-slate-600">—</span>
+                          <span className="text-zinc-400">—</span>
                         )}
                       </td>
-                      <td className="px-3 py-2 whitespace-nowrap text-slate-500 text-[11px]">
+                      <td className="px-3 py-2 whitespace-nowrap text-zinc-400 text-[11px]">
                         {row.runtime_status}
                       </td>
                     </tr>

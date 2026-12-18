@@ -49,6 +49,42 @@ describe('matrix-calculator utilities (Sprint 3 / UC-06 / #69)', () => {
       expect(result.fieldErrors.source).toBeTruthy()
     })
 
+    it('accepts CSV_ONLY mode without a Python source when a dataset is provided and enforces the 500-function limit', () => {
+      const csvOk = validateExperimentInput({
+        source: null,
+        dataset: { id: 'ds-1', revision: 1 },
+        inputMode: 'CSV_ONLY',
+        functions: validFunctions,
+        models: validModels,
+        strategies: validStrategies,
+        repeats: 1,
+      })
+      expect(csvOk.isValid).toBe(true)
+      expect(csvOk.expectedRuns).toBe(8)
+
+      const csvMissingDataset = validateExperimentInput({
+        source: null,
+        dataset: null,
+        inputMode: 'CSV_ONLY',
+        functions: validFunctions,
+        models: validModels,
+        strategies: validStrategies,
+        repeats: 1,
+      })
+      expect(csvMissingDataset.isValid).toBe(false)
+      expect(csvMissingDataset.fieldErrors.dataset).toContain('choose a CSV dataset')
+
+      const tooManyFunctions = validateExperimentInput({
+        source: validSource,
+        functions: Array.from({ length: 501 }, (_, i) => ({ name: `fn_${i}`, line: i + 1 })),
+        models: ['m1'],
+        strategies: ['L1'],
+        repeats: 1,
+      })
+      expect(tooManyFunctions.isValid).toBe(false)
+      expect(tooManyFunctions.fieldErrors.functions).toContain('Select at most 500 target functions')
+    })
+
     it('rejects empty target functions', () => {
       const result = validateExperimentInput({
         source: validSource,

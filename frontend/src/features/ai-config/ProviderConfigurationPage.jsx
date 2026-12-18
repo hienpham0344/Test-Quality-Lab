@@ -17,9 +17,9 @@ const parameters = [
 ]
 
 const defaultParams = Object.fromEntries(parameters.map(({ id, initial }) => [id, initial]))
-const inputClass = 'min-h-11 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none'
-const buttonClass = 'min-h-11 rounded-lg border border-slate-600 px-4 text-sm hover:bg-slate-800 disabled:opacity-50'
-const errorClass = 'text-sm text-rose-400'
+const inputClass = 'min-h-11 w-full rounded-lg border border-carbon-700 bg-carbon-900 px-3 text-sm text-zinc-100 focus:border-zinc-300 focus:outline-none'
+const buttonClass = 'min-h-11 rounded-lg border border-carbon-600 px-4 text-sm hover:bg-carbon-800 disabled:opacity-50'
+const errorClass = 'text-sm text-red-400'
 const actionMessages = {
   save: 'Configuration saved.',
   rotate: 'Credential encryption rotated.',
@@ -285,14 +285,14 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
   function deleteControls(id, label, buttonText = 'Delete') {
     return confirmation === id ? (
       <div className="space-y-2">
-        <p className="text-sm text-slate-300">Delete the saved credential for {label}?</p>
+        <p className="text-sm text-zinc-300">Delete the saved credential for {label}?</p>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className={`${buttonClass} text-rose-300`} disabled={pending || expired} onClick={() => remove(id)}>Confirm delete</button>
+          <button type="button" className={`${buttonClass} text-red-300`} disabled={pending || expired} onClick={() => remove(id)}>Confirm delete</button>
           <button type="button" className={buttonClass} disabled={pending} onClick={() => setConfirmation(null)}>Cancel</button>
         </div>
       </div>
     ) : (
-      <button type="button" className={`${buttonClass} text-rose-300`} disabled={pending || expired} onClick={() => setConfirmation(id)}>
+      <button type="button" className={`${buttonClass} text-red-300`} disabled={pending || expired} onClick={() => setConfirmation(id)}>
         {buttonText}
       </button>
     )
@@ -301,9 +301,9 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
   return (
     <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
       <ProjectPageHeader projectId={projectId} title="AI provider configuration"
-        description="Choose which AI model writes your tests and store its API key. Do this once per provider before you run generation." />
-      <p role="note" data-tour="ai-config-note" className="rounded-lg border border-slate-800 bg-slate-900 p-4 text-sm text-slate-300">
-        Saving validates the format and encrypts the API key in the server vault. Saving does not call the provider.
+        description="Configure LLM provider models, encrypted vault API credentials, and default generation parameters." />
+      <p role="note" data-tour="ai-config-note" className="rounded-lg border border-carbon-700 bg-carbon-850 p-3.5 text-sm text-zinc-300">
+        Saving validates key format and encrypts the API key in the server vault. Saving does not call the provider.
       </p>
       {vaultUnavailable && (
         <div className="space-y-2 rounded-lg border border-amber-800 bg-amber-950/30 p-4 text-sm text-amber-200">
@@ -314,15 +314,15 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
       {expired && <p role="alert" className={errorClass}>Your session has expired. Sign in again.</p>}
       {message && <p role={message.error ? 'alert' : 'status'} className={message.error ? errorClass : 'text-sm text-emerald-300'}>{message.text}</p>}
       <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <section aria-labelledby="provider-settings-title" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900">
-          <h2 id="provider-settings-title" className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">
-            <Settings2 size={17} aria-hidden="true" className="text-indigo-300" /> Provider settings
+        <section aria-labelledby="provider-settings-title" className="min-w-0 rounded-lg border border-carbon-700 bg-carbon-850">
+          <h2 id="provider-settings-title" className="flex items-center gap-2.5 border-b border-carbon-700 px-4 py-4 text-base font-semibold text-zinc-100 sm:px-5">
+            <Settings2 size={17} aria-hidden="true" className="text-zinc-200" /> Provider settings
           </h2>
           <form noValidate onSubmit={save} className="p-4 sm:p-5">
             <fieldset className="space-y-5" disabled={!enabled || pending || expired}>
               <fieldset data-tour="ai-config-provider" className="space-y-2" disabled={configsQuery.isPending} {...fieldErrorProps('provider', errors)}>
-                <legend className="text-sm font-medium text-slate-200">Provider</legend>
-                {providersQuery.isLoading && <p role="status" className="text-sm text-slate-400">Loading provider catalog…</p>}
+                <legend className="text-sm font-medium text-zinc-200">Provider</legend>
+                {providersQuery.isLoading && <p role="status" className="text-sm text-zinc-400">Loading provider catalog…</p>}
                 {providersQuery.isError && !isApiError(providersQuery.error, 401) && (
                   <div className="space-y-2">
                     <p role="alert" className={errorClass}>Could not load the provider catalog.</p>
@@ -331,39 +331,39 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
                 )}
                 <div className="grid gap-2 sm:grid-cols-3">
                   {providers.map(({ id, label, auth_scheme }) => (
-                    <label key={id} className="flex min-h-12 cursor-pointer items-center gap-2 rounded-lg border border-slate-700 p-3 text-sm text-white has-checked:border-indigo-400 has-checked:bg-indigo-950">
+                    <label key={id} className="flex min-h-12 cursor-pointer items-center gap-2 rounded-lg border border-carbon-700 p-3 text-sm text-zinc-100 has-checked:border-zinc-500 has-checked:bg-carbon-800">
                       <input type="radio" name="ai-provider" value={id} checked={id === provider}
-                        onChange={() => selectProvider(id)} className="accent-indigo-500" />
-                      <span>{label}<span className="block text-xs text-slate-400">{auth_scheme}</span></span>
+                        onChange={() => selectProvider(id)} className="accent-zinc-200" />
+                      <span>{label}<span className="block text-xs text-zinc-400">{auth_scheme}</span></span>
                     </label>
                   ))}
                 </div>
                 <FieldError field="provider" errors={errors} />
               </fieldset>
               <div data-tour="ai-config-model" className="space-y-2">
-                <label htmlFor="ai-model" className="text-sm font-medium text-slate-200">Model identifier</label>
+                <label htmlFor="ai-model" className="text-sm font-medium text-zinc-200">Model identifier</label>
                 <input id="ai-model" type="text" required value={model} autoComplete="off"
                   onChange={(event) => setModel(event.target.value)} className={inputClass} {...fieldErrorProps('default_model', errors)} />
                 <FieldError field="default_model" errors={errors} />
               </div>
               <div data-tour="ai-config-key" className="space-y-2">
-                <label htmlFor="ai-secret" className="text-sm font-medium text-slate-200">API key</label>
+                <label htmlFor="ai-secret" className="text-sm font-medium text-zinc-200">API key</label>
                 <div className="relative">
                   <input id="ai-secret" ref={secretInput} type={showSecret ? 'text' : 'password'} required autoComplete="off"
                     spellCheck={false} className={`${inputClass} pr-14`} {...fieldErrorProps('api_key', errors)} />
                   <button type="button" onClick={() => setShowSecret((value) => !value)} aria-label={showSecret ? 'Hide API key' : 'Show API key'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-2 text-slate-400 hover:text-white focus-visible:outline-2 focus-visible:outline-indigo-300">
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-2 text-zinc-400 hover:text-white focus-visible:outline-2 focus-visible:outline-[#e4e4e7]">
                     {showSecret ? <EyeOff size={18} /> : <Eye size={18} />}
                   </button>
                 </div>
                 <FieldError field="api_key" errors={errors} />
               </div>
               <fieldset data-tour="ai-config-params" className="grid gap-3 sm:grid-cols-3">
-                <legend className="mb-2 text-sm font-medium text-slate-200">Generation parameters</legend>
+                <legend className="mb-2 text-sm font-medium text-zinc-200">Generation parameters</legend>
                 {parameters.map(({ id, label, min, max, step }) => {
                   const field = `default_params.${id}`
                   return (
-                    <div key={id} className="grid content-start gap-1 text-xs text-slate-300">
+                    <div key={id} className="grid content-start gap-1 text-xs text-zinc-300">
                       <label htmlFor={`ai-${id}`}>{label}</label>
                       <input id={`ai-${id}`} name={id} type="number" min={min} max={max} step={step} value={params[id]}
                         onChange={(event) => setParams({ ...params, [id]: event.target.value })} className={inputClass}
@@ -374,10 +374,10 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
                 })}
                 <FieldError field="default_params" errors={errors} />
               </fieldset>
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-carbon-700 pt-5">
                 <button type="button" className={buttonClass} onClick={clearSecret}>Clear key</button>
                 <button type="submit" data-tour="ai-config-save" disabled={vaultUnavailable}
-                  className="min-h-11 rounded-lg bg-indigo-600 px-5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-50">
+                  className="min-h-11 rounded-lg bg-zinc-100 px-5 text-sm font-medium text-zinc-950 hover:bg-white disabled:opacity-50">
                   Save configuration
                 </button>
               </div>
@@ -385,28 +385,28 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
           </form>
         </section>
 
-        <section aria-labelledby="saved-credentials-title" data-tour="ai-config-saved" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900">
-          <h2 id="saved-credentials-title" className="border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">Saved credentials</h2>
+        <section aria-labelledby="saved-credentials-title" data-tour="ai-config-saved" className="min-w-0 rounded-lg border border-carbon-700 bg-carbon-850">
+          <h2 id="saved-credentials-title" className="border-b border-carbon-700 px-4 py-4 text-base font-semibold text-zinc-100 sm:px-5">Saved credentials</h2>
           <div className="space-y-4 p-4 sm:p-5">
-            {configsQuery.isLoading && <p role="status" className="text-sm text-slate-400">Loading saved credentials…</p>}
+            {configsQuery.isLoading && <p role="status" className="text-sm text-zinc-400">Loading saved credentials…</p>}
             {configsQuery.isError && !listVaultError && !isApiError(configsQuery.error, 401) && (
               <div className="space-y-2">
                 <p role="alert" className={errorClass}>Could not load saved credentials.</p>
                 <button type="button" className={buttonClass} onClick={() => configsQuery.refetch()}>Retry saved credentials</button>
               </div>
             )}
-            {configsQuery.isSuccess && !configs.length && <p className="text-sm text-slate-400">No saved credentials.</p>}
+            {configsQuery.isSuccess && !configs.length && <p className="text-sm text-zinc-400">No saved credentials.</p>}
             {configs.map((config) => (
-              <article key={config.provider} className="space-y-3 rounded-lg border border-slate-800 bg-slate-950 p-3">
+              <article key={config.provider} className="space-y-3 rounded-lg border border-carbon-700 bg-carbon-900 p-3">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-semibold text-white">{config.provider}</h3>
+                  <h3 className="text-sm font-semibold text-zinc-100">{config.provider}</h3>
                   {config.needs_rotation && <span className="rounded bg-amber-950 px-2 py-1 text-xs text-amber-200">Needs rotation</span>}
                 </div>
-                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 break-words text-sm text-slate-300">
-                  <dt>Model</dt><dd>{config.default_model}</dd>
-                  <dt>Key hint</dt><dd>{config.key_hint}</dd>
-                  <dt>Key ID</dt><dd>{config.key_id}</dd>
-                  <dt>Updated</dt><dd><time dateTime={config.updated_at}>{formatDate(config.updated_at)}</time></dd>
+                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 break-words font-mono text-xs tabular-nums text-zinc-300">
+                  <dt className="font-sans text-zinc-400">Model</dt><dd>{config.default_model}</dd>
+                  <dt className="font-sans text-zinc-400">Key hint</dt><dd>{config.key_hint}</dd>
+                  <dt className="font-sans text-zinc-400">Key ID</dt><dd>{config.key_id}</dd>
+                  <dt className="font-sans text-zinc-400">Updated</dt><dd><time dateTime={config.updated_at}>{formatDate(config.updated_at)}</time></dd>
                 </dl>
                 <div className="flex flex-wrap gap-2">
                   <button type="button" className={buttonClass} disabled={pending || expired || vaultUnavailable}
@@ -417,7 +417,7 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
             ))}
             {listVaultError && !configsQuery.data && providers.length > 0 && (
               <div className="space-y-2">
-                <p className="text-sm text-slate-400">Saved credentials cannot be listed. You can still delete a credential by provider.</p>
+                <p className="text-sm text-zinc-400">Saved credentials cannot be listed. You can still delete a credential by provider.</p>
                 {providers.filter(({ id }) => !deletedProviders.includes(id)).map(({ id, label }) => (
                   <div key={id} className="flex flex-wrap items-center gap-2">
                     <span>{label}</span>{deleteControls(id, label, 'Delete ' + id)}

@@ -73,19 +73,19 @@ export function CsvUploadCard({
     <section
       data-tour="datasets-upload"
       aria-labelledby="csv-upload-title"
-      className="rounded-2xl border border-slate-700 bg-slate-900 p-6 md:p-8 space-y-6"
+      className="rounded-lg border border-carbon-700 bg-carbon-850 p-4 sm:p-5 space-y-6"
     >
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800 pb-4">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-carbon-700 pb-4">
         <div>
-          <h2 id="csv-upload-title" className="text-xl font-semibold text-white">Step 1: Upload CSV Dataset</h2>
-          <p className="text-sm text-slate-400 mt-1">
+          <h2 id="csv-upload-title" className="text-xl font-semibold text-zinc-100">Step 1: Upload CSV Dataset</h2>
+          <p className="text-sm text-zinc-400 mt-1">
             The server reads and checks your file, then shows a preview. Nothing is saved until you import.
           </p>
         </div>
         <button
           type="button"
           onClick={() => choose(toCsvBlob(SAMPLE_BENCHMARK_CSV), 'sample_benchmark.csv')}
-          className="inline-flex items-center gap-1.5 self-start sm:self-auto rounded-lg border border-indigo-500/40 bg-indigo-950/40 px-3 py-1.5 text-xs font-medium text-indigo-300 hover:bg-indigo-900/50 hover:text-indigo-200 transition"
+          className="inline-flex items-center gap-1.5 self-start sm:self-auto rounded-lg border border-zinc-500 bg-carbon-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-carbon-800 hover:text-zinc-200 transition"
         >
           <Sparkles size={14} aria-hidden="true" />
           Use sample CSV (example only)
@@ -93,15 +93,15 @@ export function CsvUploadCard({
       </div>
 
       <div className="max-w-xs space-y-1">
-        <label htmlFor="csv-delimiter-select" className="block text-xs font-medium text-slate-300">Delimiter</label>
+        <label htmlFor="csv-delimiter-select" className="block text-xs font-medium text-zinc-300">Delimiter</label>
         <select
           id="csv-delimiter-select"
           value={delimiter}
           onChange={(event) => onDelimiterChange(event.target.value)}
           aria-invalid={delimiterError ? 'true' : undefined}
           aria-describedby={delimiterError ? 'csv-delimiter-error' : undefined}
-          className={`w-full rounded-lg border bg-slate-950 px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 ${
-            delimiterError ? 'border-rose-500' : 'border-slate-700'
+          className={`w-full rounded-lg border bg-carbon-900 px-3 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-zinc-300 ${
+            delimiterError ? 'border-red-500' : 'border-carbon-700'
           }`}
         >
           {DELIMITER_OPTIONS.map((option) => (
@@ -109,21 +109,21 @@ export function CsvUploadCard({
           ))}
         </select>
         {delimiterError && (
-          <p id="csv-delimiter-error" className="text-xs text-rose-300">{delimiterError}</p>
+          <p id="csv-delimiter-error" className="text-xs text-red-300">{delimiterError}</p>
         )}
       </div>
 
       {localError && (
-        <p role="alert" className="flex items-start gap-2 rounded-lg border border-rose-800/80 bg-rose-950/50 p-3 text-sm text-rose-300">
+        <p role="alert" className="flex items-start gap-2 rounded-lg border border-red-800/80 bg-red-950/50 p-3 text-sm text-red-300">
           <AlertCircle size={16} className="shrink-0 mt-0.5" aria-hidden="true" />
           {localError}
         </p>
       )}
 
       {previewError && (
-        <div role="alert" className="space-y-2 rounded-lg border border-rose-800/80 bg-rose-950/50 p-4 text-sm text-rose-300">
+        <div role="alert" className="space-y-2 rounded-lg border border-red-800/80 bg-red-950/50 p-4 text-sm text-red-300">
           <div className="flex items-start gap-2">
-            <AlertCircle size={18} className="shrink-0 mt-0.5 text-rose-400" aria-hidden="true" />
+            <AlertCircle size={18} className="shrink-0 mt-0.5 text-red-400" aria-hidden="true" />
             <p className="font-medium">{previewError.message}</p>
           </div>
           {fileErrors.filter(({ key }) => key !== 'delimiter').length > 0 && (
@@ -137,7 +137,7 @@ export function CsvUploadCard({
             <button
               type="button"
               onClick={onRetry}
-              className="inline-flex items-center gap-1 rounded border border-rose-700 px-2 py-1 text-xs hover:bg-rose-900/50"
+              className="inline-flex items-center gap-1 rounded border border-red-700 px-2 py-1 text-xs hover:bg-red-900/50"
             >
               <RotateCcw size={12} aria-hidden="true" /> Retry preview
             </button>
@@ -154,20 +154,20 @@ export function CsvUploadCard({
             }}
             onDragLeave={() => setDragOver(false)}
             onDrop={handleDrop}
-            className={`flex flex-col items-center justify-center rounded-xl border-2 border-dashed p-8 text-center transition ${
-              dragOver ? 'border-indigo-500 bg-indigo-950/30' : 'border-slate-700 bg-slate-950/50 hover:border-slate-600'
+            className={`flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-6 text-center transition ${
+              dragOver ? 'border-zinc-500 bg-carbon-800' : 'border-carbon-700 bg-carbon-900 hover:border-carbon-600'
             }`}
           >
-            <div className="p-3 rounded-full bg-slate-800 text-indigo-400 mb-3">
+            <div className="p-3 rounded-full bg-carbon-800 text-zinc-200 mb-3">
               <FileUp size={28} aria-hidden="true" />
             </div>
-            <p className="text-sm font-medium text-slate-200 mb-1">
+            <p className="text-sm font-medium text-zinc-200 mb-1">
               Drag and drop your CSV file here, or{' '}
-              <label htmlFor="csv-file-input" className="cursor-pointer text-indigo-400 hover:text-indigo-300 hover:underline">
+              <label htmlFor="csv-file-input" className="cursor-pointer text-zinc-200 hover:text-zinc-200 hover:underline">
                 browse files
               </label>
             </p>
-            <p className="text-xs text-slate-400">{CSV_LIMITS_TEXT}</p>
+            <p className="text-xs text-zinc-400">{CSV_LIMITS_TEXT}</p>
             <input
               id="csv-file-input"
               ref={fileInputRef}
@@ -183,15 +183,15 @@ export function CsvUploadCard({
               type="button"
               aria-expanded={pasteMode}
               onClick={() => setPasteMode(!pasteMode)}
-              className="text-xs text-slate-400 hover:text-indigo-300 hover:underline"
+              className="text-xs text-zinc-400 hover:text-zinc-200 hover:underline"
             >
               {pasteMode ? 'Hide raw text input' : 'Or paste CSV text directly'}
             </button>
           </div>
 
           {pasteMode && (
-            <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950 p-4">
-              <label htmlFor="csv-paste-textarea" className="block text-xs font-medium text-slate-300">
+            <div className="space-y-3 rounded-lg border border-carbon-700 bg-carbon-900 p-4">
+              <label htmlFor="csv-paste-textarea" className="block text-xs font-medium text-zinc-300">
                 Paste CSV content
               </label>
               <textarea
@@ -200,13 +200,13 @@ export function CsvUploadCard({
                 value={pastedText}
                 onChange={(event) => setPastedText(event.target.value)}
                 placeholder="task_id,function_name,expected_output&#10;P01,square,25"
-                className="w-full font-mono text-xs rounded-lg border border-slate-700 bg-slate-900 p-3 text-slate-200 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                className="w-full font-mono text-xs rounded-lg border border-carbon-700 bg-carbon-850 p-3 text-zinc-200 placeholder-zinc-500 focus:border-zinc-300 focus:outline-none"
               />
               <div className="flex justify-end">
                 <button
                   type="button"
                   onClick={handlePasteSubmit}
-                  className="rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500"
+                  className="rounded-lg bg-zinc-100 px-4 py-2 text-xs font-medium text-zinc-950 hover:bg-white"
                 >
                   Preview pasted CSV
                 </button>
@@ -215,17 +215,17 @@ export function CsvUploadCard({
           )}
         </div>
       ) : (
-        <div className="flex items-center justify-between rounded-xl border border-indigo-900/60 bg-indigo-950/20 p-4">
+        <div className="flex items-center justify-between rounded-lg border border-zinc-500 bg-carbon-800 p-4">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 rounded-lg bg-indigo-900/40 text-indigo-300">
+            <div className="p-2.5 rounded-lg bg-carbon-800 text-zinc-200">
               <FileText size={22} aria-hidden="true" />
             </div>
             <div>
-              <p className="text-sm font-medium text-white">{file.name}</p>
-              <p className="text-xs text-slate-400 mt-0.5" aria-live="polite">
+              <p className="text-sm font-medium text-zinc-100">{file.name}</p>
+              <p className="text-xs text-zinc-400 mt-0.5" aria-live="polite">
                 {(file.sizeBytes / 1024).toFixed(1)} KB
                 {previewing && (
-                  <span className="ml-2 inline-flex items-center gap-1 text-indigo-300">
+                  <span className="ml-2 inline-flex items-center gap-1 text-zinc-200">
                     <Loader2 size={12} className="animate-spin" aria-hidden="true" /> Checking file on the server…
                   </span>
                 )}
@@ -236,7 +236,7 @@ export function CsvUploadCard({
           <button
             type="button"
             onClick={handleClear}
-            className="flex items-center gap-1 rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs text-slate-300 hover:bg-slate-800 hover:text-white"
+            className="flex items-center gap-1 rounded-lg border border-carbon-700 px-2.5 py-1.5 text-xs text-zinc-300 hover:bg-carbon-800 hover:text-white"
           >
             <X size={14} aria-hidden="true" />
             Change file

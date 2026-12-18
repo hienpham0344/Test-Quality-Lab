@@ -5,7 +5,9 @@
  */
 import { ApiError } from '../../services/api'
 
-export const CSV_LIMITS_TEXT = 'UTF-8 CSV, comma or semicolon separated, up to 25 MiB, 10,000 data rows and 256 columns.'
+/** NFR-SEC-004: maximum CSV request body (20 MiB). */
+export const CSV_MAX_BYTES = 20 * 1024 * 1024
+export const CSV_LIMITS_TEXT = 'UTF-8 CSV, comma or semicolon separated, up to 20 MiB, 10,000 data rows and 256 columns.'
 
 /** @returns {{ status: number|null, code: string|null, message: string, fields: Record<string, string> }} */
 export function describeDatasetError(error, fallback = 'The request failed. Please try again.') {
@@ -15,7 +17,7 @@ export function describeDatasetError(error, fallback = 'The request failed. Plea
   const fields = error.fields && typeof error.fields === 'object' ? error.fields : {}
   const base = { status: error.status, code: error.code, fields }
   if (error.status === 404) return { ...base, message: 'This project or dataset was not found, or you no longer have access to it.' }
-  if (error.status === 413) return { ...base, message: 'The file is larger than the 25 MiB upload limit.' }
+  if (error.status === 413) return { ...base, message: 'The file is larger than the 20 MiB upload limit.' }
   if (error.status === 415) return { ...base, message: 'The server only accepts raw CSV file uploads.' }
   if (error.status === 422 && error.code === 'CSV_SCHEMA') {
     return { ...base, message: error.message || 'The CSV file or column mapping is not valid.' }

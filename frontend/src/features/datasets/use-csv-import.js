@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ApiError, importDatasetCsv, previewDatasetCsv, withSessionRefresh } from '../../services/api'
 import { suggestInitialMapping } from './column-mapping'
-import { describeDatasetError } from './dataset-errors'
+import { describeDatasetError, CSV_MAX_BYTES } from './dataset-errors'
 
 /** Mapping sent to the server: only mapped canonical fields (`{ field: header }`). */
 export function mappingPayload(mapping = {}) {
@@ -67,6 +67,12 @@ export function useCsvImport({ session, projectId, onExpire, onRefresh, onImport
     setPreviewError(null)
     setImportError(null)
     setPreview(null)
+    if (Number.isFinite(nextFile.sizeBytes) && nextFile.sizeBytes > CSV_MAX_BYTES) {
+      // NFR-SEC-004: reject client-side before sending bytes; the server still enforces 20 MiB.
+      setPreviewError(describeDatasetError(new ApiError(413, 'CSV_SCHEMA', { file: 'File exceeds 20 MiB.' })))
+      setPreviewing(false)
+      return
+    }
     try {
       const result = await requestAuthed(
         (token) => previewDatasetCsv(

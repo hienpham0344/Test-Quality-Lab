@@ -3,11 +3,11 @@ import './python-editor.css'
 
 const tokens = /(?<comment>#[^\n]*)|(?<string>"""(?:\\[\s\S]|(?!""")[\s\S])*(?:"""|$)|'''(?:\\[\s\S]|(?!''')[\s\S])*(?:'''|$)|"(?:\\.|[^"\\\n])*"?|'(?:\\.|[^'\\\n])*'?)|(?<keyword>\b(?:False|None|True|and|as|assert|async|await|break|class|continue|def|del|elif|else|except|finally|for|from|global|if|import|in|is|lambda|nonlocal|not|or|pass|raise|return|try|while|with|yield)\b)|(?<number>\b(?:0[xX][\da-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?[\d_]+)?)[jJ]?)|(?<call>\b[A-Za-z_]\w*(?=[ \t]*\())/g
 const colors = {
-  comment: 'text-slate-400',
+  comment: 'text-zinc-500',
   string: 'text-emerald-300',
-  keyword: 'text-violet-300',
+  keyword: 'text-sky-300',
   number: 'text-amber-300',
-  call: 'text-sky-300',
+  call: 'text-zinc-100 font-medium',
 }
 
 function highlight(code) {
@@ -56,24 +56,24 @@ export function PythonEditor({ value, errorLine, ...props }) {
   }
 
   return (
-    <div className="relative overflow-hidden rounded-lg bg-slate-950">
-      {errorLine > 0 && <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 h-6 bg-rose-900/45"
+    <div className="relative overflow-hidden rounded-lg bg-carbon-950">
+      {errorLine > 0 && <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 h-6 bg-red-900/45"
         style={{ top: 17 + (errorLine - 1) * 24 - viewport.top }} />}
-      <div aria-hidden="true" className="pointer-events-none absolute inset-y-px left-px z-10 w-12 overflow-hidden border-r border-slate-700 bg-slate-950 text-right font-mono text-xs leading-6 text-slate-400">
+      <div aria-hidden="true" className="pointer-events-none absolute inset-y-px left-px z-10 w-12 overflow-hidden border-r border-carbon-700 bg-carbon-900 text-right font-mono text-xs leading-6 tabular-nums text-zinc-500">
         <div className="absolute inset-x-0 pr-2" style={{ top: 16 + (firstLine - 1) * 24 - viewport.top }}>
           {Array.from({ length: visibleLines }, (_, index) => {
             const line = firstLine + index
-            return <div key={line} className={line === errorLine ? 'bg-rose-950 text-rose-200' : ''}>{line}</div>
+            return <div key={line} className={line === errorLine ? 'bg-red-950 text-red-200' : ''}>{line}</div>
           })}
         </div>
       </div>
       {highlighted && (
-        <pre ref={preview} aria-hidden="true" className="python-editor-preview pointer-events-none absolute inset-0 m-0 overflow-hidden rounded-lg border border-transparent py-4 pr-4 pl-14 font-mono text-sm leading-6 whitespace-pre text-slate-100">
+        <pre ref={preview} aria-hidden="true" className="python-editor-preview pointer-events-none absolute inset-0 m-0 overflow-hidden rounded-lg border border-transparent py-4 pr-4 pl-14 font-mono text-sm leading-6 whitespace-pre text-zinc-100">
           {highlighted}
         </pre>
       )}
       <textarea ref={input} {...props} value={value} onScroll={syncScroll} wrap="off"
-        className={'relative block h-72 w-full resize-y rounded-lg border border-slate-700 bg-transparent py-4 pr-4 pl-14 font-mono text-sm leading-6 text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 sm:h-auto' + (highlighted ? ' python-editor-highlighted' : '')} />
+        className={'relative block h-72 w-full resize-y rounded-lg border border-carbon-700 bg-transparent py-4 pr-4 pl-14 font-mono text-sm leading-6 text-zinc-100 placeholder-zinc-500 focus:border-zinc-300 focus:outline-none sm:h-auto' + (highlighted ? ' python-editor-highlighted' : '')} />
     </div>
   )
 }

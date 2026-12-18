@@ -3,6 +3,7 @@
  */
 
 export const RUN_LIMIT = 1000
+export const MAX_TARGET_FUNCTIONS = 500
 
 /**
  * Prompt strategy levels L1-L5. SRS TBD-04: no official template is approved for any level, so the
@@ -20,11 +21,11 @@ function level(code, index, badgeClass) {
 }
 
 export const STRATEGY_TAXONOMY = {
-  L1: level('L1', 1, 'border-blue-500/40 bg-blue-500/10 text-blue-300'),
-  L2: level('L2', 2, 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'),
-  L3: level('L3', 3, 'border-purple-500/40 bg-purple-500/10 text-purple-300'),
-  L4: level('L4', 4, 'border-amber-500/40 bg-amber-500/10 text-amber-300'),
-  L5: level('L5', 5, 'border-rose-500/40 bg-rose-500/10 text-rose-300'),
+  L1: level('L1', 1, 'border-carbon-600 bg-carbon-800 text-zinc-200'),
+  L2: level('L2', 2, 'border-carbon-600 bg-carbon-800 text-zinc-200'),
+  L3: level('L3', 3, 'border-carbon-600 bg-carbon-800 text-zinc-200'),
+  L4: level('L4', 4, 'border-carbon-600 bg-carbon-800 text-zinc-200'),
+  L5: level('L5', 5, 'border-carbon-600 bg-carbon-800 text-zinc-200'),
 }
 
 export const ALL_STRATEGY_KEYS = ['L1', 'L2', 'L3', 'L4', 'L5']
@@ -43,17 +44,27 @@ export const ALL_STRATEGY_KEYS = ['L1', 'L2', 'L3', 'L4', 'L5']
  */
 export function validateExperimentInput({
   source = null,
+  dataset = null,
+  inputMode = 'PYTHON_SOURCE',
   functions = [],
   models = [],
   strategies = [],
   repeats = 1,
   runLimit = RUN_LIMIT,
+  functionLimit = MAX_TARGET_FUNCTIONS,
 } = {}) {
   const errors = []
   const fieldErrors = {}
+  const isCsvOnly = inputMode === 'CSV_ONLY'
 
-  // 1. Source validation
-  if (!source || !source.id) {
+  // 1. Source / CSV_ONLY dataset validation
+  if (isCsvOnly) {
+    if (!dataset || !dataset.id) {
+      const msg = 'Please choose a CSV dataset with valid embedded Python rows.'
+      errors.push(msg)
+      fieldErrors.dataset = msg
+    }
+  } else if (!source || !source.id) {
     const msg = 'Please choose a Python source file.'
     errors.push(msg)
     fieldErrors.source = msg
@@ -62,6 +73,10 @@ export function validateExperimentInput({
   // 2. Functions validation
   if (!Array.isArray(functions) || functions.length === 0) {
     const msg = 'Please select at least one available target function.'
+    errors.push(msg)
+    fieldErrors.functions = msg
+  } else if (functions.length > functionLimit) {
+    const msg = `Select at most ${functionLimit} target functions.`
     errors.push(msg)
     fieldErrors.functions = msg
   }
@@ -188,6 +203,8 @@ export function exportPlanToCsv(combinations = [], metadata = {}) {
   // Metadata comments / header block
   if (metadata.sourceFilename) {
     lines.push(`# Source File: ${metadata.sourceFilename} (Revision ${metadata.sourceRevision || 1})`)
+  } else if (metadata.datasetId) {
+    lines.push(`# Input Mode: CSV_ONLY · Dataset: ${metadata.datasetId} (Revision ${metadata.datasetRevision || 1})`)
   }
   if (metadata.totalRuns !== undefined) {
     lines.push(`# Total Planned Runs: ${metadata.totalRuns}`)

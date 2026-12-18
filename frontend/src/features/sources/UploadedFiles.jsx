@@ -77,7 +77,15 @@ export function useUploadedFiles(listFiles, session, projectId, onExpire, onRefr
           // The live list still shows the filename.
         }
       }
-      setFiles((current) => [file, ...current.filter(({ id }) => id !== file.id)])
+      setFiles((current) => {
+        const previous = current.find((item) => item.id === file.id)
+        const merged = {
+          ...previous,
+          ...file,
+          filename: file.filename || previous?.filename || storedFilename(projectId, file.id),
+        }
+        return [merged, ...current.filter(({ id }) => id !== file.id)]
+      })
     },
     retry: () => {
       setListError('')
@@ -90,29 +98,29 @@ export function useUploadedFiles(listFiles, session, projectId, onExpire, onRefr
 export function UploadedFiles({ projectId, registry, onOpen, activeId, busy, fallbackName }) {
   const { files, loadingFiles, listError, retry } = registry
   return (
-    <section aria-label="Uploaded files" data-tour="sources-files" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900">
-      <h2 className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">
-        <FileCheck size={17} aria-hidden="true" className="text-indigo-300" /> Uploaded files
+    <section aria-label="Uploaded files" data-tour="sources-files" className="min-w-0 rounded-lg border border-carbon-700 bg-carbon-850">
+      <h2 className="flex items-center gap-2.5 border-b border-carbon-700 px-4 py-3.5 text-base font-semibold text-zinc-100 sm:px-5">
+        <FileCheck size={16} aria-hidden="true" className="text-zinc-400" /> Uploaded files
       </h2>
       {loadingFiles && <ListSkeleton label="Loading files…" rows={3} />}
       {listError && (
         <div className="space-y-2 px-4 py-3 text-sm">
-          <p role="alert" className="text-rose-300">{listError}</p>
-          <button type="button" onClick={retry} className="text-indigo-300 underline">Retry</button>
+          <p role="alert" className="text-red-300">{listError}</p>
+          <button type="button" onClick={retry} className="text-zinc-200 underline hover:text-white">Retry</button>
         </div>
       )}
-      {!files.length && !loadingFiles && !listError && <p className="p-4 text-sm text-slate-400">No files saved in this project yet.</p>}
-      <ul className="max-h-96 divide-y divide-slate-800 overflow-y-auto">
+      {!files.length && !loadingFiles && !listError && <p className="p-4 text-sm text-zinc-400">No files saved in this project yet.</p>}
+      <ul className="max-h-96 divide-y divide-carbon-700 overflow-y-auto">
         {files.map((file) => (
           <li key={file.id} className="space-y-1 pb-2">
             <button type="button" disabled={busy} onClick={() => onOpen(file)} aria-current={activeId === file.id ? 'true' : undefined}
-              className="flex min-h-11 w-full items-center justify-between gap-3 px-4 py-2 text-left text-slate-200 hover:bg-slate-800 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-300 disabled:opacity-50 aria-[current=true]:bg-indigo-950">
-              <span className="min-w-0 break-all text-sm">{file.filename || `${fallbackName} ${file.id.slice(0, 8)}`}</span>
-              <span className="shrink-0 text-xs text-slate-400">Rev. {file.current_revision}</span>
+              className="flex min-h-10 w-full items-center justify-between gap-3 px-4 py-2 text-left text-zinc-200 hover:bg-carbon-800 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#e4e4e7] disabled:opacity-50 aria-[current=true]:bg-carbon-800 aria-[current=true]:text-zinc-100">
+              <span className="min-w-0 break-all font-mono text-xs sm:text-sm">{file.filename || `${fallbackName} ${file.id.slice(0, 8)}`}</span>
+              <span className="shrink-0 font-mono text-xs tabular-nums text-zinc-400">Rev. {file.current_revision}</span>
             </button>
             <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 px-4 text-xs">
-              {file.updated_at && <time className="text-slate-400" dateTime={file.updated_at}>{formatDate(file.updated_at)}</time>}
-              {projectId && <Link className="ml-auto text-indigo-300 hover:underline" to={`/projects/${encodeURIComponent(projectId)}/experiments/new?${new URLSearchParams({ source: file.id })}`}>Use in experiment</Link>}
+              {file.updated_at && <time className="font-mono tabular-nums text-zinc-400" dateTime={file.updated_at}>{formatDate(file.updated_at)}</time>}
+              {projectId && <Link className="ml-auto text-zinc-200 underline decoration-carbon-600 underline-offset-4 hover:text-white" to={`/projects/${encodeURIComponent(projectId)}/experiments/new?${new URLSearchParams({ source: file.id })}`}>Use in experiment</Link>}
             </div>
           </li>
         ))}

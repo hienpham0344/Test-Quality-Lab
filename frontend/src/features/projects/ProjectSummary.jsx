@@ -36,13 +36,13 @@ export function ProjectSummary({ project, session, onRefresh, onExpire }) {
     ['Latest experiment', first?.name ?? (experiments?.status === 'fulfilled' ? 'None yet' : '—'), '/experiments'],
   ]
   return (
-    <section data-tour="project-summary" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900 p-5">
-      <h2 className="font-semibold text-white">Project summary</h2>
-      <dl className="mt-3 divide-y divide-slate-800">
+    <section data-tour="project-summary" className="min-w-0 rounded-lg border border-carbon-700 bg-carbon-850 p-4 sm:p-5">
+      <h2 className="font-semibold text-zinc-100">Project summary</h2>
+      <dl className="mt-3 divide-y divide-carbon-700">
         {rows.map(([label, value, route]) => (
-          <div key={label} className="flex flex-wrap items-baseline justify-between gap-3 py-3 text-sm">
-            <dt className="text-slate-300"><Link className="hover:underline focus-visible:outline-2" to={path + route}>{label}</Link></dt>
-            <dd className="min-w-0 break-words text-slate-100">{value}</dd>
+          <div key={label} className="flex flex-wrap items-baseline justify-between gap-3 py-2.5 text-sm">
+            <dt className="text-zinc-300"><Link className="hover:text-zinc-100 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]" to={path + route}>{label}</Link></dt>
+            <dd className="min-w-0 break-words font-mono tabular-nums text-zinc-100">{value}</dd>
           </div>
         ))}
       </dl>
