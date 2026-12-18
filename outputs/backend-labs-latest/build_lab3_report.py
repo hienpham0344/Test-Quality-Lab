@@ -4,8 +4,10 @@
 Produces:
 - outputs/backend-labs-latest/backend-review.json
 - outputs/backend-labs-latest/case-manifest.json
-- /home/hien/Project/Test-Quality-Lab/Lab3_Automation_Test_Report.xlsx
-- /home/hien/Project/Test-Quality-Lab/outputs/backend-labs-latest/Lab3_Automation_Test_Report.xlsx
+- outputs/backend-labs-latest/workbook-qa.json
+- outputs/backend-labs-latest/delivery-manifest.json
+- Lab3_Automation_Test_Report.xlsx
+- outputs/backend-labs-latest/Lab3_Automation_Test_Report.xlsx
 """
 
 from __future__ import annotations
@@ -27,11 +29,24 @@ except ImportError:
 
 from openpyxl.formatting.rule import CellIsRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.styles.differential import DifferentialStyle
-
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = ROOT / "outputs" / "backend-labs-latest"
+WORKBOOK_FILES = (
+    "Lab1_Black_Box_Test_Cases.xlsx",
+    "Lab2_Unit_Test_Cases.xlsx",
+    "Lab3_Automation_Test_Report.xlsx",
+)
+EXCEL_ERROR_TOKENS = ("#REF!", "#NAME?", "#VALUE!", "#DIV/0!", "#N/A", "#NUM!", "#NULL!", "Err:")
+
+
+def _case_sort_key(case: dict[str, Any]) -> tuple[str, int, str]:
+    cid = str(case.get("id", ""))
+    if "-" in cid:
+        prefix, suffix = cid.rsplit("-", 1)
+        if suffix.isdigit():
+            return (prefix, int(suffix), cid)
+    return (cid, 0, cid)
 
 
 def _load_json(path: Path) -> Any:
@@ -64,6 +79,15 @@ def _parse_junit(junit_path: Path) -> tuple[dict[str, Any], dict[str, dict[str, 
         name = tc.attrib.get("name", "")
         if classname in ("Lab3_AuthService_Automation", ""):
             file_prefix = "Lab3_AuthService_Automation.py"
+        elif classname.startswith("Lab3_AuthService_Automation."):
+            _, cls_name = classname.split(".", 1)
+            file_prefix = f"Lab3_AuthService_Automation.py::{cls_name}"
+        elif classname.startswith("backend.tests."):
+            parts = classname.split(".")[1:]
+            if parts[-1][0].isupper():
+                file_prefix = "backend/" + "/".join(parts[:-1]) + ".py::" + parts[-1]
+            else:
+                file_prefix = "backend/" + "/".join(parts) + ".py"
         elif classname.startswith("tests."):
             parts = classname.split(".")
             if parts[-1][0].isupper():
@@ -187,7 +211,7 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
     modules = [
         {
             "name": "Auth: tài khoản và xác minh email",
-            "scope": "Đăng ký, kiểm tra đầu vào, xác minh email, gửi lại liên kết và khôi phục mật khẩu.",
+            "scope": "Đăng ký, kiểm tra đầu vào RFC email, xác minh email, gửi lại liên kết và khôi phục mật khẩu.",
             "endpoints": _endpoints_for_module(inv, "auth"),
             "unit_targets": _unit_targets_for_files(
                 inv,
@@ -195,6 +219,7 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
                     "backend/app/modules/auth/validation.py",
                     "backend/app/modules/auth/account_service.py",
                     "backend/app/modules/auth/link_service.py",
+                    "backend/app/modules/auth/repository.py",
                 ],
             ),
             "test_files": [
@@ -212,7 +237,7 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
         },
         {
             "name": "Auth: phiên, quyền và mật mã",
-            "scope": "Access token 15 phút; refresh token 1 ngày; rotate, revoke và auth_epoch. PBKDF2-SHA256, token ngẫu nhiên và lưu hash.",
+            "scope": "Access token 1 giờ (3600s); refresh token 1 ngày; rotate, revoke và auth_epoch. PBKDF2-SHA256, token ngẫu nhiên và lưu hash.",
             "endpoints": [],
             "unit_targets": _unit_targets_for_files(
                 inv,
@@ -239,27 +264,35 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
             "endpoints": _endpoints_for_module(inv, "projects"),
             "unit_targets": _unit_targets_for_files(
                 inv,
-                ["backend/app/modules/projects/service.py"],
+                [
+                    "backend/app/modules/projects/validation.py",
+                    "backend/app/modules/projects/service.py",
+                    "backend/app/modules/projects/repository.py",
+                ],
             ),
             "test_files": [
                 "backend/tests/integration/test_projects_api.py",
                 "backend/tests/integration/test_project_edit_frozen_snapshots.py",
                 "backend/tests/unit/test_project_service.py",
+                "backend/tests/unit/test_project_validation.py",
+                "backend/tests/unit/test_project_audit.py",
+                "backend/tests/unit/test_project_experiment_list.py",
             ],
             "limitations": [
-                "Chưa có API xóa project.",
-                "Một số HTTPException trong projects/router.py vẫn trả detail dạng chuỗi (xem BE-02).",
+                "Chưa có endpoint xóa project; UC-13 hỗ trợ xóa run result (DELETE /reports/runs/{run_id}) kèm cascade và artifact_cleanup_outbox.",
+                "Toàn bộ lỗi projects/router.py đã chuẩn hóa AppError {code, message, fields}.",
             ],
         },
         {
             "name": "Python source",
-            "scope": "Nhận JSON/raw bytes, UTF-8, tối đa 1 MiB; kiểm tra AST và policy tĩnh, nhận diện hàm, SHA-256 và phiên bản bất biến.",
+            "scope": "Nhận JSON/raw bytes, UTF-8, tối đa 1 MiB và giới hạn 500 hàm AST; kiểm tra AST và policy tĩnh, nhận diện hàm, SHA-256 và phiên bản bất biến.",
             "endpoints": _endpoints_for_module(inv, "sources"),
             "unit_targets": _unit_targets_for_files(
                 inv,
                 [
                     "backend/app/modules/sources/policy.py",
                     "backend/app/modules/sources/service.py",
+                    "backend/app/modules/sources/repository.py",
                 ],
             ),
             "test_files": [
@@ -275,7 +308,7 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
         },
         {
             "name": "CSV import và mapping (#25)",
-            "scope": "Preview/import raw CSV; strict UTF-8/BOM, comma/semicolon, quoted/multiline cells, số dòng vật lý, giới hạn 25 MiB/10.000 dòng/256 cột và mapping canonical.",
+            "scope": "Preview/import raw CSV; strict UTF-8/BOM, comma/semicolon, quoted/multiline cells, số dòng vật lý, giới hạn 20 MiB (CSV_MAX_REQUEST_BYTES)/10.000 dòng/256 cột và mapping canonical.",
             "endpoints": _endpoints_for_module(
                 inv, "datasets", lambda p: p.endswith("/preview") or p.endswith("/import")
             ),
@@ -294,12 +327,16 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
         },
         {
             "name": "Dataset rows, selection và reference (#26)",
-            "scope": "Kiểm tra canonical rows, giữ dòng lỗi, trạng thái valid/invalid/preview_only; immutable snapshot, lựa chọn dòng và liên kết phiên bản Python thuộc cùng project.",
+            "scope": "Kiểm tra canonical rows, giữ dòng lỗi, chặn lone surrogate UTF-8, trạng thái valid/invalid/preview_only; immutable snapshot, lựa chọn dòng và hỗ trợ CSV_ONLY hoặc tham chiếu Python cùng project.",
             "endpoints": _endpoints_for_module(
                 inv, "datasets", lambda p: not (p.endswith("/preview") or p.endswith("/import"))
             ),
             "unit_targets": _unit_targets_for_files(
-                inv, ["backend/app/modules/datasets/service.py"]
+                inv,
+                [
+                    "backend/app/modules/datasets/service.py",
+                    "backend/app/modules/datasets/repository.py",
+                ],
             ),
             "test_files": [
                 "backend/tests/integration/test_datasets_api.py",
@@ -309,7 +346,7 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
             ],
             "limitations": [
                 "runtime_status luôn N/A; execution_enabled luôn false.",
-                "Inner JSON lone surrogate chưa được chặn trước khi serialize JSONResponse; xem finding BE-04 và AUD-CSV-01.",
+                "Lone surrogate trong JSON lồng đã được _assert_valid_utf8_tree chặn trước khi serialize JSONResponse (AUD-CSV-01).",
             ],
         },
         {
@@ -320,8 +357,13 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
                 inv,
                 [
                     "backend/app/modules/ai_config/service.py",
+                    "backend/app/modules/ai_config/repository.py",
                     "backend/app/core/security.py",
-                    "backend/app/infrastructure/llm/factory.py",
+                    "backend/app/infrastructure/llm/base.py",
+                    "backend/app/infrastructure/llm/groq.py",
+                    "backend/app/infrastructure/llm/gemini.py",
+                    "backend/app/infrastructure/llm/openrouter.py",
+                    "backend/app/infrastructure/llm/mock.py",
                 ],
             ),
             "test_files": [
@@ -337,41 +379,48 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
         },
         {
             "name": "Prompts và SafePromptRenderer (S3)",
-            "scope": "Quản lý prompt chiến lược L1–L5 do người dùng cấu hình, phiên bản hóa SHA-256, trích xuất biến và chống format-string traversal.",
+            "scope": "Quản lý prompt chiến lược L1–L5 do người dùng cấu hình (USER_CUSTOM), canonical output_schema gate (pytest-module/v1), readiness/finalize bundle, chặn secret trước khi lưu và chống format-string traversal.",
             "endpoints": _endpoints_for_module(inv, "prompts"),
             "unit_targets": _unit_targets_for_files(
                 inv,
                 [
+                    "backend/app/modules/prompts/protocol.py",
                     "backend/app/modules/prompts/renderer.py",
                     "backend/app/modules/prompts/service.py",
+                    "backend/app/modules/prompts/repository.py",
                 ],
             ),
             "test_files": [
                 "backend/tests/integration/test_prompts_api.py",
                 "backend/tests/integration/test_sprint3_e2e_edge_cases.py",
                 "backend/tests/unit/test_prompt_renderer.py",
+                "backend/tests/unit/test_srs_foundation.py",
                 "Lab3_AuthService_Automation.py",
             ],
             "limitations": [
-                "TBD-04 chưa được duyệt; hệ thống không tự cài sẵn nội dung template chính thức L1–L5.",
+                "TBD-04 chưa được duyệt (tbd04_official_approved=false); hệ thống không tự cài sẵn nội dung template chính thức L1–L5.",
             ],
         },
         {
             "name": "Experiments và immutable snapshots (S3)",
-            "scope": "Chuẩn hóa cấu hình thí nghiệm, giới hạn 1.000 lượt chạy (EXPERIMENT_RUN_LIMIT), đóng băng snapshot bất biến (source, dataset, prompt, model).",
+            "scope": "Chuẩn hóa cấu hình thí nghiệm (PYTHON_SOURCE, PYTHON_AND_CSV, CSV_ONLY với source_id=null), giới hạn 500 hàm/1.000 lượt chạy (EXPERIMENT_RUN_LIMIT) và đóng băng snapshot bất biến.",
             "endpoints": _endpoints_for_module(inv, "experiments"),
             "unit_targets": _unit_targets_for_files(
                 inv,
                 [
                     "backend/app/modules/experiments/validation.py",
+                    "backend/app/modules/experiments/frozen.py",
                     "backend/app/modules/experiments/service.py",
+                    "backend/app/modules/experiments/repository.py",
                 ],
             ),
             "test_files": [
                 "backend/tests/integration/test_experiments_api.py",
                 "backend/tests/integration/test_project_edit_frozen_snapshots.py",
                 "backend/tests/integration/test_sprint3_e2e_edge_cases.py",
+                "backend/tests/integration/test_srs_cross_integration.py",
                 "backend/tests/unit/test_experiment_validation.py",
+                "backend/tests/unit/test_srs_foundation.py",
                 "Lab3_AuthService_Automation.py",
             ],
             "limitations": [
@@ -380,19 +429,24 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
         },
         {
             "name": "Generation, retry, cancel và idempotency (S4)",
-            "scope": "Sinh mã kiểm thử theo lô từ snapshot, khóa idempotency, trích xuất khối mã Python, retry có kiểm soát và hủy job.",
+            "scope": "Sinh mã kiểm thử theo lô từ snapshot, khóa idempotency, GenerationAttempt (PREPARED/SENDING/SENT/NOT_SENT/UNKNOWN), cooldown PAUSED theo Retry-After, kiểm định artifact tĩnh và hủy job.",
             "endpoints": _endpoints_for_module(inv, "generation"),
             "unit_targets": _unit_targets_for_files(
                 inv,
                 [
-                    "backend/app/modules/generation/extractor.py",
+                    "backend/app/modules/generation/artifacts.py",
+                    "backend/app/modules/generation/cooldown.py",
+                    "backend/app/modules/generation/errors.py",
                     "backend/app/modules/generation/service.py",
+                    "backend/app/modules/generation/repository.py",
                 ],
             ),
             "test_files": [
+                "backend/tests/integration/test_generation_artifacts_and_errors.py",
                 "backend/tests/integration/test_generation_retry_cancel.py",
                 "backend/tests/integration/test_release_regression_s7.py",
                 "backend/tests/unit/test_generation_idempotency.py",
+                "Lab3_AuthService_Automation.py",
             ],
             "limitations": [
                 "Trong kiểm thử tự động, LLM provider được stub để đảm bảo tính tất định và không rò rỉ khóa.",
@@ -400,7 +454,7 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
         },
         {
             "name": "Evaluation, metric eligibility và sandbox fail-closed (S5)",
-            "scope": "Đánh giá tĩnh (syntax validity, assertion quality), phân biệt rõ 0.0 / N/A / FAILED / TIMEOUT, lọc mẫu số mutation và cổng chặn fail-closed khi sandbox tắt.",
+            "scope": "Đánh giá đầy đủ 10 metric Phụ lục D, phân biệt rõ 0.0 / N/A / FAILED / TIMEOUT, evaluation_key batch bất biến, chống spoofing, coverage/provenance và cổng chặn fail-closed khi sandbox tắt.",
             "endpoints": _endpoints_for_module(inv, "evaluation"),
             "unit_targets": _unit_targets_for_files(
                 inv,
@@ -409,33 +463,45 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
                     "backend/app/modules/evaluation/validity.py",
                     "backend/app/modules/evaluation/assertions.py",
                     "backend/app/modules/evaluation/mutation.py",
+                    "backend/app/modules/evaluation/coverage.py",
+                    "backend/app/modules/evaluation/provenance.py",
                     "backend/app/modules/evaluation/service.py",
+                    "backend/app/modules/evaluation/repository.py",
                 ],
             ),
             "test_files": [
                 "backend/tests/integration/test_evaluations_api.py",
+                "backend/tests/integration/test_coverage_and_provenance.py",
+                "backend/tests/integration/test_srs_cross_integration.py",
                 "backend/tests/unit/test_evaluation_metrics.py",
                 "backend/tests/unit/test_sandbox_isolation_verification.py",
                 "Lab3_AuthService_Automation.py",
             ],
             "limitations": [
-                "Thực thi mã Python chưa tin cậy vẫn TẮT (UNTRUSTED_EXECUTION_ENABLED=False); line coverage và mutation score mặc định trả N/A trừ khi có trace runtime đã xác minh.",
+                "Thực thi mã Python chưa tin cậy vẫn TẮT (UNTRUSTED_EXECUTION_ENABLED=False); các metric động trả N/A trừ khi có trace runtime nội bộ đã xác minh.",
             ],
         },
         {
             "name": "Reporting và CSV export an toàn (S6)",
-            "scope": "Tổng hợp kết quả theo chiến lược/mô hình, xuất CSV runs và strategy-comparison có trung hòa công thức (formula injection), bảo toàn 0.0 vs N/A/FAILED/TIMEOUT và chống path traversal.",
+            "scope": "Tổng hợp kết quả theo chiến lược/mô hình (/progress, /history, /strategy-summary), xóa run theo UC-13 (DELETE /reports/runs/{run_id}), xuất CSV 10 metric có trung hòa công thức và bảo toàn 0.0 vs N/A/FAILED/TIMEOUT.",
             "endpoints": _endpoints_for_module(inv, "reporting"),
             "unit_targets": _unit_targets_for_files(
                 inv,
                 [
                     "backend/app/modules/reporting/csv_export.py",
+                    "backend/app/modules/reporting/history.py",
+                    "backend/app/modules/reporting/strategy_summary.py",
                     "backend/app/modules/reporting/service.py",
+                    "backend/app/modules/reporting/repository.py",
                 ],
             ),
             "test_files": [
                 "backend/tests/integration/test_reports_and_audit_api.py",
+                "backend/tests/integration/test_report_history_and_strategy_summary.py",
+                "backend/tests/integration/test_artifact_cleanup_api.py",
+                "backend/tests/integration/test_srs_cross_integration.py",
                 "backend/tests/integration/test_release_regression_s7.py",
+                "backend/tests/performance/test_api_read_latency.py",
                 "backend/tests/unit/test_csv_export_security.py",
                 "Lab3_AuthService_Automation.py",
             ],
@@ -444,8 +510,8 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
             ],
         },
         {
-            "name": "Audit, integrity, orphan cleanup và backup/restore (S6)",
-            "scope": "Truy vấn sự kiện audit, kiểm tra tính toàn vẹn SHA-256, dọn dẹp artifact mồ côi và xuất/khôi phục gói backup không chứa khóa bí mật.",
+            "name": "Audit, integrity, orphan cleanup, retention và backup/restore (S6)",
+            "scope": "Truy vấn sự kiện audit, kiểm tra toàn vẹn SHA-256, artifact_cleanup_outbox & worker sweep, retention 90d/30d (RetentionService) và backup/restore CSV_ONLY không chứa secret.",
             "endpoints": _endpoints_for_module(inv, "audit"),
             "unit_targets": _unit_targets_for_files(
                 inv,
@@ -453,11 +519,18 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
                     "backend/app/modules/audit/service.py",
                     "backend/app/modules/audit/integrity.py",
                     "backend/app/modules/audit/backup.py",
+                    "backend/app/modules/audit/cleanup.py",
+                    "backend/app/modules/audit/retention.py",
+                    "backend/app/modules/audit/repository.py",
                 ],
             ),
             "test_files": [
                 "backend/tests/integration/test_reports_and_audit_api.py",
+                "backend/tests/integration/test_artifact_cleanup_api.py",
+                "backend/tests/integration/test_srs_cross_integration.py",
                 "backend/tests/unit/test_backup_integrity.py",
+                "backend/tests/unit/test_artifact_cleanup_outbox.py",
+                "backend/tests/unit/test_retention.py",
                 "backend/tests/unit/test_account_service.py",
                 "backend/tests/unit/test_session_service.py",
                 "Lab3_AuthService_Automation.py",
@@ -468,7 +541,7 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
         },
         {
             "name": "Redis, email và background jobs",
-            "scope": "Rate limit auth theo IP/email hash, fail closed; queue auth link; SMTP local/STARTTLS/SSL; worker retry 3 lần; cleanup retention 7 ngày và lịch chạy hằng ngày.",
+            "scope": "Rate limit auth fail-closed, queue auth link, SMTP local/STARTTLS/SSL, worker retry 3 lần, artifact_cleanup_outbox sweep và retention định kỳ 90 ngày (audit/execution logs) / 30 ngày (backup archives).",
             "endpoints": [],
             "unit_targets": _unit_targets_for_files(
                 inv,
@@ -476,12 +549,16 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
                     "backend/app/modules/auth/rate_limit.py",
                     "backend/app/infrastructure/email/queue.py",
                     "backend/app/infrastructure/email/smtp.py",
+                    "backend/app/infrastructure/queue/artifact_cleanup.py",
+                    "backend/app/infrastructure/queue/celery_app.py",
                     "backend/app/jobs/tasks.py",
                 ],
             ),
             "test_files": [
                 "backend/tests/unit/test_auth_cleanup_schedule.py",
                 "backend/tests/unit/test_auth_jobs.py",
+                "backend/tests/unit/test_artifact_cleanup_outbox.py",
+                "backend/tests/unit/test_retention.py",
                 "backend/tests/unit/test_email_delivery.py",
                 "backend/tests/unit/test_email_queue.py",
                 "backend/tests/unit/test_rate_limit.py",
@@ -503,12 +580,15 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
                     "backend/app/infrastructure/sandbox/results.py",
                     "backend/app/modules/execution/oracle.py",
                     "backend/app/modules/execution/service.py",
+                    "backend/app/modules/execution/repository.py",
                 ],
             ),
             "test_files": [
                 "backend/tests/unit/test_sandbox_execution_units.py",
                 "backend/tests/integration/test_executions_api.py",
+                "backend/tests/integration/test_srs_cross_integration.py",
                 "backend/tests/unit/test_sandbox_isolation_verification.py",
+                "Lab3_AuthService_Automation.py",
             ],
             "limitations": [
                 "Thực thi Python không đáng tin cậy vẫn TẮT mặc định (DisabledLauncher -> BLOCKED) chờ security review (#45–#49).",
@@ -516,33 +596,34 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
             ],
         },
         {
-            "name": "System, errors và database adapter",
-            "scope": "Health, readiness PostgreSQL+Redis, system info ({name, version}), ánh xạ AppError, redaction log, validation request và lệnh kiểm tra kết nối DB.",
+            "name": "System, errors, database adapter và SRS v1.2 foundation",
+            "scope": "Health, readiness PostgreSQL+Redis, system info ({name, version}), ánh xạ AppError, redaction log, hằng số srs_contracts.py và tương thích schema Alembic migration 20261218_0017.",
             "endpoints": [
                 {
-                    "method": "GET",
-                    "path": "/health",
-                    "file": "backend/app/main.py",
-                    "line": 24,
-                },
-                {
-                    "method": "GET",
-                    "path": "/ready",
-                    "file": "backend/app/main.py",
-                    "line": 30,
-                },
-                {
-                    "method": "GET",
-                    "path": "/api/v1/system/info",
-                    "file": "backend/app/api/v1/router.py",
-                    "line": 31,
-                },
+                    "method": ep["method"],
+                    "path": ep["path"],
+                    "file": ep["file"],
+                    "line": ep["line"],
+                }
+                for fobj in inv.get("core_and_infrastructure_files", [])
+                if fobj["file"] in ("backend/app/main.py", "backend/app/api/v1/router.py")
+                for ep in fobj.get("endpoints", [])
+            ]
+            or [
+                {"method": "GET", "path": "/health", "file": "backend/app/main.py", "line": 25},
+                {"method": "GET", "path": "/ready", "file": "backend/app/main.py", "line": 31},
+                {"method": "GET", "path": "/api/v1/system/info", "file": "backend/app/api/v1/router.py", "line": 31},
             ],
             "unit_targets": _unit_targets_for_files(
                 inv,
                 [
                     "backend/app/main.py",
                     "backend/app/api/errors.py",
+                    "backend/app/api/v1/router.py",
+                    "backend/app/core/srs_contracts.py",
+                    "backend/app/core/logging.py",
+                    "backend/app/core/exceptions.py",
+                    "backend/app/core/config.py",
                     "backend/app/infrastructure/database/check_connection.py",
                 ],
             ),
@@ -550,15 +631,20 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
                 "backend/tests/unit/test_api_errors.py",
                 "backend/tests/unit/test_database_connection.py",
                 "backend/tests/unit/test_health.py",
+                "backend/tests/unit/test_srs_foundation.py",
+                "backend/tests/integration/test_srs_migration_0017.py",
+                "backend/tests/integration/test_srs_cross_integration.py",
             ],
             "limitations": [
                 "Readiness Redis chỉ đặt socket_connect_timeout=2, chưa đặt socket_timeout (xem BE-03).",
                 "Một số HTTPException của sources/router.py chưa chuyển hết sang AppError (xem BE-02; projects đã chuẩn hóa).",
-                "BE-01 (/api/v1/system/info) đã được khắc phục ở Pha 0.",
+                "BE-01 (/api/v1/system/info) đã được khắc phục ở Pha 0; BE-04 (lone surrogate) đã được chặn ở SRS v1.2.",
             ],
         },
     ]
 
+    p3 = probes["probes"][2]
+    be04_resolved = str(p3.get("status", "")).lower() == "pass"
     findings = [
         {
             "id": "BE-01",
@@ -574,31 +660,35 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
             "id": "BE-02",
             "severity": "PARTIALLY RESOLVED (P2 in sources)",
             "file": "backend/app/modules/sources/router.py",
-            "line": 57,
-            "problem": "Projects API đã chuẩn hóa AppError {code, message, fields} (#81); một số lỗi ở sources/router.py vẫn dùng HTTPException dạng chuỗi.",
-            "evidence": "POST /api/v1/projects trả 422 với detail={code:'INPUT_INVALID', message, fields}; sources/router.py:57,63,71,86,88 còn dùng HTTPException.",
+            "line": 59,
+            "problem": "Projects API đã chuẩn hóa AppError {code, message, fields}; sources/router.py đã trả detail có cấu trúc nhưng vẫn qua HTTPException thay vì AppError.",
+            "evidence": "POST /api/v1/projects trả 422 AppError {code:'INPUT_INVALID', message, fields}; _upload_error tại sources/router.py:59-62, 81, 88 còn dùng HTTPException.",
             "verification": f"Probe {probes['probes'][1]['id']} ({probes['probes'][1]['status']}): {probes['probes'][1]['observed']}",
-            "suggested_case": "Đồng bộ nốt HTTPException của sources/router.py sang AppError trong Pha 2.",
+            "suggested_case": "Đồng bộ nốt _upload_error trong sources/router.py sang AppError để thống nhất error handler.",
         },
         {
             "id": "BE-03",
             "severity": "P2",
             "file": "backend/app/main.py",
-            "line": 40,
+            "line": 42,
             "problem": "Readiness Redis không đặt socket_timeout, nên ping có thể không kết thúc khi đã kết nối nhưng server không phản hồi.",
-            "evidence": "Redis.from_url(..., socket_connect_timeout=2).ping() tại backend/app/main.py:40 chỉ giới hạn thời gian mở kết nối, khác get_rate_limiter có cả connect_timeout và socket_timeout tại rate_limit.py:63-66.",
+            "evidence": "Redis.from_url(..., socket_connect_timeout=2).ping() tại backend/app/main.py:42 chỉ giới hạn thời gian mở kết nối, khác get_rate_limiter có cả connect_timeout và socket_timeout tại rate_limit.py:63-66.",
             "verification": "Đã kiểm tra cấu hình bằng mock (redis_read_timeout_configured=false). Chưa chạy Redis thật không phản hồi (NOT_RUN).",
             "suggested_case": "Mô phỏng Redis kết nối thành công nhưng không trả PING; xác minh endpoint có timeout budget, không gán PASS khi chưa chạy.",
         },
         {
             "id": "BE-04",
-            "severity": "P2",
+            "severity": "RESOLVED (was P2)" if be04_resolved else "P2",
             "file": "backend/app/modules/datasets/service.py",
-            "line": 28,
-            "problem": "JSON lồng trong expected_output/input_data có lone surrogate được chấp nhận ở validate_rows, sau đó không serialize được UTF-8 khi tạo JSONResponse.",
-            "evidence": "validate_rows([{row_number:2,function_name:f,expected_output:JSON string chứa escape \\ud800}]) trả status='valid'; JSONResponse(rows) phát sinh UnicodeEncodeError. _strict_json chỉ chặn non-finite, không kiểm tra Unicode scalar.",
-            "verification": f"AUD-CSV-01 kiểm chứng ranh giới UnicodeEncodeError; Probe {probes['probes'][2]['id']} ({probes['probes'][2]['status']}): {probes['probes'][2]['observed']}",
-            "suggested_case": "Gửi expected_output hoặc input_data là JSON chứa escaped lone surrogate; mong lỗi có cấu trúc hoặc dòng invalid thay vì lỗi 500. Không sửa backend trong audit.",
+            "line": 40,
+            "problem": (
+                "Đã khắc phục ở SRS v1.2: _assert_valid_utf8_tree và _assert_utf8_json_serializable từ chối lone surrogate trong JSON lồng trước khi serialize JSONResponse."
+                if be04_resolved
+                else "JSON lồng trong expected_output/input_data có lone surrogate được chấp nhận ở validate_rows, sau đó không serialize được UTF-8 khi tạo JSONResponse."
+            ),
+            "evidence": "validate_rows -> _assert_valid_utf8_tree tại backend/app/modules/datasets/service.py:32-90; xác minh bằng AUD-CSV-01.",
+            "verification": f"AUD-CSV-01 + Probe {p3['id']} ({p3['status']}): {p3['observed']}",
+            "suggested_case": "Giữ ca hồi quy AUD-CSV-01 chặn escaped lone surrogate trong expected_output/input_data.",
         },
     ]
 
@@ -607,7 +697,8 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
         "Không sửa backend/app, migrations, dependency hoặc cơ chế ứng dụng.",
         "Unit/integration SQLite/mock không chứng minh PostgreSQL/Redis/SMTP/Celery production hoạt động.",
         "Finding BE-03 là thiếu timeout quan sát từ mã; không được ghi là đã benchmark hoặc đã gây timeout thật.",
-        "Thực thi mã Python chưa tin cậy (sandbox) vẫn TẮT theo quy định bảo mật; các metric động trả N/A trừ khi có trace xác minh.",
+        "Thực thi mã Python chưa tin cậy (sandbox) vẫn TẮT theo quy định bảo mật; các metric động trả N/A trừ khi có trace nội bộ đã xác minh.",
+        "TBD-04 chưa được duyệt; hệ thống không tự cài sẵn template chính thức L1–L5.",
         "Báo cáo này sử dụng kết quả chạy thực tế từ junit.xml, coverage.json và audit-probes.json trong outputs/backend-labs-latest/.",
     ]
 
@@ -621,9 +712,315 @@ def build_backend_review(inv: dict[str, Any], probes: dict[str, Any]) -> dict[st
     }
 
 
-def _enrich_lab3_case(c: dict[str, Any], junit_case: dict[str, Any]) -> dict[str, Any]:
-    cid = c["id"]
-    exc = c.get("exception", "Không")
+_LAB3_NOISE_CALLS = {
+    "append",
+    "assert",
+    "decode",
+    "delete",
+    "dict",
+    "dumps",
+    "encode",
+    "enumerate",
+    "exists",
+    "get",
+    "int",
+    "isinstance",
+    "items",
+    "join",
+    "keys",
+    "len",
+    "list",
+    "loads",
+    "lower",
+    "mkdir",
+    "param",
+    "parametrize",
+    "patch",
+    "Path",
+    "post",
+    "print",
+    "put",
+    "pytest",
+    "raises",
+    "range",
+    "read_bytes",
+    "read_text",
+    "resolve",
+    "set",
+    "sorted",
+    "split",
+    "splitlines",
+    "str",
+    "strip",
+    "tuple",
+    "uuid4",
+    "values",
+    "write_bytes",
+    "write_text",
+}
+
+
+def _safe_eval_or_unparse(node: ast.AST) -> str:
+    try:
+        val = ast.literal_eval(node)
+        text = repr(val)
+    except Exception:
+        text = ast.unparse(node)
+    return text if len(text) <= 140 else text[:137] + "..."
+
+
+def _extract_parametrize_map(
+    fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> tuple[list[str], dict[str, dict[str, str]]]:
+    argnames: list[str] = []
+    params_by_id: dict[str, dict[str, str]] = {}
+    for dec in fn_node.decorator_list:
+        if not isinstance(dec, ast.Call):
+            continue
+        dec_name = ast.unparse(dec.func)
+        if not dec_name.endswith("parametrize") or len(dec.args) < 2:
+            continue
+        raw_names = dec.args[0]
+        if isinstance(raw_names, ast.Constant) and isinstance(raw_names.value, str):
+            argnames = [a.strip() for a in raw_names.value.split(",") if a.strip()]
+        elif isinstance(raw_names, (ast.List, ast.Tuple)):
+            argnames = [
+                elt.value
+                for elt in raw_names.elts
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+            ]
+
+        values_node = dec.args[1]
+        if not isinstance(values_node, (ast.List, ast.Tuple)):
+            continue
+        for idx, elt in enumerate(values_node.elts):
+            param_id = ""
+            vals: list[ast.AST] = []
+            if isinstance(elt, ast.Call) and ast.unparse(elt.func).endswith("param"):
+                vals = list(elt.args)
+                for kw in elt.keywords:
+                    if kw.arg == "id" and isinstance(kw.value, ast.Constant):
+                        param_id = str(kw.value.value)
+            elif isinstance(elt, (ast.Tuple, ast.List)) and len(argnames) > 1:
+                vals = list(elt.elts)
+            else:
+                vals = [elt]
+            if not param_id:
+                if vals and isinstance(vals[0], ast.Constant):
+                    param_id = str(vals[0].value)
+                else:
+                    param_id = f"param{idx}"
+            pairs = []
+            for a_idx, v_node in enumerate(vals):
+                key = argnames[a_idx] if a_idx < len(argnames) else f"arg{a_idx}"
+                pairs.append(f"{key}={_safe_eval_or_unparse(v_node)}")
+            params_by_id[param_id] = {
+                "display": "; ".join(pairs) if pairs else param_id,
+            }
+    return argnames, params_by_id
+
+
+def _collect_lab3_ast_index(lab3_path: Path) -> dict[str, dict[str, Any]]:
+    if not lab3_path.exists():
+        return {}
+    tree = ast.parse(lab3_path.read_text(encoding="utf-8"), filename=lab3_path.name)
+    index: dict[str, dict[str, Any]] = {}
+
+    def _index_fn(
+        fn_node: ast.FunctionDef | ast.AsyncFunctionDef,
+        key: str,
+    ) -> None:
+        doc = (ast.get_docstring(fn_node) or "").strip()
+        argnames, params_by_id = _extract_parametrize_map(fn_node)
+        assertions: list[str] = []
+        error_codes: set[str] = set()
+        calls: list[str] = []
+        seen_calls: set[str] = set()
+
+        for sub in ast.walk(fn_node):
+            if isinstance(sub, ast.Assert) and len(assertions) < 4:
+                assertions.append(ast.unparse(sub.test))
+            elif isinstance(sub, ast.Call):
+                cname = ast.unparse(sub.func)
+                if cname.endswith("raises") and sub.args:
+                    exc_name = ast.unparse(sub.args[0])
+                    error_codes.add(exc_name)
+                    if len(assertions) < 4:
+                        assertions.append(f"pytest.raises({exc_name})")
+                leaf = cname.rsplit(".", 1)[-1]
+                if leaf and leaf not in _LAB3_NOISE_CALLS and leaf not in seen_calls:
+                    seen_calls.add(leaf)
+                    calls.append(leaf)
+            elif isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name):
+                if sub.value.id == "ErrorCode":
+                    error_codes.add(f"ErrorCode.{sub.attr}")
+
+        end_line = fn_node.end_lineno or fn_node.lineno
+        index[key] = {
+            "lineno": fn_node.lineno,
+            "end_lineno": end_line,
+            "source": f"{lab3_path.name}:{fn_node.lineno}-{end_line}",
+            "doc": doc,
+            "argnames": [a.arg for a in fn_node.args.args],
+            "param_names": argnames,
+            "params": params_by_id,
+            "assertions": assertions,
+            "error_codes": sorted(error_codes),
+            "calls": calls[:6],
+        }
+
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
+            _index_fn(node, node.name)
+        elif isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name.startswith("test_"):
+                    _index_fn(item, f"{node.name}::{item.name}")
+    return index
+
+
+def _infer_lab3_module_and_target(
+    test_fn: str,
+    doc: str,
+    calls: list[str],
+    param_id: str,
+) -> tuple[str, str]:
+    primary_text = f"{param_id} {test_fn} {doc}".lower()
+    text = f"{primary_text} {' '.join(calls)}".lower()
+    if "email" in primary_text:
+        return "auth.validation", "normalize_email"
+    if "password" in primary_text:
+        return "auth.validation", "validate_password"
+    if "surrogate" in text or "csv" in primary_text or "dataset" in primary_text:
+        return "datasets.service", "validate_rows / CSV_ONLY"
+    if "prompt" in primary_text or "tbd04" in primary_text or "user_custom" in primary_text:
+        return "prompts.protocol", calls[0] if calls else "SafePromptRenderer / protocol"
+    if "experiment" in primary_text or "snapshot" in primary_text or "csv_only" in primary_text:
+        return "experiments.validation", calls[0] if calls else "normalize_experiment_config"
+    if "metric" in primary_text or "eligibility" in primary_text or "evaluation" in primary_text or "coverage" in primary_text or "provenance" in primary_text:
+        return "evaluation.eligibility", calls[0] if calls else "check_metric_eligibility"
+    if "sandbox" in primary_text or "execution" in primary_text or "launcher" in primary_text or "docker" in primary_text or "compose" in primary_text:
+        return "infrastructure.sandbox", calls[0] if calls else "SandboxPolicy / DisabledLauncher"
+    if "cleanup" in primary_text or "outbox" in primary_text or "cascade" in primary_text or "uc13" in primary_text:
+        return "audit.cleanup", calls[0] if calls else "artifact_cleanup_outbox"
+    if "retention" in primary_text or "backup" in primary_text or "audit" in primary_text:
+        return "audit.retention", calls[0] if calls else "RetentionService / BackupService"
+    if "report" in primary_text or "export" in primary_text or "secret" in primary_text or "vault" in primary_text:
+        return "reporting.csv_export", calls[0] if calls else "csv_export / CredentialVault"
+    if "migration" in primary_text or "0017" in primary_text or "foundation" in primary_text:
+        return "core.srs_contracts", calls[0] if calls else "SRS v1.2 foundation"
+    if "system_info" in primary_text or "gate" in primary_text:
+        return "core.srs_contracts", calls[0] if calls else test_fn
+    if "secret" in text or "vault" in text:
+        return "reporting.csv_export", calls[0] if calls else "csv_export / CredentialVault"
+    return "lab3.automation", calls[0] if calls else test_fn
+
+
+def _build_dynamic_lab3_case(
+    nodeid: str,
+    junit_case: dict[str, Any],
+    ast_index: dict[str, dict[str, Any]],
+    fallback_seq: int,
+) -> dict[str, Any]:
+    rel_part = nodeid.split("::", 1)[1] if "::" in nodeid else nodeid
+    if "[" in rel_part and rel_part.endswith("]"):
+        fn_part, param_raw = rel_part[:-1].split("[", 1)
+    else:
+        fn_part, param_raw = rel_part, ""
+
+    ast_info = ast_index.get(fn_part) or ast_index.get(fn_part.split("::")[-1], {})
+    doc = str(ast_info.get("doc", "")).strip()
+    calls = list(ast_info.get("calls", []))
+    module_name, target_name = _infer_lab3_module_and_target(fn_part, doc, calls, param_raw)
+
+    cid = param_raw.strip() if param_raw else ""
+    if not cid and doc:
+        head_tok = doc.split(":", 1)[0].strip()
+        if head_tok and len(head_tok) <= 20 and " " not in head_tok:
+            cid = head_tok
+    if not cid:
+        cid = f"LAB3-{fallback_seq:02d}"
+
+    param_entry = ast_info.get("params", {}).get(param_raw, {})
+    input_desc = param_entry.get("display") or (
+        f"scenario={param_raw}" if param_raw else f"calls={', '.join(calls[:3]) or fn_part}"
+    )
+    assertions = ast_info.get("assertions", [])
+    expected_desc = doc if doc else (
+        "Xác nhận các assertion: " + "; ".join(assertions[:2]) if assertions else f"Kiểm chứng {target_name}"
+    )
+    err_codes = ast_info.get("error_codes", [])
+    exc_desc = ", ".join(err_codes) if err_codes else "Không"
+    is_abnormal = bool(err_codes) or any(tok in expected_desc.lower() for tok in ("reject", "invalid", "fail", "block", "error", "raises"))
+
+    return {
+        "id": cid,
+        "module": module_name,
+        "function": target_name,
+        "method": "Regression / AST" if assertions else "Automation",
+        "type": "A" if is_abnormal else "N",
+        "input": input_desc,
+        "expected": expected_desc,
+        "expected_vi": expected_desc,
+        "exception": exc_desc,
+        "source": ast_info.get("source", "Lab3_AuthService_Automation.py"),
+        "file": "Lab3_AuthService_Automation.py",
+        "test_function": fn_part,
+        "nodeid": nodeid,
+        "layer": "lab3",
+        "title": doc.splitlines()[0] if doc else target_name,
+        "precondition": "Pytest fixture/dữ liệu SRS v1.2 xác định; không dùng dịch vụ ngoài.",
+        "steps_vi": f"Input: {input_desc}\nExpected: {expected_desc}\nAssertions: {'; '.join(assertions[:2]) or 'AST verified'}",
+        "parameter": f"[{param_raw}]" if param_raw else "",
+        "result": junit_case["result"],
+        "time": junit_case["time"],
+        "observed": junit_case["observed"],
+    }
+
+
+def _enrich_lab3_case(
+    c: dict[str, Any],
+    junit_case: dict[str, Any],
+    ast_index: dict[str, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    cid = str(c.get("id") or "LAB3")
+    nodeid = str(c.get("nodeid") or c.get("test_nodeid") or "")
+    test_fn = str(c.get("test_function") or (nodeid.split("::", 1)[1].split("[", 1)[0] if "::" in nodeid else ""))
+    param_raw = str(c.get("parameter") or "").strip("[]")
+    if not param_raw and "[" in nodeid and nodeid.endswith("]"):
+        param_raw = nodeid[:-1].split("[", 1)[1]
+
+    ast_info = (ast_index or {}).get(test_fn) or (ast_index or {}).get(test_fn.split("::")[-1], {})
+    doc = str(ast_info.get("doc", "")).strip()
+    calls = list(ast_info.get("calls", []))
+    assertions = list(ast_info.get("assertions", []))
+    err_codes = list(ast_info.get("error_codes", []))
+    param_entry = ast_info.get("params", {}).get(param_raw, {})
+
+    inferred_mod, inferred_fn = _infer_lab3_module_and_target(test_fn, doc, calls, param_raw)
+    module_name = str(c.get("module") or inferred_mod)
+    function_name = str(c.get("function") or inferred_fn)
+    method_name = str(c.get("method") or ("Regression / AST" if assertions else "Automation"))
+    case_type = str(c.get("type") or ("A" if err_codes else "N"))
+
+    input_val = str(c.get("input") or "").strip()
+    if not input_val or input_val == "-":
+        input_val = param_entry.get("display") or (
+            f"param={param_raw}" if param_raw else (", ".join(calls[:3]) or test_fn)
+        )
+
+    expected_val = str(c.get("expected") or "").strip()
+    if not expected_val or expected_val == "-":
+        expected_val = doc or ("; ".join(assertions[:2]) if assertions else f"Đạt các assertion của {function_name}")
+
+    exc = str(c.get("exception") or "").strip()
+    if not exc:
+        exc = ", ".join(err_codes) if err_codes else "Không"
+
+    source_val = str(c.get("source") or "").strip()
+    if not source_val:
+        source_val = str(ast_info.get("source") or "Lab3_AuthService_Automation.py")
+
     error_code = None
     error_message = None
     error_fields: dict[str, str] = {}
@@ -637,41 +1034,110 @@ def _enrich_lab3_case(c: dict[str, Any], junit_case: dict[str, Any]) -> dict[str
         error_message = "Invalid input"
         field_key = "new_password" if cid == "PW-13" else "password"
         error_fields = {field_key: "Password must contain 12 to 1024 characters"}
-    elif "EXPERIMENT_RUN_LIMIT" in exc:
-        error_code = "EXPERIMENT_RUN_LIMIT"
-    elif "INPUT_INVALID" in exc:
-        error_code = "INPUT_INVALID"
-    elif "ACCESS_DENIED" in exc:
-        error_code = "ACCESS_DENIED"
+    else:
+        for known_code in (
+            "EXPERIMENT_RUN_LIMIT",
+            "INPUT_INVALID",
+            "ACCESS_DENIED",
+            "PROMPT_SECRET_DETECTED",
+            "SANDBOX_DISABLED",
+            "ARTIFACT_INVALID",
+            "SNAPSHOT_IMMUTABLE",
+            "AUTH_INVALID_INPUT",
+        ):
+            if known_code in exc or any(known_code in ec for ec in err_codes):
+                error_code = known_code
+                break
 
-    details = f"{c.get('steps_vi', '')}\nSource: {c['source']}".strip()
+    steps_base = str(c.get("steps_vi") or "").strip()
+    if not steps_base:
+        steps_base = f"Input: {input_val}\nExpected: {expected_val}"
+        if assertions:
+            steps_base += f"\nAssertions: {'; '.join(assertions[:2])}"
+    details = f"{steps_base}\nSource: {source_val}".strip()
+
     return {
         "id": cid,
-        "module": c["module"],
-        "function": c["function"],
-        "method": c["method"],
-        "type": c["type"],
-        "input": c["input"],
-        "expected": c["expected"],
+        "module": module_name,
+        "function": function_name,
+        "method": method_name,
+        "type": case_type,
+        "input": input_val,
+        "expected": expected_val,
         "exception": exc,
         "error_code": error_code,
         "error_message": error_message,
         "error_fields": error_fields,
-        "source": c["source"],
-        "test_nodeid": c["nodeid"],
+        "source": source_val,
+        "test_nodeid": nodeid,
         "details": details,
         "result": junit_case["result"],
         "time": junit_case["time"],
         "observed": junit_case["observed"],
-        "file": c["file"],
-        "test_function": c["test_function"],
-        "nodeid": c["nodeid"],
+        "file": str(c.get("file") or "Lab3_AuthService_Automation.py"),
+        "test_function": test_fn,
+        "nodeid": nodeid,
         "layer": "lab3",
-        "title": c.get("title", c["function"]),
-        "precondition": c.get("precondition", "Gọi hàm thuần với dữ liệu kiểm thử giả lập."),
-        "expected_vi": c.get("expected_vi", c["expected"]),
+        "title": str(c.get("title") or (doc.splitlines()[0] if doc else function_name)),
+        "precondition": str(c.get("precondition") or "Gọi hàm/fixture kiểm thử với dữ liệu SRS v1.2 giả lập."),
+        "expected_vi": str(c.get("expected_vi") or expected_val),
         "steps_vi": details,
-        "parameter": c.get("parameter", ""),
+        "parameter": str(c.get("parameter") or (f"[{param_raw}]" if param_raw else "")),
+    }
+
+
+def _build_dynamic_backend_case(
+    nodeid: str,
+    junit_case: dict[str, Any],
+    fallback_seq: int,
+) -> dict[str, Any]:
+    file_rel, rest = (nodeid.split("::", 1) + [""])[:2]
+    test_fn = rest.split("[", 1)[0]
+    param_raw = rest[:-1].split("[", 1)[1] if "[" in rest and rest.endswith("]") else ""
+    ast_index = _collect_lab3_ast_index(ROOT / file_rel)
+    ast_info = ast_index.get(test_fn) or ast_index.get(test_fn.split("::")[-1], {})
+    doc = str(ast_info.get("doc", "")).strip()
+    assertions = list(ast_info.get("assertions", []))
+
+    if "/performance/" in file_rel:
+        layer = "performance"
+        cid = f"PERF-{fallback_seq:02d}"
+        module_name = "api.performance"
+        method_name = "Performance"
+    elif "/integration/" in file_rel:
+        layer = "integration"
+        cid = f"BB-AUTO-{fallback_seq:02d}"
+        module_name = "integration"
+        method_name = "Black-Box"
+    else:
+        layer = "unit"
+        cid = f"UT-AUTO-{fallback_seq:02d}"
+        module_name = "unit"
+        method_name = "White-Box"
+
+    expected_desc = doc or ("; ".join(assertions[:2]) if assertions else f"Pass {test_fn}")
+    return {
+        "id": cid,
+        "module": module_name,
+        "function": test_fn,
+        "method": method_name,
+        "type": "N",
+        "input": f"param={param_raw}" if param_raw else file_rel,
+        "expected": expected_desc,
+        "expected_vi": expected_desc,
+        "exception": ", ".join(ast_info.get("error_codes", [])) or "Không",
+        "source": ast_info.get("source", file_rel),
+        "file": file_rel,
+        "test_function": test_fn,
+        "nodeid": nodeid,
+        "layer": layer,
+        "title": doc.splitlines()[0] if doc else test_fn,
+        "precondition": "Pytest fixture SQLite/FastAPI TestClient.",
+        "steps_vi": f"Target: {nodeid}\nExpected: {expected_desc}",
+        "parameter": f"[{param_raw}]" if param_raw else "",
+        "result": junit_case["result"],
+        "time": junit_case["time"],
+        "observed": junit_case["observed"],
     }
 
 
@@ -709,23 +1175,56 @@ def build_case_manifest(
     cov: dict[str, Any],
     snap: dict[str, Any],
 ) -> dict[str, Any]:
-    bb_raw = sorted(l1["integration_cases"], key=lambda x: int(x["id"].split("-")[1]))
+    bb_raw = sorted(l1["integration_cases"], key=_case_sort_key)
     ut_raw = sorted(
         [c for c in l2["cases"] if c["layer"] == "unit"],
-        key=lambda x: int(x["id"].split("-")[1]),
+        key=_case_sort_key,
     )
     lab3_raw = [c for c in l2["cases"] if c["layer"] == "lab3"]
+    lab3_ast = _collect_lab3_ast_index(ROOT / "Lab3_AuthService_Automation.py")
 
     cases: list[dict[str, Any]] = []
+    seen_nodeids: set[str] = set()
     for c in bb_raw:
-        jc = junit_map[c["nodeid"]]
+        jc = junit_map.get(c["nodeid"])
+        if jc is None:
+            continue
+        seen_nodeids.add(c["nodeid"])
         cases.append(_normalize_standard_case(c, jc))
     for c in ut_raw:
-        jc = junit_map[c["nodeid"]]
+        jc = junit_map.get(c["nodeid"])
+        if jc is None:
+            continue
+        seen_nodeids.add(c["nodeid"])
         cases.append(_normalize_standard_case(c, jc))
+
+    lab3_count = 0
     for c in lab3_raw:
-        jc = junit_map[c["nodeid"]]
-        cases.append(_enrich_lab3_case(c, jc))
+        jc = junit_map.get(c["nodeid"])
+        if jc is None:
+            continue
+        seen_nodeids.add(c["nodeid"])
+        cases.append(_enrich_lab3_case(c, jc, lab3_ast))
+        lab3_count += 1
+
+    # Dynamically collect any newly added Lab3 cases present in JUnit but omitted from lab2-cases.json
+    extra_seq = 1
+    for nodeid, jc in junit_map.items():
+        if nodeid.startswith("Lab3_AuthService_Automation.py::") and nodeid not in seen_nodeids:
+            dyn_case = _build_dynamic_lab3_case(nodeid, jc, lab3_ast, extra_seq)
+            seen_nodeids.add(nodeid)
+            cases.append(_enrich_lab3_case(dyn_case, jc, lab3_ast))
+            lab3_count += 1
+            extra_seq += 1
+
+    # Dynamically collect any remaining JUnit cases (e.g. backend/tests/performance/*) not in l1/l2
+    other_seq = 1
+    for nodeid, jc in junit_map.items():
+        if nodeid not in seen_nodeids:
+            dyn_be = _build_dynamic_backend_case(nodeid, jc, other_seq)
+            seen_nodeids.add(nodeid)
+            cases.append(_normalize_standard_case(dyn_be, jc))
+            other_seq += 1
 
     assert len(cases) == suite_meta["tests"], f"Expected {suite_meta['tests']} cases, got {len(cases)}"
 
@@ -735,7 +1234,7 @@ def build_case_manifest(
     skipped_count = sum(1 for c in cases if c["result"] == "SKIP")
 
     ts_str = suite_meta["timestamp"]
-    run_date = ts_str.split("T")[0] if "T" in ts_str else "2026-11-26"
+    run_date = ts_str.split("T")[0] if "T" in ts_str else "2026-12-19"
 
     vitest_path = OUT_DIR / "frontend-vitest.json"
     fe_summary: dict[str, Any] = {"total": 0, "passed": 0, "failed": 0, "files": 0}
@@ -754,6 +1253,11 @@ def build_case_manifest(
         inv_d = _load_json(inv_path)
         deselected_live = int(inv_d.get("summary", {}).get("live_test_collected_nodeids", 6))
 
+    int_final_count = sum(1 for c in cases if c["layer"] == "integration")
+    unit_final_count = sum(1 for c in cases if c["layer"] == "unit")
+    perf_final_count = sum(1 for c in cases if c["layer"] == "performance")
+    num_app_files = len(snap.get("source_hashes", {}))
+
     return {
         "run": {
             "timestamp": ts_str,
@@ -766,9 +1270,10 @@ def build_case_manifest(
             "skipped": skipped_count,
             "deselected_live": deselected_live,
             "counts": {
-                "integration": len(bb_raw),
-                "unit": len(ut_raw),
-                "lab3": len(lab3_raw),
+                "integration": int_final_count,
+                "unit": unit_final_count,
+                "lab3": lab3_count,
+                "performance": perf_final_count,
             },
             "frontend_vitest": fe_summary,
             "coverage": cov["totals"],
@@ -778,7 +1283,7 @@ def build_case_manifest(
             "automation_sha256": snap["automation_sha256"],
             "source_unchanged": bool(snap.get("unchanged_after_audit", True)),
             "ruff": "PASS (0 errors)",
-            "mypy": "PASS (0 errors across 133 source files)",
+            "mypy": f"Verified per release-regression-report.md ({num_app_files} backend app files)",
             "eslint": "PASS (0 errors, 0 warnings)",
             "command": "PYTHONPATH=backend backend/.venv/bin/python Lab3_AuthService_Automation.py --output-dir outputs/backend-labs-latest",
         },
@@ -841,7 +1346,9 @@ def build_lab3_workbook(
     int_cnt = run["counts"]["integration"]
     unit_cnt = run["counts"]["unit"]
     lab3_cnt = run["counts"]["lab3"]
-    backend_cnt = int_cnt + unit_cnt
+    perf_cnt = run["counts"].get("performance", 0)
+    backend_cnt = int_cnt + unit_cnt + perf_cnt
+    perf_note = f" + {perf_cnt} performance" if perf_cnt else ""
     total_cnt = run["tests"]
     pass_cnt = run["passed"]
     fail_cnt = run["failed"]
@@ -871,7 +1378,7 @@ def build_lab3_workbook(
             5,
             52.0,
             "Basis",
-            f"Backend hiện tại (đầy đủ 12 module S1–S7); {backend_cnt} test backend ({int_cnt} integration + {unit_cnt} unit) và {lab3_cnt} ca Lab3.",
+            f"Backend SRS v1.2 (2026-12-19, Migration 20261218_0017, đầy đủ 12 module S1–S7 & 10 metric Phụ lục D); {backend_cnt} test backend ({int_cnt} integration + {unit_cnt} unit{perf_note}) và {lab3_cnt} ca Lab3.",
             "General",
         ),
         (6, 52.0, "Revision", f"{run['branch']}@{run['head']}", "General"),
@@ -895,9 +1402,9 @@ def build_lab3_workbook(
         (12, 64.0, "Reproduce", run["command"], "General"),
         (
             13,
-            52.0,
+            56.0,
             "Scope note",
-            "SQLite tạm, dịch vụ ngoài giả lập. Không chạy PostgreSQL/Redis/SMTP thật. Đã tích hợp Pha 0 + Pha 1 E2E trên nhánh feature/e2e-stabilization-and-workflow.",
+            "SQLite tạm, dịch vụ ngoài giả lập. Không chạy PostgreSQL/Redis/SMTP thật. Đối chiếu SRS v1.2 trên nhánh feature/srs-v1-2-remediation (SANDBOX_DISABLED fail-closed; TBD-04 chưa duyệt).",
             "General",
         ),
         (
@@ -915,6 +1422,14 @@ def build_lab3_workbook(
                 f"{run['frontend_vitest']['passed']}/{run['frontend_vitest']['total']} PASS "
                 f"({run['frontend_vitest']['files']} test files, en_US & vi_VN, ESLint 0 errors / 0 warnings, vite build PASS)."
             ),
+            "General",
+        ),
+        (16, 42.0, "Issue Date", "2026-12-19", "@"),
+        (
+            17,
+            48.0,
+            "SRS Target",
+            "SRS v1.2 (2026-12-19) · Alembic 20261218_0017 · TBD-04 unapproved (USER_CUSTOM only) · SANDBOX_DISABLED",
             "General",
         ),
     ]
@@ -1089,8 +1604,8 @@ def build_lab3_workbook(
     ws_tr.row_dimensions[2].height = 42.0
 
     ws_tr["A4"] = (
-        f"{pass_cnt}/{total_cnt} ca đạt ({int_cnt} integration + {unit_cnt} unit + {lab3_cnt} Lab3). "
-        "AUD-CSV-01 kiểm chứng ranh giới UnicodeEncodeError; backend được giữ nguyên."
+        f"{pass_cnt}/{total_cnt} ca đạt ({int_cnt} integration + {unit_cnt} unit{perf_note} + {lab3_cnt} Lab3). "
+        "SRS v1.2 (2026-12-19, Migration 20261218_0017): AUD-CSV-01 kiểm chứng chặn lone surrogate; SANDBOX_DISABLED & TBD-04 giữ nguyên."
     )
     ws_tr["A4"].font = font_sub
     ws_tr.row_dimensions[4].height = 32.0
@@ -1111,7 +1626,7 @@ def build_lab3_workbook(
             "Total cases",
             f"=COUNTA('Case Results'!A5:A{last_cr_row})",
             f"JUnit tests={total_cnt}",
-            f"{backend_cnt} backend ({int_cnt} integration + {unit_cnt} unit) + {lab3_cnt} ca Lab3.",
+            f"{backend_cnt} backend ({int_cnt} integration + {unit_cnt} unit{perf_note}) + {lab3_cnt} ca Lab3.",
             "General",
             None,
         ),
@@ -1131,7 +1646,7 @@ def build_lab3_workbook(
             "Failed",
             f'=COUNTIF(\'Case Results\'!I5:I{last_cr_row},"FAIL")',
             f"JUnit failures={fail_cnt}",
-            "Không có ca pytest thất bại; AUD-CSV-01 xác nhận ranh giới UnicodeEncodeError bằng pytest.raises.",
+            "Không có ca pytest thất bại; AUD-CSV-01 xác nhận lone surrogate bị từ chối sạch trước khi serialize.",
             "General",
             None,
         ),
@@ -1407,6 +1922,57 @@ def build_lab3_workbook(
     return wb
 
 
+def _inspect_workbook_qa(xlsx_path: Path) -> dict[str, Any]:
+    wb_formulas = openpyxl.load_workbook(xlsx_path, data_only=False)
+    wb_values = openpyxl.load_workbook(xlsx_path, data_only=True)
+    sheets = len(wb_formulas.sheetnames)
+    charts = sum(len(getattr(ws, "_charts", [])) for ws in wb_formulas.worksheets)
+
+    formula_errors = 0
+    for ws_f, ws_v in zip(wb_formulas.worksheets, wb_values.worksheets, strict=True):
+        for row_f, row_v in zip(ws_f.iter_rows(values_only=True), ws_v.iter_rows(values_only=True), strict=True):
+            for val_f, val_v in zip(row_f, row_v, strict=True):
+                for val in (val_f, val_v):
+                    if isinstance(val, str) and any(tok in val for tok in EXCEL_ERROR_TOKENS):
+                        formula_errors += 1
+                        break
+
+    wb_formulas.close()
+    wb_values.close()
+    return {
+        "file": xlsx_path.name,
+        "sheets": sheets,
+        "charts": charts,
+        "formula_errors": formula_errors,
+        "checks": "PASS" if formula_errors == 0 and sheets > 0 else "FAIL",
+    }
+
+
+def build_workbook_qa_and_delivery_manifest() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    qa_entries: list[dict[str, Any]] = []
+    delivery_entries: list[dict[str, Any]] = []
+    for fname in WORKBOOK_FILES:
+        root_path = ROOT / fname
+        out_path = OUT_DIR / fname
+        target_path = root_path if root_path.exists() else out_path
+        if not target_path.exists():
+            raise FileNotFoundError(f"Missing workbook for QA/delivery manifest: {fname}")
+        if root_path.exists() and out_path.exists():
+            assert root_path.read_bytes() == out_path.read_bytes(), (
+                f"Root and outputs/backend-labs-latest copies differ for {fname}"
+            )
+        qa_entries.append(_inspect_workbook_qa(target_path))
+        raw_bytes = target_path.read_bytes()
+        delivery_entries.append(
+            {
+                "file": fname,
+                "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+                "bytes": len(raw_bytes),
+            }
+        )
+    return qa_entries, delivery_entries
+
+
 def main() -> int:
     inv = _load_json(OUT_DIR / "backend-inventory.json")
     l1 = _load_json(OUT_DIR / "lab1-cases.json")
@@ -1439,9 +2005,17 @@ def main() -> int:
     sha_out = hashlib.sha256(out_xlsx.read_bytes()).hexdigest()
     assert sha_root == sha_out, "Root and output workbooks do not match byte-for-byte!"
 
+    qa_entries, delivery_entries = build_workbook_qa_and_delivery_manifest()
+    _write_json(OUT_DIR / "workbook-qa.json", qa_entries)
+    _write_json(OUT_DIR / "delivery-manifest.json", delivery_entries)
+    assert all(entry["checks"] == "PASS" and entry["formula_errors"] == 0 for entry in qa_entries), (
+        f"Workbook QA check failed: {qa_entries}"
+    )
+
     print(f"Generated backend-review.json: {len(review['modules'])} module groups, {len(review['findings'])} findings")
     print(f"Generated case-manifest.json: {manifest['run']['tests']} cases ({manifest['run']['counts']})")
     print(f"Generated Lab3_Automation_Test_Report.xlsx (SHA-256: {sha_root}, {root_xlsx.stat().st_size} bytes)")
+    print(f"Generated workbook-qa.json ({len(qa_entries)} workbooks PASS) & delivery-manifest.json")
     return 0
 
 

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Reproducible generator for Lab1_Black_Box_Test_Cases.xlsx (v1.2).
+"""Reproducible generator for Lab1_Black_Box_Test_Cases.xlsx (v1.4).
 
 Generates both:
-- /home/hien/Project/Test-Quality-Lab/Lab1_Black_Box_Test_Cases.xlsx
-- /home/hien/Project/Test-Quality-Lab/outputs/backend-labs-latest/Lab1_Black_Box_Test_Cases.xlsx
+- <repo>/Lab1_Black_Box_Test_Cases.xlsx
+- <repo>/outputs/backend-labs-latest/Lab1_Black_Box_Test_Cases.xlsx
 
 Also writes machine-readable case metadata to:
-- /home/hien/Project/Test-Quality-Lab/outputs/backend-labs-latest/lab1-cases.json
+- <repo>/outputs/backend-labs-latest/lab1-cases.json
 """
 
 from __future__ import annotations
@@ -16,8 +16,10 @@ import copy
 import datetime
 import json
 import math
+import os
 import re
 import shutil
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -67,7 +69,7 @@ ALIGN_HEADER = Alignment(horizontal="center", vertical="center", wrap_text=True)
 def load_junit_results(junit_path: Path) -> tuple[dict[str, dict[str, Any]], datetime.datetime]:
     """Parse pytest JUnit XML to map nodeid -> {result, time, observed} and execution date."""
     results: dict[str, dict[str, Any]] = {}
-    exec_dt = datetime.datetime(2026, 11, 26, 0, 0)
+    exec_dt = datetime.datetime(2026, 12, 19, 0, 0)
     if not junit_path.exists():
         return results, exec_dt
 
@@ -774,55 +776,7 @@ def build_new_integration_cases() -> list[dict[str, Any]]:
             "precondition": "TestClient, SQLite tạm; hai project chạy generation với cổng đồng bộ hóa.",
             "parameter": "",
         },
-        # --- EVALUATION-BE (BB-111 .. BB-115 from test_evaluations_api.py) ---
-        {
-            "id": "BB-111",
-            "module": "evaluation",
-            "function": "POST /projects/{id}/evaluations/runs/{run_id}/evaluate; GET /evaluations/runs/{run_id}",
-            "method": "State",
-            "type": "N",
-            "input": "Đánh giá run sinh test kèm chỉ số tĩnh AST và bằng chứng runtime đã xác minh từ sandbox runner; đọc lại kết quả đánh giá.",
-            "expected": "200; lưu và trả đầy đủ chỉ số AST tĩnh, độ phủ dòng/nhánh, mutation score; phân biệt rõ giá trị 0.0 với N/A/FAILED/TIMEOUT; không thực thi mã trực tiếp.",
-            "source": "backend/tests/integration/test_evaluations_api.py:151",
-            "file": "backend/tests/integration/test_evaluations_api.py",
-            "test_function": "test_evaluate_and_get_run_persists_static_and_verified_runtime_metrics",
-            "nodeid": "backend/tests/integration/test_evaluations_api.py::test_evaluate_and_get_run_persists_static_and_verified_runtime_metrics",
-            "title": "Đánh giá và lưu trữ chỉ số tĩnh AST cùng chỉ số runtime đã xác minh cho từng run",
-            "precondition": "TestClient, SQLite tạm; artifact mã kiểm thử và payload runtime đã ký xác thực.",
-            "parameter": "",
-        },
-        {
-            "id": "BB-112",
-            "module": "evaluation",
-            "function": "POST /projects/{id}/evaluations/snapshots/{snapshot_id}/generation-success",
-            "method": "BVA",
-            "type": "B",
-            "input": "Tính tỷ lệ sinh kiểm thử thành công của snapshot khi chưa có đánh giá (N/A), khi tất cả thất bại (0.0) và khi đạt một phần.",
-            "expected": "200; phân biệt chính xác trạng thái N/A khi mẫu số bằng 0, giá trị số 0.0 khi 0% đạt và tỷ lệ phần trăm chính xác khi đạt một phần.",
-            "source": "backend/tests/integration/test_evaluations_api.py:241",
-            "file": "backend/tests/integration/test_evaluations_api.py",
-            "test_function": "test_snapshot_generation_success_na_zero_and_partial",
-            "nodeid": "backend/tests/integration/test_evaluations_api.py::test_snapshot_generation_success_na_zero_and_partial",
-            "title": "Tính tỷ lệ sinh kiểm thử đạt cấp snapshot: phân biệt N/A, 0.0 và đạt một phần",
-            "precondition": "TestClient, SQLite tạm; snapshot có các run ở nhiều trạng thái đánh giá.",
-            "parameter": "",
-        },
-        {
-            "id": "BB-113",
-            "module": "evaluation",
-            "function": "PUT/GET /projects/{id}/evaluations/runs/{run_id}/assertion-reviews",
-            "method": "State",
-            "type": "N",
-            "input": "Chấm điểm và cập nhật (upsert) nhận xét rubric cho các assertion của run; gửi ghi chú có chứa chuỗi giống API key và điểm ngoài miền.",
-            "expected": "PUT/GET 200; tự động che (redact) chuỗi bí mật trong ghi chú, lưu AuditEvent; điểm rubric ngoài miền hợp lệ trả 422.",
-            "source": "backend/tests/integration/test_evaluations_api.py:301",
-            "file": "backend/tests/integration/test_evaluations_api.py",
-            "test_function": "test_assertion_rubric_reviews_upsert_redaction_and_audit_event",
-            "nodeid": "backend/tests/integration/test_evaluations_api.py::test_assertion_rubric_reviews_upsert_redaction_and_audit_event",
-            "title": "Cập nhật đánh giá rubric cho assertion, tự động ẩn khóa bí mật và ghi nhật ký audit",
-            "precondition": "TestClient, SQLite tạm; run đã được đánh giá tĩnh AST.",
-            "parameter": "",
-        },
+        # --- EVALUATION-BE (BB-114 .. BB-115 from test_evaluations_api.py; pre-v1.2 BB-111..BB-113 pruned) ---
         {
             "id": "BB-114",
             "module": "evaluation",
@@ -1012,6 +966,7 @@ def _infer_integration_module(file_rel: str) -> str:
         "test_prompts_api.py": "prompts",
         "test_experiments_api.py": "experiments",
         "test_sprint3_e2e_and_openapi.py": "experiments",
+        "test_sprint3_e2e_edge_cases.py": "experiments",
         "test_generation_api.py": "generation",
         "test_generation_artifacts_and_errors.py": "generation",
         "test_generation_idempotency.py": "generation",
@@ -1022,6 +977,9 @@ def _infer_integration_module(file_rel: str) -> str:
         "test_report_history_and_strategy_summary.py": "reporting",
         "test_reports_and_audit_api.py": "reporting",
         "test_release_regression_s7.py": "reporting",
+        "test_srs_cross_integration.py": "reporting",
+        "test_artifact_cleanup_api.py": "audit",
+        "test_srs_migration_0017.py": "audit",
     }
     return mapping.get(fname, "reporting")
 
@@ -1072,10 +1030,22 @@ def load_frontend_ui_cases(exec_dt: datetime.datetime) -> tuple[dict[str, list[d
         try:
             rel = Path(raw_name).resolve().relative_to(ROOT).as_posix()
         except ValueError:
-            rel = raw_name
+            rel = raw_name.replace("\\", "/")
+            if "/frontend/" in rel:
+                rel = "frontend/" + rel.split("/frontend/", 1)[1]
         if "/tests/auth/" in rel:
             bucket = "ui_auth"
-        elif any(seg in rel for seg in ("/tests/projects/", "/tests/workspace/", "/tests/home/", "/tests/components/", "/src/App.test")):
+        elif any(
+            seg in rel
+            for seg in (
+                "/tests/projects/",
+                "/tests/workspace/",
+                "/tests/home/",
+                "/tests/components/",
+                "/tests/onboarding/",
+                "/src/App.test",
+            )
+        ):
             bucket = "ui_projects"
         elif any(seg in rel for seg in ("/tests/sources/", "/tests/datasets/")):
             bucket = "ui_sources_datasets"
@@ -1085,7 +1055,7 @@ def load_frontend_ui_cases(exec_dt: datetime.datetime) -> tuple[dict[str, list[d
             bucket = "ui_experiments"
         elif "/tests/generation/" in rel:
             bucket = "ui_generation"
-        elif "/tests/executions/" in rel:
+        elif any(seg in rel for seg in ("/tests/executions/", "/tests/evaluations/")):
             bucket = "ui_executions_eval"
         else:
             bucket = "ui_reports_api"
@@ -1126,6 +1096,65 @@ def load_frontend_ui_cases(exec_dt: datetime.datetime) -> tuple[dict[str, list[d
     return buckets, flat_cases
 
 
+def _collect_live_integration_nodeids(junit_path: Path) -> list[str]:
+    """Return live collected integration nodeids from inventory, pytest, or junit.xml."""
+    inv_path = LATEST_DIR / "backend-inventory.json"
+    if inv_path.exists():
+        inv = json.loads(inv_path.read_text(encoding="utf-8"))
+        collected = inv.get("tests", {}).get("integration", {}).get("collected_nodeids", [])
+        if collected:
+            return collected
+
+    integ_dir = ROOT / "backend" / "tests" / "integration"
+    if integ_dir.exists():
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(ROOT / "backend")
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-c",
+                str(ROOT / "backend" / "pyproject.toml"),
+                str(integ_dir),
+                "--collect-only",
+                "-q",
+            ],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0:
+            nodeids: list[str] = []
+            for line in proc.stdout.splitlines():
+                s = line.strip()
+                if "::" in s and not s.startswith(("=", "-", "<", "ERROR", "WARNING")):
+                    if s.startswith("tests/"):
+                        s = f"backend/{s}"
+                    nodeids.append(s)
+            if nodeids:
+                return nodeids
+
+    if junit_path.exists():
+        tree = ET.parse(junit_path)
+        nodeids = []
+        for tc in tree.getroot().iter("testcase"):
+            cn = tc.attrib.get("classname", "")
+            nm = tc.attrib.get("name", "")
+            if "tests.integration." not in cn and not cn.startswith("tests.integration"):
+                continue
+            parts = cn.split(".")
+            if parts and parts[-1].startswith("Test"):
+                nid = "backend/" + "/".join(parts[:-1]) + f".py::{parts[-1]}::{nm}"
+            else:
+                nid = "backend/" + "/".join(parts) + f".py::{nm}"
+            nodeids.append(nid)
+        return nodeids
+    return []
+
+
 def load_all_cases(
     junit_map: dict[str, dict[str, Any]],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
@@ -1160,22 +1189,25 @@ def load_all_cases(
 
     new_bb = build_new_integration_cases()
     known_bb = legacy_bb + new_bb
-    known_by_nodeid = {c["nodeid"]: c for c in known_bb}
 
-    # Sync against live collected integration nodeids from backend-inventory.json
-    inv_path = LATEST_DIR / "backend-inventory.json"
+    # Sync against live collected integration nodeids (inventory -> pytest -> junit.xml)
+    collected = _collect_live_integration_nodeids(LATEST_DIR / "junit.xml")
     all_bb: list[dict[str, Any]] = []
-    if inv_path.exists():
-        inv = json.loads(inv_path.read_text(encoding="utf-8"))
-        collected = inv.get("tests", {}).get("integration", {}).get("collected_nodeids", [])
+    ast_cache: dict[str, dict[str, tuple[int, str]]] = {}
+    if collected:
         collected_set = set(collected)
-        # Preserve existing BB IDs for nodeids still collected
+        # Preserve existing BB IDs for nodeids still collected; prune deleted pre-v1.2 cases
         for c in known_bb:
             if c["nodeid"] in collected_set:
+                file_rel = c["file"]
+                if file_rel not in ast_cache:
+                    ast_cache[file_rel] = _ast_test_meta(file_rel)
+                if c["test_function"] in ast_cache[file_rel]:
+                    lineno, _ = ast_cache[file_rel][c["test_function"]]
+                    c["source"] = f"{file_rel}:{lineno}"
                 all_bb.append(c)
         present_nodeids = {c["nodeid"] for c in all_bb}
         max_bb_num = max((int(c["id"].split("-")[1]) for c in all_bb), default=0)
-        ast_cache: dict[str, dict[str, tuple[int, str]]] = {}
         steps_default = (
             "1. Tạo fixture theo tiền điều kiện. "
             "2. Gửi request API theo ca kiểm thử tích hợp. "
@@ -1377,14 +1409,14 @@ def populate_backend_module_sheet(
     # Populate Test Case Rows
     for offset, row_item in enumerate(rows_data):
         r = 10 + offset
-        c_id = ws.cell(r, 1, row_item["id"])
-        c_desc = ws.cell(r, 2, row_item["description"])
-        c_proc = ws.cell(r, 3, row_item["procedure"])
-        c_exp = ws.cell(r, 4, row_item["expected"])
-        c_dep = ws.cell(r, 5, row_item["dependence"])
+        ws.cell(r, 1, row_item["id"])
+        ws.cell(r, 2, row_item["description"])
+        ws.cell(r, 3, row_item["procedure"])
+        ws.cell(r, 4, row_item["expected"])
+        ws.cell(r, 5, row_item["dependence"])
         c_res = ws.cell(r, 6, row_item["result"])
         c_date = ws.cell(r, 7, row_item["test_date"])
-        c_note = ws.cell(r, 8, row_item["note"])
+        ws.cell(r, 8, row_item["note"])
 
         for c in range(1, 9):
             cell = ws.cell(r, c)
@@ -1499,9 +1531,9 @@ def main() -> int:
             "no": 2,
             "sheet": "Module2",
             "code": "PROJECT-UI",
-            "func_name": "ProjectsPage / ProjectEditor / Workspace / Home / Modal",
-            "desc": "Dashboard, Project Editor, History, Experiments tab, Workspace Overview & Modal (Vitest).",
-            "req": "Kiểm thử danh sách project, tạo/sửa metadata, hydration guard, tab Experiments và điều hướng.",
+            "func_name": "ProjectsPage / ProjectEditor / Workspace / Home / Onboarding / Modal",
+            "desc": "Dashboard, Project Editor, History, Carbon Dark UI, Onboarding Tours & Modal (Vitest).",
+            "req": "Kiểm thử danh sách project, tạo/sửa metadata, hydration guard, Carbon Dark primitives, onboarding tours và điều hướng.",
             "tester": "Tự động bằng Vitest (jsdom + mocked fetch).",
             "pre": "Có session; API giả lập theo case.",
             "rows": ui_buckets["ui_projects"],
@@ -1670,8 +1702,8 @@ def main() -> int:
             "sheet": "Module17",
             "code": "AI-CONFIG-PROMPTS-UI",
             "func_name": "ProviderConfigurationPage / PromptsManagementPage",
-            "desc": "Giao diện AI Config Vault (Groq/Gemini/OpenRouter) và Prompts L1–L5 (Vitest).",
-            "req": "Kiểm thử lưu/xoay/xóa credential vault (biên secret, xử lý 503) và quản lý/duyệt/finalize/render prompt tuân thủ TBD-04.",
+            "desc": "Giao diện AI Config Vault (Groq/Gemini/OpenRouter) và Prompts USER_CUSTOM L1–L5 (Vitest).",
+            "req": "Kiểm thử lưu/xoay/xóa credential vault (biên secret, xử lý 503) và quản lý/duyệt/finalize/render prompt USER_CUSTOM tuân thủ TBD-04.",
             "tester": "Tự động bằng Vitest (jsdom + mocked fetch).",
             "pre": "Có session; API giả lập theo case.",
             "rows": ui_buckets["ui_aiconfig_prompts"],
@@ -1682,8 +1714,8 @@ def main() -> int:
             "sheet": "Module18",
             "code": "EXPERIMENTS-UI",
             "func_name": "ExperimentSetupPage / ExperimentMatrixPreview / matrix-calculator",
-            "desc": "Wizard thí nghiệm (validate/create/patch/freeze) và ma trận 1.000 runs (Vitest).",
-            "req": "Kiểm thử hydrate draft từ server, validate blockers, freeze snapshot và format số en-US độc lập locale.",
+            "desc": "Wizard thí nghiệm PYTHON/CSV_WITH_REFERENCE/CSV_ONLY và ma trận 1.000 runs (Vitest).",
+            "req": "Kiểm thử hydrate draft từ server, chế độ CSV_ONLY (source_id: null), validate blockers, freeze snapshot và format số en-US độc lập locale.",
             "tester": "Tự động bằng Vitest (jsdom + mocked fetch).",
             "pre": "Có session; API giả lập theo case.",
             "rows": ui_buckets["ui_experiments"],
@@ -1705,9 +1737,9 @@ def main() -> int:
             "no": 20,
             "sheet": "Module20",
             "code": "EXECUTIONS-EVAL-UI",
-            "func_name": "ExecutionsManager / QualityEvaluationView / Coverage / Mutation / Assertion",
-            "desc": "Giao diện execution, safe log viewer, coverage, mutation và assertion quality (Vitest).",
-            "req": "Kiểm thử trạng thái execution, log redaction, trực quan hóa coverage/mutation/assertion và phân biệt 0.0 vs N/A/FAILED/TIMEOUT.",
+            "func_name": "ExecutionsManager / EvaluationsPage / QualityEvaluationView / Coverage / Mutation / Assertion",
+            "desc": "Giao diện execution, safe log viewer, EvaluationsPage và 10 chỉ số Phụ lục D (Vitest).",
+            "req": "Kiểm thử trạng thái execution, log redaction, EvaluationsPage và phân biệt trung thực 0.0 vs N/A/FAILED/TIMEOUT trên 10 chỉ số Phụ lục D.",
             "tester": "Tự động bằng Vitest (jsdom + mocked fetch).",
             "pre": "Có session; API giả lập theo case.",
             "rows": ui_buckets["ui_executions_eval"],
@@ -1717,9 +1749,9 @@ def main() -> int:
             "no": 21,
             "sheet": "Module21",
             "code": "REPORTS-API-UI",
-            "func_name": "ResultsDashboardPage / StrategyComparison / Phase1 API Client",
-            "desc": "Dashboard kết quả, so sánh chiến lược, comparability, CSV export và API client Pha 1 (Vitest).",
-            "req": "Kiểm thử bộ lọc/lịch sử kết quả, biểu đồ so sánh chiến lược và 28 ca hợp đồng API client Pha 1 (che api_key khi lỗi).",
+            "func_name": "ResultsDashboardPage / StrategyComparison / AuditLogPage / API Clients",
+            "desc": "Dashboard kết quả, so sánh chiến lược, comparability, AuditLog, CSV export và API clients (Vitest).",
+            "req": "Kiểm thử bộ lọc/lịch sử kết quả, biểu đồ so sánh chiến lược, AuditLogPage và hợp đồng API client (che api_key khi lỗi, 10 chỉ số Phụ lục D).",
             "tester": "Tự động bằng Vitest (jsdom + mocked fetch).",
             "pre": "Có session; API giả lập theo case.",
             "rows": ui_buckets["ui_reports_api"],
@@ -1727,45 +1759,68 @@ def main() -> int:
         },
     ]
 
+    fe_file_count = len({c["file"] for c in fe_flat_cases})
+    be_suite_count = len({c["file"] for c in all_bb})
+    issue_dt = datetime.datetime(2026, 12, 19, 0, 0)
+
     # 1. Update Cover sheet
     ws_cover = wb["Cover"]
-    ws_cover["C6"] = "TQL_LAB1_BB_v1.3"
-    ws_cover["G6"] = exec_dt
+    ws_cover["C6"] = "TQL_LAB1_BB_v1.4"
+    ws_cover["G6"] = issue_dt
     ws_cover["G6"].number_format = "yyyy-mm-dd"
-    ws_cover["G7"] = "v1.3"
+    ws_cover["G7"] = "v1.4"
 
-    # Add Row 14 to Record of change in Cover
-    for col_idx in range(2, 8):
-        src_cell = ws_cover.cell(13, col_idx)
-        dst_cell = ws_cover.cell(14, col_idx)
-        dst_cell.font = copy.copy(src_cell.font)
-        dst_cell.fill = copy.copy(src_cell.fill)
-        dst_cell.border = copy.copy(src_cell.border)
-        dst_cell.alignment = copy.copy(src_cell.alignment)
-        dst_cell.number_format = src_cell.number_format
+    # Preserve Row 14 (v1.3) and append Row 15 (v1.4) to Record of change in Cover
+    for target_row in (14, 15):
+        for col_idx in range(2, 8):
+            src_cell = ws_cover.cell(13, col_idx)
+            dst_cell = ws_cover.cell(target_row, col_idx)
+            dst_cell.font = copy.copy(src_cell.font)
+            dst_cell.fill = copy.copy(src_cell.fill)
+            dst_cell.border = copy.copy(src_cell.border)
+            dst_cell.alignment = copy.copy(src_cell.alignment)
+            dst_cell.number_format = src_cell.number_format
+        ws_cover.row_dimensions[target_row].height = 120.0
 
-    ws_cover.row_dimensions[14].height = 120.0
-    ws_cover.cell(14, 2, exec_dt).number_format = "yyyy-mm-dd"
+    ws_cover.cell(14, 2, datetime.datetime(2026, 11, 30, 0, 0)).number_format = "yyyy-mm-dd"
     ws_cover.cell(14, 3, "v1.3").number_format = "@"
     ws_cover.cell(14, 4, "Đồng bộ đầy đủ 12 module BE (gồm Execution), Pha 0/1 E2E và 437 ca FE Vitest")
     ws_cover.cell(14, 5, "M")
     ws_cover.cell(
         14,
         6,
-        f"Mở rộng lên {len(modules_spec)} module ({len(all_bb)} ca tích hợp API BE gồm EXECUTION-BE, {len(system_rows)} ca hệ thống/audit probe, "
-        f"{len(fe_flat_cases)} ca UI Vitest đã chạy thực tế trên 8 nhóm màn hình và {len(live_rows)} ca live).",
+        "Mở rộng lên 21 module (209 ca tích hợp API BE gồm EXECUTION-BE, 5 ca hệ thống/audit probe, 437 ca UI Vitest đã chạy thực tế trên 8 nhóm màn hình và 7 ca live).",
     )
     ws_cover.cell(
         14,
         7,
-        f"{branch_rev}. JUnit (712 BE+Lab3), coverage, audit-probes và frontend-vitest.json (437 FE) trong outputs/backend-labs-latest.",
+        "feature/e2e-stabilization-and-workflow@c630712. JUnit (712 BE+Lab3), coverage, audit-probes và frontend-vitest.json (437 FE) trong outputs/backend-labs-latest.",
+    )
+
+    ws_cover.cell(15, 2, issue_dt).number_format = "yyyy-mm-dd"
+    ws_cover.cell(15, 3, "v1.4").number_format = "@"
+    ws_cover.cell(15, 4, "Đồng bộ SRS v1.2, Carbon Dark UI, 21 suite integration BE & 54 file FE Vitest")
+    ws_cover.cell(15, 5, "M")
+    ws_cover.cell(
+        15,
+        6,
+        f"Cập nhật {len(modules_spec)} module theo SRS v1.2 ({len(all_bb)} ca tích hợp API BE trên {be_suite_count} suite gồm test_artifact_cleanup_api, "
+        f"test_srs_cross_integration và test_srs_migration_0017; loại bỏ ca pre-v1.2 đã xóa; {len(system_rows)} ca hệ thống/audit probe; "
+        f"{len(fe_flat_cases)} ca UI Vitest trên {fe_file_count} file Carbon Dark UI & SRS v1.2 và {len(live_rows)} ca live).",
+    )
+    ref_rev = branch_rev if "feature/srs-v1-2-remediation" in branch_rev else f"feature/srs-v1-2-remediation ({branch_rev})"
+    ws_cover.cell(
+        15,
+        7,
+        f"{ref_rev} — SRS v1.2 & Carbon Dark UI updates. "
+        f"JUnit ({len(all_bb)} integration) và frontend-vitest.json ({len(fe_flat_cases)} FE / {fe_file_count} files) trong outputs/backend-labs-latest.",
     )
 
     # 2. Update Test case List sheet
     ws_list = wb["Test case List"]
     ws_list["D5"] = (
-        f"Backend: TestClient, SQLite tạm và fixture cô lập cho 12 module API ({len(all_bb)} ca tích hợp + {len(system_rows)} ca hệ thống/probe). "
-        f"Frontend: {len(fe_flat_cases)} ca Vitest (jsdom) đã chạy đạt across 39 file. {len(live_rows)} ca live cần dịch vụ thật được cô lập."
+        f"Backend: TestClient, SQLite tạm và fixture cô lập cho 12 module API ({len(all_bb)} ca tích hợp trên {be_suite_count} suite + {len(system_rows)} ca hệ thống/probe). "
+        f"Frontend: {len(fe_flat_cases)} ca Vitest (jsdom) đã chạy đạt trên {fe_file_count} file (Carbon Dark UI & SRS v1.2). {len(live_rows)} ca live cần dịch vụ thật được cô lập."
     )
     # Template style from row 11 for all rows
     tpl_styles = [
@@ -1831,13 +1886,13 @@ def main() -> int:
     fail_count = be_fail + fe_fail
     total_exec = pass_count + fail_count
 
-    ws_rep["C5"] = "TQL_LAB1_REPORT_v1.3"
-    ws_rep["H5"] = exec_dt
+    ws_rep["C5"] = "TQL_LAB1_REPORT_v1.4"
+    ws_rep["H5"] = issue_dt
     ws_rep["H5"].number_format = "yyyy-mm-dd"
     ws_rep["C6"] = (
         f"Tổng đã chạy: {total_exec} ca ({pass_count} Pass, {fail_count} Fail) — gồm Backend {be_pass + be_fail} ca "
-        f"({len(all_bb)} tích hợp S1–S7 + Execution, {len(health_cases)} health/system, {len(probes_data.get('probes', []))} probe audit) "
-        f"và Frontend Vitest {len(fe_flat_cases)} ca ({fe_pass} Pass, {fe_fail} Fail). "
+        f"({len(all_bb)} tích hợp S1–S7 + SRS v1.2 trên {be_suite_count} suite, {len(health_cases)} health/system, {len(probes_data.get('probes', []))} probe audit) "
+        f"và Frontend Vitest {len(fe_flat_cases)} ca trên {fe_file_count} file ({fe_pass} Pass, {fe_fail} Fail). "
         f"{len(live_rows)} ca dịch vụ thật/readiness chưa chạy. Tỷ lệ dưới đây là thực thi ca, không phải code coverage."
     )
 
@@ -1845,14 +1900,14 @@ def main() -> int:
         r = 10 + m["no"]
         ws_rep.row_dimensions[r].height = 28.0
         ws_rep.cell(r, 1, None).fill = FILL_WHITE
-        c_no = ws_rep.cell(r, 2, m["no"])
-        c_code = ws_rep.cell(r, 3, m["code"])
+        ws_rep.cell(r, 2, m["no"])
+        ws_rep.cell(r, 3, m["code"])
         s_name = m["sheet"]
-        c_pass = ws_rep.cell(r, 4, f"='{s_name}'!A6")
-        c_fail = ws_rep.cell(r, 5, f"='{s_name}'!B6")
-        c_untested = ws_rep.cell(r, 6, f"='{s_name}'!C6")
-        c_na = ws_rep.cell(r, 7, f"='{s_name}'!D6")
-        c_total = ws_rep.cell(r, 8, f"='{s_name}'!E6")
+        ws_rep.cell(r, 4, f"='{s_name}'!A6")
+        ws_rep.cell(r, 5, f"='{s_name}'!B6")
+        ws_rep.cell(r, 6, f"='{s_name}'!C6")
+        ws_rep.cell(r, 7, f"='{s_name}'!D6")
+        ws_rep.cell(r, 8, f"='{s_name}'!E6")
 
         for c_idx in range(2, 9):
             cell = ws_rep.cell(r, c_idx)
@@ -1967,8 +2022,8 @@ def main() -> int:
     ws_rep.cell(
         scope_row,
         2,
-        "Phạm vi đã triển khai và kiểm thử: toàn bộ 12 module backend S1–S7 (auth, projects, sources, datasets, ai_config, prompts, experiments, generation, execution, evaluation, reporting, audit). "
-        "Chạy Python không đáng tin cậy vẫn bị vô hiệu hóa theo chính sách bảo mật sandbox (fail-closed).",
+        "Phạm vi đã triển khai và kiểm thử (SRS v1.2): toàn bộ 12 module backend S1–S7 (auth, projects, sources, datasets, ai_config, prompts USER_CUSTOM [TBD-04 chưa duyệt], experiments CSV_ONLY, generation, execution, evaluation 10 chỉ số Phụ lục D, reporting, audit/outbox/retention) và 54 file Carbon Dark UI Vitest. "
+        "Chạy Python không đáng tin cậy vẫn bị vô hiệu hóa theo chính sách bảo mật sandbox (SANDBOX_DISABLED fail-closed).",
     )
     ws_rep.merge_cells(f"B{scope_row}:H{scope_row}")
 
@@ -1978,16 +2033,18 @@ def main() -> int:
 
     # Export machine-readable Lab 1 cases & module summary for Lab 3 report & verifier
     summary_payload = {
-        "document_code": "TQL_LAB1_BB_v1.3",
-        "report_code": "TQL_LAB1_REPORT_v1.3",
-        "issue_date": exec_dt.strftime("%Y-%m-%d"),
+        "document_code": "TQL_LAB1_BB_v1.4",
+        "report_code": "TQL_LAB1_REPORT_v1.4",
+        "issue_date": issue_dt.strftime("%Y-%m-%d"),
         "sheet_count": len(wb.sheetnames),
         "sheet_names": wb.sheetnames,
         "counts": {
             "integration_bb_cases": len(all_bb),
+            "integration_bb_suites": be_suite_count,
             "system_health_and_audit_cases": len(system_rows),
             "executed_backend_cases": be_pass + be_fail,
             "frontend_ui_cases": len(fe_flat_cases),
+            "frontend_ui_files": fe_file_count,
             "frontend_ui_pass": fe_pass,
             "frontend_ui_fail": fe_fail,
             "executed_pass": pass_count,

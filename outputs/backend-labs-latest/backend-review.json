@@ -3,7 +3,7 @@
   "modules": [
     {
       "name": "Auth: tài khoản và xác minh email",
-      "scope": "Đăng ký, kiểm tra đầu vào, xác minh email, gửi lại liên kết và khôi phục mật khẩu.",
+      "scope": "Đăng ký, kiểm tra đầu vào RFC email, xác minh email, gửi lại liên kết và khôi phục mật khẩu.",
       "endpoints": [
         {
           "method": "POST",
@@ -13,88 +13,94 @@
         },
         {
           "method": "POST",
+          "path": "/api/v1/auth/verify-email/resend",
+          "file": "backend/app/modules/auth/router.py",
+          "line": 56
+        },
+        {
+          "method": "POST",
           "path": "/api/v1/auth/verification/request",
           "file": "backend/app/modules/auth/router.py",
-          "line": 55
+          "line": 56
         },
         {
           "method": "POST",
           "path": "/api/v1/auth/verify",
           "file": "backend/app/modules/auth/router.py",
-          "line": 68
+          "line": 69
         },
         {
           "method": "POST",
           "path": "/api/v1/auth/login",
           "file": "backend/app/modules/auth/router.py",
-          "line": 78
+          "line": 79
         },
         {
           "method": "POST",
           "path": "/api/v1/auth/refresh",
           "file": "backend/app/modules/auth/router.py",
-          "line": 87
+          "line": 88
         },
         {
           "method": "POST",
           "path": "/api/v1/auth/logout",
           "file": "backend/app/modules/auth/router.py",
-          "line": 96
+          "line": 97
         },
         {
           "method": "GET",
           "path": "/api/v1/auth/me",
           "file": "backend/app/modules/auth/router.py",
-          "line": 102
+          "line": 103
         },
         {
           "method": "POST",
           "path": "/api/v1/auth/password/forgot",
           "file": "backend/app/modules/auth/router.py",
-          "line": 107
+          "line": 108
         },
         {
           "method": "POST",
           "path": "/api/v1/auth/password/reset",
           "file": "backend/app/modules/auth/router.py",
-          "line": 119
+          "line": 120
         }
       ],
       "unit_targets": [
         {
           "name": "invalid_input",
           "file": "backend/app/modules/auth/validation.py",
-          "line": 14
+          "line": 27
         },
         {
           "name": "email_error",
           "file": "backend/app/modules/auth/validation.py",
-          "line": 18
+          "line": 31
         },
         {
           "name": "password_error",
           "file": "backend/app/modules/auth/validation.py",
-          "line": 25
+          "line": 50
         },
         {
           "name": "normalize_email",
           "file": "backend/app/modules/auth/validation.py",
-          "line": 31
+          "line": 56
         },
         {
           "name": "validate_password",
           "file": "backend/app/modules/auth/validation.py",
-          "line": 39
+          "line": 64
         },
         {
           "name": "clean_display_name",
           "file": "backend/app/modules/auth/validation.py",
-          "line": 45
+          "line": 70
         },
         {
           "name": "validate_registration",
           "file": "backend/app/modules/auth/validation.py",
-          "line": 50
+          "line": 75
         },
         {
           "name": "AccountService.register",
@@ -104,32 +110,112 @@
         {
           "name": "AccountService.request_verification_email",
           "file": "backend/app/modules/auth/account_service.py",
-          "line": 49
+          "line": 46
         },
         {
           "name": "AccountService.request_password_reset_email",
           "file": "backend/app/modules/auth/account_service.py",
-          "line": 53
+          "line": 50
         },
         {
           "name": "AccountService.verify_email",
           "file": "backend/app/modules/auth/account_service.py",
-          "line": 57
+          "line": 54
         },
         {
           "name": "AccountService.reset_password",
           "file": "backend/app/modules/auth/account_service.py",
-          "line": 71
+          "line": 62
         },
         {
           "name": "AuthLinkService.send_verification",
           "file": "backend/app/modules/auth/link_service.py",
-          "line": 40
+          "line": 42
         },
         {
           "name": "AuthLinkService.send_password_reset",
           "file": "backend/app/modules/auth/link_service.py",
-          "line": 45
+          "line": 47
+        },
+        {
+          "name": "AuthRepository.email_exists",
+          "file": "backend/app/modules/auth/repository.py",
+          "line": 17
+        },
+        {
+          "name": "AuthRepository.add_user",
+          "file": "backend/app/modules/auth/repository.py",
+          "line": 20
+        },
+        {
+          "name": "AuthRepository.add_session",
+          "file": "backend/app/modules/auth/repository.py",
+          "line": 24
+        },
+        {
+          "name": "AuthRepository.add_token",
+          "file": "backend/app/modules/auth/repository.py",
+          "line": 27
+        },
+        {
+          "name": "AuthRepository.record_delivery_failure",
+          "file": "backend/app/modules/auth/repository.py",
+          "line": 31
+        },
+        {
+          "name": "AuthRepository.last_delivery_failure",
+          "file": "backend/app/modules/auth/repository.py",
+          "line": 36
+        },
+        {
+          "name": "AuthRepository.user_by_email",
+          "file": "backend/app/modules/auth/repository.py",
+          "line": 44
+        },
+        {
+          "name": "AuthRepository.user_by_id",
+          "file": "backend/app/modules/auth/repository.py",
+          "line": 50
+        },
+        {
+          "name": "AuthRepository.token",
+          "file": "backend/app/modules/auth/repository.py",
+          "line": 56
+        },
+        {
+          "name": "AuthRepository.session_by_access",
+          "file": "backend/app/modules/auth/repository.py",
+          "line": 62
+        },
+        {
+          "name": "AuthRepository.session_by_refresh",
+          "file": "backend/app/modules/auth/repository.py",
+          "line": 68
+        },
+        {
+          "name": "AuthRepository.revoke_session",
+          "file": "backend/app/modules/auth/repository.py",
+          "line": 74
+        },
+        {
+          "name": "AuthRepository.revoke_user_sessions",
+          "file": "backend/app/modules/auth/repository.py",
+          "line": 92
+        },
+        {
+          "name": "AuthRepository.claim_token",
+          "file": "backend/app/modules/auth/repository.py",
+          "line": 99
+        },
+        {
+          "name": "AuthRepository.consume_user_tokens",
+          "file": "backend/app/modules/auth/repository.py",
+          "line": 107
+        },
+        {
+          "name": "AuthRepository.cleanup_expired",
+          "file": "backend/app/modules/auth/repository.py",
+          "line": 117
         }
       ],
       "test_files": [
@@ -147,33 +233,33 @@
     },
     {
       "name": "Auth: phiên, quyền và mật mã",
-      "scope": "Access token 15 phút; refresh token 1 ngày; rotate, revoke và auth_epoch. PBKDF2-SHA256, token ngẫu nhiên và lưu hash.",
+      "scope": "Access token 1 giờ (3600s); refresh token 1 ngày; rotate, revoke và auth_epoch. PBKDF2-SHA256, token ngẫu nhiên và lưu hash.",
       "endpoints": [],
       "unit_targets": [
         {
           "name": "SessionService.login",
           "file": "backend/app/modules/auth/session_service.py",
-          "line": 43
+          "line": 44
         },
         {
           "name": "SessionService.refresh",
           "file": "backend/app/modules/auth/session_service.py",
-          "line": 64
+          "line": 65
         },
         {
           "name": "SessionService.current_user",
           "file": "backend/app/modules/auth/session_service.py",
-          "line": 81
+          "line": 84
         },
         {
           "name": "SessionService.logout",
           "file": "backend/app/modules/auth/session_service.py",
-          "line": 89
+          "line": 92
         },
         {
           "name": "SessionService.cleanup_expired",
           "file": "backend/app/modules/auth/session_service.py",
-          "line": 98
+          "line": 113
         },
         {
           "name": "hash_password",
@@ -264,6 +350,36 @@
       ],
       "unit_targets": [
         {
+          "name": "invalid_input",
+          "file": "backend/app/modules/projects/validation.py",
+          "line": 16
+        },
+        {
+          "name": "project_not_found",
+          "file": "backend/app/modules/projects/validation.py",
+          "line": 20
+        },
+        {
+          "name": "name_error",
+          "file": "backend/app/modules/projects/validation.py",
+          "line": 25
+        },
+        {
+          "name": "description_error",
+          "file": "backend/app/modules/projects/validation.py",
+          "line": 31
+        },
+        {
+          "name": "clean_metadata",
+          "file": "backend/app/modules/projects/validation.py",
+          "line": 37
+        },
+        {
+          "name": "clean_search",
+          "file": "backend/app/modules/projects/validation.py",
+          "line": 50
+        },
+        {
           "name": "ProjectSummary.of",
           "file": "backend/app/modules/projects/service.py",
           "line": 42
@@ -276,109 +392,177 @@
         {
           "name": "ProjectService.list_owned",
           "file": "backend/app/modules/projects/service.py",
-          "line": 80
+          "line": 78
         },
         {
           "name": "ProjectService.get",
           "file": "backend/app/modules/projects/service.py",
-          "line": 104
+          "line": 102
         },
         {
           "name": "ProjectService.get_owned",
           "file": "backend/app/modules/projects/service.py",
-          "line": 107
+          "line": 105
         },
         {
           "name": "ProjectService.update",
           "file": "backend/app/modules/projects/service.py",
-          "line": 114
+          "line": 112
         },
         {
           "name": "ProjectService.patch",
           "file": "backend/app/modules/projects/service.py",
-          "line": 120
+          "line": 118
         },
         {
           "name": "ProjectService.history",
           "file": "backend/app/modules/projects/service.py",
-          "line": 171
+          "line": 169
+        },
+        {
+          "name": "ProjectRepository.add_project",
+          "file": "backend/app/modules/projects/repository.py",
+          "line": 42
+        },
+        {
+          "name": "ProjectRepository.add_history",
+          "file": "backend/app/modules/projects/repository.py",
+          "line": 47
+        },
+        {
+          "name": "ProjectRepository.list_owned",
+          "file": "backend/app/modules/projects/repository.py",
+          "line": 50
+        },
+        {
+          "name": "ProjectRepository.count_owned",
+          "file": "backend/app/modules/projects/repository.py",
+          "line": 76
+        },
+        {
+          "name": "ProjectRepository.get",
+          "file": "backend/app/modules/projects/repository.py",
+          "line": 80
+        },
+        {
+          "name": "ProjectRepository.history",
+          "file": "backend/app/modules/projects/repository.py",
+          "line": 84
         }
       ],
       "test_files": [
         "backend/tests/integration/test_projects_api.py",
         "backend/tests/integration/test_project_edit_frozen_snapshots.py",
-        "backend/tests/unit/test_project_service.py"
+        "backend/tests/unit/test_project_service.py",
+        "backend/tests/unit/test_project_validation.py",
+        "backend/tests/unit/test_project_audit.py",
+        "backend/tests/unit/test_project_experiment_list.py"
       ],
       "limitations": [
-        "Chưa có API xóa project.",
-        "Một số HTTPException trong projects/router.py vẫn trả detail dạng chuỗi (xem BE-02)."
+        "Chưa có endpoint xóa project; UC-13 hỗ trợ xóa run result (DELETE /reports/runs/{run_id}) kèm cascade và artifact_cleanup_outbox.",
+        "Toàn bộ lỗi projects/router.py đã chuẩn hóa AppError {code, message, fields}."
       ]
     },
     {
       "name": "Python source",
-      "scope": "Nhận JSON/raw bytes, UTF-8, tối đa 1 MiB; kiểm tra AST và policy tĩnh, nhận diện hàm, SHA-256 và phiên bản bất biến.",
+      "scope": "Nhận JSON/raw bytes, UTF-8, tối đa 1 MiB và giới hạn 500 hàm AST; kiểm tra AST và policy tĩnh, nhận diện hàm, SHA-256 và phiên bản bất biến.",
       "endpoints": [
         {
           "method": "POST",
           "path": "/api/v1/projects/{project_id}/sources",
           "file": "backend/app/modules/sources/router.py",
-          "line": 76
+          "line": 101
         },
         {
           "method": "GET",
           "path": "/api/v1/projects/{project_id}/sources",
           "file": "backend/app/modules/sources/router.py",
-          "line": 93
+          "line": 115
         },
         {
           "method": "POST",
           "path": "/api/v1/projects/{project_id}/sources/{source_id}/versions",
           "file": "backend/app/modules/sources/router.py",
-          "line": 105
+          "line": 127
         },
         {
           "method": "GET",
           "path": "/api/v1/projects/{project_id}/sources/{source_id}/versions",
           "file": "backend/app/modules/sources/router.py",
-          "line": 123
+          "line": 142
         },
         {
           "method": "GET",
           "path": "/api/v1/projects/{project_id}/sources/{source_id}/versions/{revision}",
           "file": "backend/app/modules/sources/router.py",
-          "line": 136
+          "line": 155
         }
       ],
       "unit_targets": [
         {
           "name": "inspect_python",
           "file": "backend/app/modules/sources/policy.py",
-          "line": 36
+          "line": 93
         },
         {
           "name": "SourceService.create",
           "file": "backend/app/modules/sources/service.py",
-          "line": 30
+          "line": 44
         },
         {
           "name": "SourceService.add_version",
           "file": "backend/app/modules/sources/service.py",
-          "line": 59
+          "line": 73
         },
         {
           "name": "SourceService.list_owned",
           "file": "backend/app/modules/sources/service.py",
-          "line": 87
+          "line": 103
         },
         {
           "name": "SourceService.list_versions",
           "file": "backend/app/modules/sources/service.py",
-          "line": 92
+          "line": 108
         },
         {
           "name": "SourceService.get",
           "file": "backend/app/modules/sources/service.py",
-          "line": 99
+          "line": 115
+        },
+        {
+          "name": "SourceRepository.add_source",
+          "file": "backend/app/modules/sources/repository.py",
+          "line": 14
+        },
+        {
+          "name": "SourceRepository.add_version",
+          "file": "backend/app/modules/sources/repository.py",
+          "line": 19
+        },
+        {
+          "name": "SourceRepository.owned_project_exists",
+          "file": "backend/app/modules/sources/repository.py",
+          "line": 22
+        },
+        {
+          "name": "SourceRepository.source",
+          "file": "backend/app/modules/sources/repository.py",
+          "line": 30
+        },
+        {
+          "name": "SourceRepository.list_owned",
+          "file": "backend/app/modules/sources/repository.py",
+          "line": 49
+        },
+        {
+          "name": "SourceRepository.version",
+          "file": "backend/app/modules/sources/repository.py",
+          "line": 59
+        },
+        {
+          "name": "SourceRepository.versions",
+          "file": "backend/app/modules/sources/repository.py",
+          "line": 66
         }
       ],
       "test_files": [
@@ -394,36 +578,41 @@
     },
     {
       "name": "CSV import và mapping (#25)",
-      "scope": "Preview/import raw CSV; strict UTF-8/BOM, comma/semicolon, quoted/multiline cells, số dòng vật lý, giới hạn 25 MiB/10.000 dòng/256 cột và mapping canonical.",
+      "scope": "Preview/import raw CSV; strict UTF-8/BOM, comma/semicolon, quoted/multiline cells, số dòng vật lý, giới hạn 20 MiB (CSV_MAX_REQUEST_BYTES)/10.000 dòng/256 cột và mapping canonical.",
       "endpoints": [
         {
           "method": "POST",
           "path": "/api/v1/projects/{project_id}/datasets/preview",
           "file": "backend/app/modules/datasets/router.py",
-          "line": 92
+          "line": 98
         },
         {
           "method": "POST",
           "path": "/api/v1/projects/{project_id}/datasets/import",
           "file": "backend/app/modules/datasets/router.py",
-          "line": 117
+          "line": 123
         }
       ],
       "unit_targets": [
         {
           "name": "parse_csv",
           "file": "backend/app/modules/datasets/csv_import.py",
-          "line": 63
+          "line": 64
         },
         {
           "name": "decode_mapping",
           "file": "backend/app/modules/datasets/csv_import.py",
-          "line": 112
+          "line": 114
+        },
+        {
+          "name": "map_csv",
+          "file": "backend/app/modules/datasets/csv_import.py",
+          "line": 156
         },
         {
           "name": "map_rows",
           "file": "backend/app/modules/datasets/csv_import.py",
-          "line": 131
+          "line": 194
         }
       ],
       "test_files": [
@@ -438,90 +627,120 @@
     },
     {
       "name": "Dataset rows, selection và reference (#26)",
-      "scope": "Kiểm tra canonical rows, giữ dòng lỗi, trạng thái valid/invalid/preview_only; immutable snapshot, lựa chọn dòng và liên kết phiên bản Python thuộc cùng project.",
+      "scope": "Kiểm tra canonical rows, giữ dòng lỗi, chặn lone surrogate UTF-8, trạng thái valid/invalid/preview_only; immutable snapshot, lựa chọn dòng và hỗ trợ CSV_ONLY hoặc tham chiếu Python cùng project.",
       "endpoints": [
         {
           "method": "POST",
           "path": "/api/v1/projects/{project_id}/datasets",
           "file": "backend/app/modules/datasets/router.py",
-          "line": 137
+          "line": 147
         },
         {
           "method": "GET",
           "path": "/api/v1/projects/{project_id}/datasets",
           "file": "backend/app/modules/datasets/router.py",
-          "line": 154
+          "line": 166
         },
         {
           "method": "GET",
           "path": "/api/v1/projects/{project_id}/datasets/{dataset_id}",
           "file": "backend/app/modules/datasets/router.py",
-          "line": 166
+          "line": 178
         },
         {
           "method": "GET",
           "path": "/api/v1/projects/{project_id}/datasets/{dataset_id}/versions/{revision}",
           "file": "backend/app/modules/datasets/router.py",
-          "line": 179
+          "line": 191
         },
         {
           "method": "POST",
           "path": "/api/v1/projects/{project_id}/datasets/{dataset_id}/selection",
           "file": "backend/app/modules/datasets/router.py",
-          "line": 193
+          "line": 205
         },
         {
           "method": "POST",
           "path": "/api/v1/projects/{project_id}/datasets/{dataset_id}/reference",
           "file": "backend/app/modules/datasets/router.py",
-          "line": 210
+          "line": 222
         }
       ],
       "unit_targets": [
         {
           "name": "_strict_json",
           "file": "backend/app/modules/datasets/service.py",
-          "line": 24
+          "line": 92
         },
         {
           "name": "validate_rows",
           "file": "backend/app/modules/datasets/service.py",
-          "line": 46
+          "line": 106
         },
         {
           "name": "DatasetService.preview_csv",
           "file": "backend/app/modules/datasets/service.py",
-          "line": 156
+          "line": 244
         },
         {
           "name": "DatasetService.import_csv",
           "file": "backend/app/modules/datasets/service.py",
-          "line": 164
+          "line": 252
         },
         {
           "name": "DatasetService.create",
           "file": "backend/app/modules/datasets/service.py",
-          "line": 171
+          "line": 264
         },
         {
           "name": "DatasetService.get",
           "file": "backend/app/modules/datasets/service.py",
-          "line": 193
+          "line": 310
         },
         {
           "name": "DatasetService.list_owned",
           "file": "backend/app/modules/datasets/service.py",
-          "line": 197
+          "line": 314
         },
         {
           "name": "DatasetService.select",
           "file": "backend/app/modules/datasets/service.py",
-          "line": 213
+          "line": 340
         },
         {
           "name": "DatasetService.link_reference",
           "file": "backend/app/modules/datasets/service.py",
-          "line": 229
+          "line": 356
+        },
+        {
+          "name": "DatasetRepository.add_dataset",
+          "file": "backend/app/modules/datasets/repository.py",
+          "line": 14
+        },
+        {
+          "name": "DatasetRepository.add_version",
+          "file": "backend/app/modules/datasets/repository.py",
+          "line": 19
+        },
+        {
+          "name": "DatasetRepository.owned_project_exists",
+          "file": "backend/app/modules/datasets/repository.py",
+          "line": 22
+        },
+        {
+          "name": "DatasetRepository.dataset",
+          "file": "backend/app/modules/datasets/repository.py",
+          "line": 27
+        },
+        {
+          "name": "DatasetRepository.version",
+          "file": "backend/app/modules/datasets/repository.py",
+          "line": 35
+        },
+        {
+          "name": "DatasetRepository.list_owned",
+          "file": "backend/app/modules/datasets/repository.py",
+          "line": 41
         }
       ],
       "test_files": [
@@ -532,7 +751,7 @@
       ],
       "limitations": [
         "runtime_status luôn N/A; execution_enabled luôn false.",
-        "Inner JSON lone surrogate chưa được chặn trước khi serialize JSONResponse; xem finding BE-04 và AUD-CSV-01."
+        "Lone surrogate trong JSON lồng đã được _assert_valid_utf8_tree chặn trước khi serialize JSONResponse (AUD-CSV-01)."
       ]
     },
     {
@@ -579,67 +798,182 @@
         {
           "name": "AIConfigService.list_configured",
           "file": "backend/app/modules/ai_config/service.py",
-          "line": 76
+          "line": 78
         },
         {
           "name": "AIConfigService.upsert_credential",
           "file": "backend/app/modules/ai_config/service.py",
-          "line": 83
+          "line": 85
         },
         {
           "name": "AIConfigService.rotate_encryption",
           "file": "backend/app/modules/ai_config/service.py",
-          "line": 141
+          "line": 144
         },
         {
           "name": "AIConfigService.delete_credential",
           "file": "backend/app/modules/ai_config/service.py",
-          "line": 162
+          "line": 165
         },
         {
           "name": "AIConfigService.get_credential_metadata",
           "file": "backend/app/modules/ai_config/service.py",
-          "line": 174
+          "line": 177
         },
         {
           "name": "AIConfigService.resolve_api_key",
           "file": "backend/app/modules/ai_config/service.py",
-          "line": 190
+          "line": 195
+        },
+        {
+          "name": "AIConfigRepository.list_by_project",
+          "file": "backend/app/modules/ai_config/repository.py",
+          "line": 16
+        },
+        {
+          "name": "AIConfigRepository.get_by_provider",
+          "file": "backend/app/modules/ai_config/repository.py",
+          "line": 24
+        },
+        {
+          "name": "AIConfigRepository.lock_credential",
+          "file": "backend/app/modules/ai_config/repository.py",
+          "line": 31
+        },
+        {
+          "name": "AIConfigRepository.add",
+          "file": "backend/app/modules/ai_config/repository.py",
+          "line": 50
+        },
+        {
+          "name": "AIConfigRepository.delete",
+          "file": "backend/app/modules/ai_config/repository.py",
+          "line": 53
         },
         {
           "name": "mask_secret",
           "file": "backend/app/core/security.py",
-          "line": 34
+          "line": 35
         },
         {
           "name": "get_credential_vault",
           "file": "backend/app/core/security.py",
-          "line": 127
+          "line": 142
         },
         {
           "name": "CredentialVault.active_key_id",
           "file": "backend/app/core/security.py",
-          "line": 79
+          "line": 80
         },
         {
           "name": "CredentialVault.encrypt",
           "file": "backend/app/core/security.py",
-          "line": 82
+          "line": 83
         },
         {
           "name": "CredentialVault.decrypt",
           "file": "backend/app/core/security.py",
-          "line": 93
+          "line": 96
         },
         {
           "name": "CredentialVault.needs_rotation",
           "file": "backend/app/core/security.py",
-          "line": 103
+          "line": 108
         },
         {
           "name": "CredentialVault.rotate",
           "file": "backend/app/core/security.py",
-          "line": 107
+          "line": 112
+        },
+        {
+          "name": "parse_provider_id",
+          "file": "backend/app/infrastructure/llm/base.py",
+          "line": 42
+        },
+        {
+          "name": "validate_model_id",
+          "file": "backend/app/infrastructure/llm/base.py",
+          "line": 54
+        },
+        {
+          "name": "require_non_empty_secret",
+          "file": "backend/app/infrastructure/llm/base.py",
+          "line": 71
+        },
+        {
+          "name": "strict_int",
+          "file": "backend/app/infrastructure/llm/base.py",
+          "line": 82
+        },
+        {
+          "name": "parse_retry_after",
+          "file": "backend/app/infrastructure/llm/base.py",
+          "line": 131
+        },
+        {
+          "name": "execute_json_post",
+          "file": "backend/app/infrastructure/llm/base.py",
+          "line": 155
+        },
+        {
+          "name": "parse_openai_chat_response",
+          "file": "backend/app/infrastructure/llm/base.py",
+          "line": 205
+        },
+        {
+          "name": "ProviderAdapter.provider_id",
+          "file": "backend/app/infrastructure/llm/base.py",
+          "line": 150
+        },
+        {
+          "name": "ProviderAdapter.generate",
+          "file": "backend/app/infrastructure/llm/base.py",
+          "line": 152
+        },
+        {
+          "name": "GroqAdapter.provider_id",
+          "file": "backend/app/infrastructure/llm/groq.py",
+          "line": 32
+        },
+        {
+          "name": "GroqAdapter.generate",
+          "file": "backend/app/infrastructure/llm/groq.py",
+          "line": 35
+        },
+        {
+          "name": "GeminiAdapter.provider_id",
+          "file": "backend/app/infrastructure/llm/gemini.py",
+          "line": 34
+        },
+        {
+          "name": "GeminiAdapter.generate",
+          "file": "backend/app/infrastructure/llm/gemini.py",
+          "line": 37
+        },
+        {
+          "name": "OpenRouterAdapter.provider_id",
+          "file": "backend/app/infrastructure/llm/openrouter.py",
+          "line": 36
+        },
+        {
+          "name": "OpenRouterAdapter.generate",
+          "file": "backend/app/infrastructure/llm/openrouter.py",
+          "line": 39
+        },
+        {
+          "name": "MockLLMAdapter.provider_id",
+          "file": "backend/app/infrastructure/llm/mock.py",
+          "line": 80
+        },
+        {
+          "name": "MockLLMAdapter.build_registry",
+          "file": "backend/app/infrastructure/llm/mock.py",
+          "line": 84
+        },
+        {
+          "name": "MockLLMAdapter.generate",
+          "file": "backend/app/infrastructure/llm/mock.py",
+          "line": 92
         }
       ],
       "test_files": [
@@ -655,7 +989,7 @@
     },
     {
       "name": "Prompts và SafePromptRenderer (S3)",
-      "scope": "Quản lý prompt chiến lược L1–L5 do người dùng cấu hình, phiên bản hóa SHA-256, trích xuất biến và chống format-string traversal.",
+      "scope": "Quản lý prompt chiến lược L1–L5 do người dùng cấu hình (USER_CUSTOM), canonical output_schema gate (pytest-module/v1), readiness/finalize bundle, chặn secret trước khi lưu và chống format-string traversal.",
       "endpoints": [
         {
           "method": "GET",
@@ -702,94 +1036,175 @@
       ],
       "unit_targets": [
         {
+          "name": "validate_schema_version",
+          "file": "backend/app/modules/prompts/protocol.py",
+          "line": 22
+        },
+        {
+          "name": "canonical_json",
+          "file": "backend/app/modules/prompts/protocol.py",
+          "line": 28
+        },
+        {
+          "name": "validate_output_schema",
+          "file": "backend/app/modules/prompts/protocol.py",
+          "line": 125
+        },
+        {
+          "name": "canonicalize_output_schema",
+          "file": "backend/app/modules/prompts/protocol.py",
+          "line": 142
+        },
+        {
+          "name": "resolve_user_protocol",
+          "file": "backend/app/modules/prompts/protocol.py",
+          "line": 157
+        },
+        {
+          "name": "protocol_key",
+          "file": "backend/app/modules/prompts/protocol.py",
+          "line": 180
+        },
+        {
+          "name": "require_consistent_protocol",
+          "file": "backend/app/modules/prompts/protocol.py",
+          "line": 189
+        },
+        {
+          "name": "scrub_text",
+          "file": "backend/app/modules/prompts/renderer.py",
+          "line": 19
+        },
+        {
+          "name": "reject_prompt_secrets",
+          "file": "backend/app/modules/prompts/renderer.py",
+          "line": 27
+        },
+        {
           "name": "normalize_newlines",
           "file": "backend/app/modules/prompts/renderer.py",
-          "line": 26
+          "line": 52
         },
         {
           "name": "extract_template_variables",
           "file": "backend/app/modules/prompts/renderer.py",
-          "line": 67
+          "line": 93
         },
         {
           "name": "compute_template_sha256",
           "file": "backend/app/modules/prompts/renderer.py",
-          "line": 81
+          "line": 107
         },
         {
           "name": "SafePromptRenderer.render",
           "file": "backend/app/modules/prompts/renderer.py",
-          "line": 120
+          "line": 146
         },
         {
           "name": "parse_strategy_code",
           "file": "backend/app/modules/prompts/service.py",
-          "line": 40
+          "line": 48
         },
         {
           "name": "PromptRegistryService.ensure_default_strategies",
           "file": "backend/app/modules/prompts/service.py",
-          "line": 64
+          "line": 72
         },
         {
           "name": "PromptRegistryService.list_strategies",
           "file": "backend/app/modules/prompts/service.py",
-          "line": 131
+          "line": 156
         },
         {
           "name": "PromptRegistryService.get_readiness",
           "file": "backend/app/modules/prompts/service.py",
-          "line": 137
+          "line": 162
         },
         {
           "name": "PromptRegistryService.finalize_bundle",
           "file": "backend/app/modules/prompts/service.py",
-          "line": 158
+          "line": 181
         },
         {
           "name": "PromptRegistryService.list_versions",
           "file": "backend/app/modules/prompts/service.py",
-          "line": 266
+          "line": 304
         },
         {
           "name": "PromptRegistryService.create_version",
           "file": "backend/app/modules/prompts/service.py",
-          "line": 277
+          "line": 315
         },
         {
           "name": "PromptRegistryService.approve_version",
           "file": "backend/app/modules/prompts/service.py",
-          "line": 326
+          "line": 373
         },
         {
           "name": "PromptRegistryService.require_approved_version",
           "file": "backend/app/modules/prompts/service.py",
-          "line": 361
+          "line": 415
         },
         {
           "name": "PromptRegistryService.render_approved_domain",
           "file": "backend/app/modules/prompts/service.py",
-          "line": 379
+          "line": 430
         },
         {
           "name": "PromptRegistryService.render_approved",
           "file": "backend/app/modules/prompts/service.py",
-          "line": 397
+          "line": 460
+        },
+        {
+          "name": "PromptRepository.list_templates",
+          "file": "backend/app/modules/prompts/repository.py",
+          "line": 15
+        },
+        {
+          "name": "PromptRepository.get_template_by_strategy",
+          "file": "backend/app/modules/prompts/repository.py",
+          "line": 23
+        },
+        {
+          "name": "PromptRepository.add_template",
+          "file": "backend/app/modules/prompts/repository.py",
+          "line": 43
+        },
+        {
+          "name": "PromptRepository.list_versions",
+          "file": "backend/app/modules/prompts/repository.py",
+          "line": 46
+        },
+        {
+          "name": "PromptRepository.get_version",
+          "file": "backend/app/modules/prompts/repository.py",
+          "line": 54
+        },
+        {
+          "name": "PromptRepository.get_approved_version",
+          "file": "backend/app/modules/prompts/repository.py",
+          "line": 61
+        },
+        {
+          "name": "PromptRepository.add_version",
+          "file": "backend/app/modules/prompts/repository.py",
+          "line": 68
         }
       ],
       "test_files": [
         "backend/tests/integration/test_prompts_api.py",
         "backend/tests/integration/test_sprint3_e2e_edge_cases.py",
         "backend/tests/unit/test_prompt_renderer.py",
+        "backend/tests/unit/test_srs_foundation.py",
         "Lab3_AuthService_Automation.py"
       ],
       "limitations": [
-        "TBD-04 chưa được duyệt; hệ thống không tự cài sẵn nội dung template chính thức L1–L5."
+        "TBD-04 chưa được duyệt (tbd04_official_approved=false); hệ thống không tự cài sẵn nội dung template chính thức L1–L5."
       ]
     },
     {
       "name": "Experiments và immutable snapshots (S3)",
-      "scope": "Chuẩn hóa cấu hình thí nghiệm, giới hạn 1.000 lượt chạy (EXPERIMENT_RUN_LIMIT), đóng băng snapshot bất biến (source, dataset, prompt, model).",
+      "scope": "Chuẩn hóa cấu hình thí nghiệm (PYTHON_SOURCE, PYTHON_AND_CSV, CSV_ONLY với source_id=null), giới hạn 500 hàm/1.000 lượt chạy (EXPERIMENT_RUN_LIMIT) và đóng băng snapshot bất biến.",
       "endpoints": [
         {
           "method": "POST",
@@ -844,64 +1259,151 @@
         {
           "name": "extract_ast_function_map",
           "file": "backend/app/modules/experiments/validation.py",
-          "line": 33
+          "line": 38
         },
         {
           "name": "normalize_experiment_config",
           "file": "backend/app/modules/experiments/validation.py",
-          "line": 61
+          "line": 67
+        },
+        {
+          "name": "resolve_selected_rows",
+          "file": "backend/app/modules/experiments/validation.py",
+          "line": 172
+        },
+        {
+          "name": "frozen_target_key",
+          "file": "backend/app/modules/experiments/frozen.py",
+          "line": 27
+        },
+        {
+          "name": "target_key_from_row",
+          "file": "backend/app/modules/experiments/frozen.py",
+          "line": 37
+        },
+        {
+          "name": "derive_experiment_input_mode",
+          "file": "backend/app/modules/experiments/frozen.py",
+          "line": 50
+        },
+        {
+          "name": "compute_snapshot_hash",
+          "file": "backend/app/modules/experiments/frozen.py",
+          "line": 86
+        },
+        {
+          "name": "verify_snapshot_hash",
+          "file": "backend/app/modules/experiments/frozen.py",
+          "line": 137
+        },
+        {
+          "name": "render_target_prompt",
+          "file": "backend/app/modules/experiments/frozen.py",
+          "line": 155
         },
         {
           "name": "derive_experiment_status",
           "file": "backend/app/modules/experiments/service.py",
-          "line": 62
+          "line": 69
         },
         {
           "name": "ExperimentService.validate_config",
           "file": "backend/app/modules/experiments/service.py",
-          "line": 258
+          "line": 265
         },
         {
           "name": "ExperimentService.create",
           "file": "backend/app/modules/experiments/service.py",
-          "line": 289
+          "line": 302
         },
         {
           "name": "ExperimentService.list_experiments",
           "file": "backend/app/modules/experiments/service.py",
-          "line": 314
+          "line": 327
         },
         {
           "name": "ExperimentService.get_experiment",
           "file": "backend/app/modules/experiments/service.py",
-          "line": 359
+          "line": 372
         },
         {
           "name": "ExperimentService.patch_experiment",
           "file": "backend/app/modules/experiments/service.py",
-          "line": 368
+          "line": 381
         },
         {
           "name": "ExperimentService.freeze_snapshot",
           "file": "backend/app/modules/experiments/service.py",
-          "line": 396
+          "line": 409
         },
         {
           "name": "ExperimentService.list_snapshots",
           "file": "backend/app/modules/experiments/service.py",
-          "line": 597
+          "line": 595
         },
         {
           "name": "ExperimentService.get_snapshot",
           "file": "backend/app/modules/experiments/service.py",
-          "line": 606
+          "line": 604
+        },
+        {
+          "name": "ExperimentRepository.list_by_project",
+          "file": "backend/app/modules/experiments/repository.py",
+          "line": 17
+        },
+        {
+          "name": "ExperimentRepository.run_counts",
+          "file": "backend/app/modules/experiments/repository.py",
+          "line": 25
+        },
+        {
+          "name": "ExperimentRepository.job_statuses",
+          "file": "backend/app/modules/experiments/repository.py",
+          "line": 50
+        },
+        {
+          "name": "ExperimentRepository.get_experiment",
+          "file": "backend/app/modules/experiments/repository.py",
+          "line": 63
+        },
+        {
+          "name": "ExperimentRepository.add_experiment",
+          "file": "backend/app/modules/experiments/repository.py",
+          "line": 81
+        },
+        {
+          "name": "ExperimentRepository.add_snapshot",
+          "file": "backend/app/modules/experiments/repository.py",
+          "line": 84
+        },
+        {
+          "name": "ExperimentRepository.add_snapshot_runs",
+          "file": "backend/app/modules/experiments/repository.py",
+          "line": 87
+        },
+        {
+          "name": "ExperimentRepository.list_snapshots",
+          "file": "backend/app/modules/experiments/repository.py",
+          "line": 90
+        },
+        {
+          "name": "ExperimentRepository.get_snapshot",
+          "file": "backend/app/modules/experiments/repository.py",
+          "line": 98
+        },
+        {
+          "name": "ExperimentRepository.list_runs",
+          "file": "backend/app/modules/experiments/repository.py",
+          "line": 107
         }
       ],
       "test_files": [
         "backend/tests/integration/test_experiments_api.py",
         "backend/tests/integration/test_project_edit_frozen_snapshots.py",
         "backend/tests/integration/test_sprint3_e2e_edge_cases.py",
+        "backend/tests/integration/test_srs_cross_integration.py",
         "backend/tests/unit/test_experiment_validation.py",
+        "backend/tests/unit/test_srs_foundation.py",
         "Lab3_AuthService_Automation.py"
       ],
       "limitations": [
@@ -910,7 +1412,7 @@
     },
     {
       "name": "Generation, retry, cancel và idempotency (S4)",
-      "scope": "Sinh mã kiểm thử theo lô từ snapshot, khóa idempotency, trích xuất khối mã Python, retry có kiểm soát và hủy job.",
+      "scope": "Sinh mã kiểm thử theo lô từ snapshot, khóa idempotency, GenerationAttempt (PREPARED/SENDING/SENT/NOT_SENT/UNKNOWN), cooldown PAUSED theo Retry-After, kiểm định artifact tĩnh và hủy job.",
       "endpoints": [
         {
           "method": "GET",
@@ -939,40 +1441,252 @@
       ],
       "unit_targets": [
         {
+          "name": "static_collect",
+          "file": "backend/app/modules/generation/artifacts.py",
+          "line": 80
+        },
+        {
+          "name": "check_generated_output",
+          "file": "backend/app/modules/generation/artifacts.py",
+          "line": 107
+        },
+        {
+          "name": "ArtifactCheck.parsed",
+          "file": "backend/app/modules/generation/artifacts.py",
+          "line": 58
+        },
+        {
+          "name": "ArtifactCheck.eligible",
+          "file": "backend/app/modules/generation/artifacts.py",
+          "line": 62
+        },
+        {
+          "name": "ArtifactCheck.to_json",
+          "file": "backend/app/modules/generation/artifacts.py",
+          "line": 66
+        },
+        {
+          "name": "ProviderCooldown.key",
+          "file": "backend/app/modules/generation/cooldown.py",
+          "line": 30
+        },
+        {
+          "name": "ProviderCooldown.remaining",
+          "file": "backend/app/modules/generation/cooldown.py",
+          "line": 34
+        },
+        {
+          "name": "ProviderCooldown.pause",
+          "file": "backend/app/modules/generation/cooldown.py",
+          "line": 48
+        },
+        {
+          "name": "classify_run_error",
+          "file": "backend/app/modules/generation/errors.py",
+          "line": 79
+        },
+        {
+          "name": "RunErrorClass.is_timeout",
+          "file": "backend/app/modules/generation/errors.py",
+          "line": 63
+        },
+        {
           "name": "TransientGenerationError.countdown",
           "file": "backend/app/modules/generation/service.py",
-          "line": 87
+          "line": 93
         },
         {
           "name": "GenerationService.get_run_artifacts",
           "file": "backend/app/modules/generation/service.py",
-          "line": 187
+          "line": 238
         },
         {
           "name": "GenerationService.get_dashboard",
           "file": "backend/app/modules/generation/service.py",
-          "line": 222
+          "line": 278
         },
         {
           "name": "GenerationService.start_generation",
           "file": "backend/app/modules/generation/service.py",
-          "line": 266
+          "line": 318
         },
         {
           "name": "GenerationService.cancel_job",
           "file": "backend/app/modules/generation/service.py",
-          "line": 465
+          "line": 508
         },
         {
           "name": "GenerationExecutionService.execute_job",
           "file": "backend/app/modules/generation/service.py",
-          "line": 659
+          "line": 968
+        },
+        {
+          "name": "GenerationRepository.is_sqlite",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 28
+        },
+        {
+          "name": "GenerationRepository.commit",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 31
+        },
+        {
+          "name": "GenerationRepository.flush",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 34
+        },
+        {
+          "name": "GenerationRepository.rollback",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 37
+        },
+        {
+          "name": "GenerationRepository.refresh",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 40
+        },
+        {
+          "name": "GenerationRepository.get_owner",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 43
+        },
+        {
+          "name": "GenerationRepository.lock_job",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 46
+        },
+        {
+          "name": "GenerationRepository.lock_run",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 67
+        },
+        {
+          "name": "GenerationRepository.transition_run",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 75
+        },
+        {
+          "name": "GenerationRepository.prepare_attempt",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 95
+        },
+        {
+          "name": "GenerationRepository.mark_sending",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 119
+        },
+        {
+          "name": "GenerationRepository.get_attempt",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 153
+        },
+        {
+          "name": "GenerationRepository.attempts_by_run",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 160
+        },
+        {
+          "name": "GenerationRepository.target_digests",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 172
+        },
+        {
+          "name": "GenerationRepository.close_prepared",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 183
+        },
+        {
+          "name": "GenerationRepository.cancel_runs",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 193
+        },
+        {
+          "name": "GenerationRepository.resume_paused",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 221
+        },
+        {
+          "name": "GenerationRepository.add_job",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 236
+        },
+        {
+          "name": "GenerationRepository.add_runs",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 239
+        },
+        {
+          "name": "GenerationRepository.get_job_by_id",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 242
+        },
+        {
+          "name": "GenerationRepository.get_project_job",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 245
+        },
+        {
+          "name": "GenerationRepository.get_project_run",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 252
+        },
+        {
+          "name": "GenerationRepository.get_job_by_request_id",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 259
+        },
+        {
+          "name": "GenerationRepository.get_active_job_for_snapshot",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 266
+        },
+        {
+          "name": "GenerationRepository.list_project_jobs",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 273
+        },
+        {
+          "name": "GenerationRepository.list_project_runs",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 281
+        },
+        {
+          "name": "GenerationRepository.list_job_runs",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 293
+        },
+        {
+          "name": "GenerationRepository.get_project_snapshot",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 303
+        },
+        {
+          "name": "GenerationRepository.get_snapshot_by_id",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 312
+        },
+        {
+          "name": "GenerationRepository.list_project_snapshots",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 317
+        },
+        {
+          "name": "GenerationRepository.list_snapshot_runs",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 329
+        },
+        {
+          "name": "GenerationRepository.load_plan",
+          "file": "backend/app/modules/generation/repository.py",
+          "line": 337
         }
       ],
       "test_files": [
+        "backend/tests/integration/test_generation_artifacts_and_errors.py",
         "backend/tests/integration/test_generation_retry_cancel.py",
         "backend/tests/integration/test_release_regression_s7.py",
-        "backend/tests/unit/test_generation_idempotency.py"
+        "backend/tests/unit/test_generation_idempotency.py",
+        "Lab3_AuthService_Automation.py"
       ],
       "limitations": [
         "Trong kiểm thử tự động, LLM provider được stub để đảm bảo tính tất định và không rò rỉ khóa."
@@ -980,7 +1694,7 @@
     },
     {
       "name": "Evaluation, metric eligibility và sandbox fail-closed (S5)",
-      "scope": "Đánh giá tĩnh (syntax validity, assertion quality), phân biệt rõ 0.0 / N/A / FAILED / TIMEOUT, lọc mẫu số mutation và cổng chặn fail-closed khi sandbox tắt.",
+      "scope": "Đánh giá đầy đủ 10 metric Phụ lục D, phân biệt rõ 0.0 / N/A / FAILED / TIMEOUT, evaluation_key batch bất biến, chống spoofing, coverage/provenance và cổng chặn fail-closed khi sandbox tắt.",
       "endpoints": [
         {
           "method": "POST",
@@ -998,199 +1712,352 @@
           "method": "POST",
           "path": "/api/v1/projects/{project_id}/evaluations/snapshots/{snapshot_id}/generation-success",
           "file": "backend/app/modules/evaluation/router.py",
-          "line": 49
+          "line": 56
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/projects/{project_id}/evaluations/snapshots/{snapshot_id}/evaluate",
+          "file": "backend/app/modules/evaluation/router.py",
+          "line": 56
         },
         {
           "method": "PUT",
           "path": "/api/v1/projects/{project_id}/evaluations/runs/{run_id}/assertion-reviews",
           "file": "backend/app/modules/evaluation/router.py",
-          "line": 62
+          "line": 69
         },
         {
           "method": "GET",
           "path": "/api/v1/projects/{project_id}/evaluations/runs/{run_id}/assertion-reviews",
           "file": "backend/app/modules/evaluation/router.py",
-          "line": 75
+          "line": 82
         }
       ],
       "unit_targets": [
         {
           "name": "normalize_run_status",
           "file": "backend/app/modules/evaluation/eligibility.py",
-          "line": 133
+          "line": 146
         },
         {
           "name": "check_metric_eligibility",
           "file": "backend/app/modules/evaluation/eligibility.py",
-          "line": 142
+          "line": 155
         },
         {
           "name": "score_line_coverage",
           "file": "backend/app/modules/evaluation/eligibility.py",
-          "line": 190
+          "line": 203
+        },
+        {
+          "name": "score_pytest_collection",
+          "file": "backend/app/modules/evaluation/eligibility.py",
+          "line": 318
+        },
+        {
+          "name": "score_runtime_pass_rate",
+          "file": "backend/app/modules/evaluation/eligibility.py",
+          "line": 392
+        },
+        {
+          "name": "score_execution_duration",
+          "file": "backend/app/modules/evaluation/eligibility.py",
+          "line": 469
         },
         {
           "name": "extract_python_code",
           "file": "backend/app/modules/evaluation/validity.py",
-          "line": 41
+          "line": 48
         },
         {
           "name": "iter_test_functions",
           "file": "backend/app/modules/evaluation/validity.py",
-          "line": 80
+          "line": 87
         },
         {
           "name": "is_non_empty_test_body",
           "file": "backend/app/modules/evaluation/validity.py",
-          "line": 106
+          "line": 113
         },
         {
           "name": "validate_generated_test_code",
           "file": "backend/app/modules/evaluation/validity.py",
-          "line": 142
+          "line": 149
+        },
+        {
+          "name": "is_response_structurally_valid",
+          "file": "backend/app/modules/evaluation/validity.py",
+          "line": 313
+        },
+        {
+          "name": "score_structural_validity",
+          "file": "backend/app/modules/evaluation/validity.py",
+          "line": 381
         },
         {
           "name": "score_syntax_validity",
           "file": "backend/app/modules/evaluation/validity.py",
-          "line": 250
+          "line": 423
+        },
+        {
+          "name": "score_generation_success_rate",
+          "file": "backend/app/modules/evaluation/validity.py",
+          "line": 506
         },
         {
           "name": "score_generation_success",
           "file": "backend/app/modules/evaluation/validity.py",
-          "line": 297
+          "line": 565
         },
         {
           "name": "analyze_assertions",
           "file": "backend/app/modules/evaluation/assertions.py",
-          "line": 346
+          "line": 347
         },
         {
           "name": "score_assertion_quality",
           "file": "backend/app/modules/evaluation/assertions.py",
-          "line": 441
+          "line": 469
         },
         {
           "name": "ExtractedAssertion.to_dict",
           "file": "backend/app/modules/evaluation/assertions.py",
-          "line": 51
+          "line": 52
         },
         {
           "name": "AssertionAnalysis.to_details",
           "file": "backend/app/modules/evaluation/assertions.py",
-          "line": 73
+          "line": 74
         },
         {
           "name": "infer_mutation_operator",
           "file": "backend/app/modules/evaluation/mutation.py",
-          "line": 89
+          "line": 95
         },
         {
           "name": "parse_mutmut_report",
           "file": "backend/app/modules/evaluation/mutation.py",
-          "line": 138
+          "line": 144
         },
         {
           "name": "build_mutation_details",
           "file": "backend/app/modules/evaluation/mutation.py",
-          "line": 183
+          "line": 196
         },
         {
           "name": "score_mutation_results",
           "file": "backend/app/modules/evaluation/mutation.py",
-          "line": 209
+          "line": 223
         },
         {
           "name": "MutantRecord.to_dict",
           "file": "backend/app/modules/evaluation/mutation.py",
-          "line": 69
+          "line": 73
+        },
+        {
+          "name": "line_ranges",
+          "file": "backend/app/modules/evaluation/coverage.py",
+          "line": 47
+        },
+        {
+          "name": "parse_coverage_report",
+          "file": "backend/app/modules/evaluation/coverage.py",
+          "line": 79
+        },
+        {
+          "name": "score_branch_coverage",
+          "file": "backend/app/modules/evaluation/coverage.py",
+          "line": 142
+        },
+        {
+          "name": "sha256_text",
+          "file": "backend/app/modules/evaluation/provenance.py",
+          "line": 64
+        },
+        {
+          "name": "tool_for",
+          "file": "backend/app/modules/evaluation/provenance.py",
+          "line": 68
+        },
+        {
+          "name": "build_provenance",
+          "file": "backend/app/modules/evaluation/provenance.py",
+          "line": 83
         },
         {
           "name": "EvaluationService.evaluate_run",
           "file": "backend/app/modules/evaluation/service.py",
-          "line": 339
+          "line": 741
         },
         {
           "name": "EvaluationService.get_run_evaluation",
           "file": "backend/app/modules/evaluation/service.py",
-          "line": 434
+          "line": 1072
         },
         {
           "name": "EvaluationService.evaluate_snapshot_generation_success",
           "file": "backend/app/modules/evaluation/service.py",
-          "line": 443
+          "line": 1108
         },
         {
           "name": "EvaluationService.upsert_assertion_reviews",
           "file": "backend/app/modules/evaluation/service.py",
-          "line": 552
+          "line": 1225
         },
         {
           "name": "EvaluationService.list_assertion_reviews",
           "file": "backend/app/modules/evaluation/service.py",
-          "line": 616
+          "line": 1295
+        },
+        {
+          "name": "EvaluationRepository.get_snapshot_by_project",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 25
+        },
+        {
+          "name": "EvaluationRepository.get_snapshot_run",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 34
+        },
+        {
+          "name": "EvaluationRepository.get_generation_run",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 37
+        },
+        {
+          "name": "EvaluationRepository.list_generation_runs_for_snapshot",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 40
+        },
+        {
+          "name": "EvaluationRepository.list_attempts_for_run",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 53
+        },
+        {
+          "name": "EvaluationRepository.list_attempts_for_runs",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 61
+        },
+        {
+          "name": "EvaluationRepository.get_execution",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 76
+        },
+        {
+          "name": "EvaluationRepository.list_executions_for_runs",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 79
+        },
+        {
+          "name": "EvaluationRepository.find_any_metric_for_run",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 98
+        },
+        {
+          "name": "EvaluationRepository.list_batch_by_evaluation_key",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 102
+        },
+        {
+          "name": "EvaluationRepository.insert_metric_batch",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 115
+        },
+        {
+          "name": "EvaluationRepository.get_latest_metrics_for_run",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 157
+        },
+        {
+          "name": "EvaluationRepository.list_all_metrics_for_run",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 207
+        },
+        {
+          "name": "EvaluationRepository.get_latest_snapshot_aggregate_metric",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 220
+        },
+        {
+          "name": "EvaluationRepository.find_any_review_for_run",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 238
+        },
+        {
+          "name": "EvaluationRepository.list_assertion_reviews",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 242
+        },
+        {
+          "name": "EvaluationRepository.upsert_assertion_review",
+          "file": "backend/app/modules/evaluation/repository.py",
+          "line": 255
         }
       ],
       "test_files": [
         "backend/tests/integration/test_evaluations_api.py",
+        "backend/tests/integration/test_coverage_and_provenance.py",
+        "backend/tests/integration/test_srs_cross_integration.py",
         "backend/tests/unit/test_evaluation_metrics.py",
         "backend/tests/unit/test_sandbox_isolation_verification.py",
         "Lab3_AuthService_Automation.py"
       ],
       "limitations": [
-        "Thực thi mã Python chưa tin cậy vẫn TẮT (UNTRUSTED_EXECUTION_ENABLED=False); line coverage và mutation score mặc định trả N/A trừ khi có trace runtime đã xác minh."
+        "Thực thi mã Python chưa tin cậy vẫn TẮT (UNTRUSTED_EXECUTION_ENABLED=False); các metric động trả N/A trừ khi có trace runtime nội bộ đã xác minh."
       ]
     },
     {
       "name": "Reporting và CSV export an toàn (S6)",
-      "scope": "Tổng hợp kết quả theo chiến lược/mô hình, xuất CSV runs và strategy-comparison có trung hòa công thức (formula injection), bảo toàn 0.0 vs N/A/FAILED/TIMEOUT và chống path traversal.",
+      "scope": "Tổng hợp kết quả theo chiến lược/mô hình (/progress, /history, /strategy-summary), xóa run theo UC-13 (DELETE /reports/runs/{run_id}), xuất CSV 10 metric có trung hòa công thức và bảo toàn 0.0 vs N/A/FAILED/TIMEOUT.",
       "endpoints": [
         {
           "method": "GET",
           "path": "/api/v1/projects/{project_id}/reports/summary",
           "file": "backend/app/modules/reporting/router.py",
-          "line": 27
+          "line": 55
         },
         {
           "method": "GET",
           "path": "/api/v1/projects/{project_id}/reports/results",
           "file": "backend/app/modules/reporting/router.py",
-          "line": 39
+          "line": 68
         },
         {
           "method": "GET",
           "path": "/api/v1/projects/{project_id}/reports/exports/runs.csv",
           "file": "backend/app/modules/reporting/router.py",
-          "line": 66
+          "line": 89
         },
         {
           "method": "GET",
           "path": "/api/v1/projects/{project_id}/reports/exports/strategy-comparison.csv",
           "file": "backend/app/modules/reporting/router.py",
-          "line": 95
+          "line": 111
         },
         {
           "method": "DELETE",
           "path": "/api/v1/projects/{project_id}/reports/runs/{run_id}",
           "file": "backend/app/modules/reporting/router.py",
-          "line": 117
+          "line": 148
         },
         {
           "method": "GET",
           "path": "/api/v1/projects/{project_id}/reports/progress",
           "file": "backend/app/modules/reporting/router.py",
-          "line": 130
+          "line": 161
         },
         {
           "method": "GET",
           "path": "/api/v1/projects/{project_id}/reports/history",
           "file": "backend/app/modules/reporting/router.py",
-          "line": 141
+          "line": 172
         },
         {
           "method": "GET",
           "path": "/api/v1/projects/{project_id}/reports/strategy-summary",
           "file": "backend/app/modules/reporting/router.py",
-          "line": 169
+          "line": 190
         }
       ],
       "unit_targets": [
@@ -1215,39 +2082,183 @@
           "line": 76
         },
         {
+          "name": "normalize_run_filters",
+          "file": "backend/app/modules/reporting/history.py",
+          "line": 194
+        },
+        {
+          "name": "RunFilter.matches",
+          "file": "backend/app/modules/reporting/history.py",
+          "line": 150
+        },
+        {
+          "name": "ReportHistoryService.progress",
+          "file": "backend/app/modules/reporting/history.py",
+          "line": 259
+        },
+        {
+          "name": "ReportHistoryService.history",
+          "file": "backend/app/modules/reporting/history.py",
+          "line": 318
+        },
+        {
+          "name": "normalize_strategy_code",
+          "file": "backend/app/modules/reporting/strategy_summary.py",
+          "line": 80
+        },
+        {
+          "name": "condition_key",
+          "file": "backend/app/modules/reporting/strategy_summary.py",
+          "line": 183
+        },
+        {
+          "name": "StrategySummaryService.summary",
+          "file": "backend/app/modules/reporting/strategy_summary.py",
+          "line": 600
+        },
+        {
+          "name": "StrategySummaryService.build_comparison_rows_from_views",
+          "file": "backend/app/modules/reporting/strategy_summary.py",
+          "line": 840
+        },
+        {
+          "name": "StrategySummaryService.export_rows",
+          "file": "backend/app/modules/reporting/strategy_summary.py",
+          "line": 1030
+        },
+        {
           "name": "ReportingService.record_run_result",
           "file": "backend/app/modules/reporting/service.py",
-          "line": 183
+          "line": 265
         },
         {
           "name": "ReportingService.get_summary",
           "file": "backend/app/modules/reporting/service.py",
-          "line": 640
+          "line": 729
         },
         {
           "name": "ReportingService.get_results",
           "file": "backend/app/modules/reporting/service.py",
-          "line": 645
+          "line": 743
         },
         {
           "name": "ReportingService.export_runs_csv",
           "file": "backend/app/modules/reporting/service.py",
-          "line": 681
+          "line": 795
         },
         {
           "name": "ReportingService.export_strategy_comparison_csv",
           "file": "backend/app/modules/reporting/service.py",
-          "line": 738
+          "line": 895
         },
         {
           "name": "ReportingService.delete_run_result",
           "file": "backend/app/modules/reporting/service.py",
-          "line": 772
+          "line": 1018
+        },
+        {
+          "name": "load_optional_table",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 45
+        },
+        {
+          "name": "select_authoritative_execution",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 183
+        },
+        {
+          "name": "select_authoritative_metrics_for_run",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 199
+        },
+        {
+          "name": "resolve_snapshot_input_mode",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 311
+        },
+        {
+          "name": "resolve_target_source_sha256",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 320
+        },
+        {
+          "name": "resolve_prompt_protocol_meta",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 354
+        },
+        {
+          "name": "UnifiedRunView.metric",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 149
+        },
+        {
+          "name": "ReportingRepository.add_run",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 386
+        },
+        {
+          "name": "ReportingRepository.experiment_exists",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 389
+        },
+        {
+          "name": "ReportingRepository.get_snapshot",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 400
+        },
+        {
+          "name": "ReportingRepository.snapshots_exist",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 408
+        },
+        {
+          "name": "ReportingRepository.get_report_run",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 422
+        },
+        {
+          "name": "ReportingRepository.list_report_runs",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 430
+        },
+        {
+          "name": "ReportingRepository.list_unified_runs",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 943
+        },
+        {
+          "name": "ReportingRepository.load_progress_records",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 977
+        },
+        {
+          "name": "ReportingRepository.query_history_page",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 1003
+        },
+        {
+          "name": "ReportingRepository.load_strategy_summary_inputs",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 1064
+        },
+        {
+          "name": "ReportingRepository.lock_run_for_deletion",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 1170
+        },
+        {
+          "name": "ReportingRepository.delete_run_cascade",
+          "file": "backend/app/modules/reporting/repository.py",
+          "line": 1241
         }
       ],
       "test_files": [
         "backend/tests/integration/test_reports_and_audit_api.py",
+        "backend/tests/integration/test_report_history_and_strategy_summary.py",
+        "backend/tests/integration/test_artifact_cleanup_api.py",
+        "backend/tests/integration/test_srs_cross_integration.py",
         "backend/tests/integration/test_release_regression_s7.py",
+        "backend/tests/performance/test_api_read_latency.py",
         "backend/tests/unit/test_csv_export_security.py",
         "Lab3_AuthService_Automation.py"
       ],
@@ -1256,8 +2267,8 @@
       ]
     },
     {
-      "name": "Audit, integrity, orphan cleanup và backup/restore (S6)",
-      "scope": "Truy vấn sự kiện audit, kiểm tra tính toàn vẹn SHA-256, dọn dẹp artifact mồ côi và xuất/khôi phục gói backup không chứa khóa bí mật.",
+      "name": "Audit, integrity, orphan cleanup, retention và backup/restore (S6)",
+      "scope": "Truy vấn sự kiện audit, kiểm tra toàn vẹn SHA-256, artifact_cleanup_outbox & worker sweep, retention 90d/30d (RetentionService) và backup/restore CSV_ONLY không chứa secret.",
       "endpoints": [
         {
           "method": "GET",
@@ -1309,57 +2320,121 @@
         {
           "name": "compute_snapshot_sha256",
           "file": "backend/app/modules/audit/integrity.py",
-          "line": 35
+          "line": 56
         },
         {
           "name": "verify_project_integrity",
           "file": "backend/app/modules/audit/integrity.py",
-          "line": 104
+          "line": 117
         },
         {
           "name": "cleanup_orphan_artifacts",
           "file": "backend/app/modules/audit/integrity.py",
-          "line": 295
+          "line": 336
         },
         {
           "name": "IntegrityService.verify_project_integrity",
           "file": "backend/app/modules/audit/integrity.py",
-          "line": 346
+          "line": 418
         },
         {
           "name": "IntegrityService.cleanup_orphan_artifacts",
           "file": "backend/app/modules/audit/integrity.py",
-          "line": 354
+          "line": 426
         },
         {
           "name": "export_project_backup",
           "file": "backend/app/modules/audit/backup.py",
-          "line": 94
+          "line": 292
         },
         {
           "name": "_verify_bundle_integrity",
           "file": "backend/app/modules/audit/backup.py",
-          "line": 427
+          "line": 897
         },
         {
           "name": "restore_project_backup",
           "file": "backend/app/modules/audit/backup.py",
-          "line": 561
+          "line": 1600
         },
         {
           "name": "BackupService.export_project_backup",
           "file": "backend/app/modules/audit/backup.py",
-          "line": 927
+          "line": 2364
         },
         {
           "name": "BackupService.restore_project_backup",
           "file": "backend/app/modules/audit/backup.py",
-          "line": 935
+          "line": 2372
+        },
+        {
+          "name": "ArtifactCleanupRepository.enqueue_paths",
+          "file": "backend/app/modules/audit/cleanup.py",
+          "line": 47
+        },
+        {
+          "name": "ArtifactCleanupRepository.claim_for_processing",
+          "file": "backend/app/modules/audit/cleanup.py",
+          "line": 122
+        },
+        {
+          "name": "ArtifactCleanupRepository.reclaim_stale_and_list_due",
+          "file": "backend/app/modules/audit/cleanup.py",
+          "line": 144
+        },
+        {
+          "name": "ArtifactCleanupRepository.is_relpath_referenced",
+          "file": "backend/app/modules/audit/cleanup.py",
+          "line": 198
+        },
+        {
+          "name": "ArtifactCleanupWorker.process_item",
+          "file": "backend/app/modules/audit/cleanup.py",
+          "line": 247
+        },
+        {
+          "name": "ArtifactCleanupWorker.sweep_and_process",
+          "file": "backend/app/modules/audit/cleanup.py",
+          "line": 320
+        },
+        {
+          "name": "validate_backup_storage_dir",
+          "file": "backend/app/modules/audit/retention.py",
+          "line": 90
+        },
+        {
+          "name": "RetentionService.run_retention_cleanup",
+          "file": "backend/app/modules/audit/retention.py",
+          "line": 265
+        },
+        {
+          "name": "AuditRepository.add",
+          "file": "backend/app/modules/audit/repository.py",
+          "line": 20
+        },
+        {
+          "name": "AuditRepository.list_for_user",
+          "file": "backend/app/modules/audit/repository.py",
+          "line": 23
+        },
+        {
+          "name": "AuditRepository.prune_audit_events_before",
+          "file": "backend/app/modules/audit/repository.py",
+          "line": 47
+        },
+        {
+          "name": "AuditRepository.prune_terminal_execution_logs_before",
+          "file": "backend/app/modules/audit/repository.py",
+          "line": 60
         }
       ],
       "test_files": [
         "backend/tests/integration/test_reports_and_audit_api.py",
+        "backend/tests/integration/test_artifact_cleanup_api.py",
+        "backend/tests/integration/test_srs_cross_integration.py",
         "backend/tests/unit/test_backup_integrity.py",
+        "backend/tests/unit/test_artifact_cleanup_outbox.py",
+        "backend/tests/unit/test_retention.py",
         "backend/tests/unit/test_account_service.py",
         "backend/tests/unit/test_session_service.py",
         "Lab3_AuthService_Automation.py"
@@ -1370,7 +2445,7 @@
     },
     {
       "name": "Redis, email và background jobs",
-      "scope": "Rate limit auth theo IP/email hash, fail closed; queue auth link; SMTP local/STARTTLS/SSL; worker retry 3 lần; cleanup retention 7 ngày và lịch chạy hằng ngày.",
+      "scope": "Rate limit auth fail-closed, queue auth link, SMTP local/STARTTLS/SSL, worker retry 3 lần, artifact_cleanup_outbox sweep và retention định kỳ 90 ngày (audit/execution logs) / 30 ngày (backup archives).",
       "endpoints": [],
       "unit_targets": [
         {
@@ -1384,9 +2459,14 @@
           "line": 40
         },
         {
+          "name": "retries_exhausted",
+          "file": "backend/app/infrastructure/email/queue.py",
+          "line": 11
+        },
+        {
           "name": "enqueue_auth_link",
           "file": "backend/app/infrastructure/email/queue.py",
-          "line": 10
+          "line": 17
         },
         {
           "name": "describe_validity",
@@ -1399,34 +2479,61 @@
           "line": 18
         },
         {
+          "name": "enqueue_artifact_cleanup",
+          "file": "backend/app/infrastructure/queue/artifact_cleanup.py",
+          "line": 9
+        },
+        {
           "name": "ping",
           "file": "backend/app/jobs/tasks.py",
-          "line": 31
+          "line": 34
         },
         {
           "name": "cleanup_expired_auth",
           "file": "backend/app/jobs/tasks.py",
-          "line": 37
+          "line": 40
         },
         {
           "name": "request_auth_link",
           "file": "backend/app/jobs/tasks.py",
-          "line": 44
+          "line": 47
         },
         {
           "name": "execute_generation_job",
           "file": "backend/app/jobs/tasks.py",
-          "line": 64
+          "line": 67
         },
         {
           "name": "run_execution",
           "file": "backend/app/jobs/tasks.py",
-          "line": 89
+          "line": 92
+        },
+        {
+          "name": "recover_stale_executions",
+          "file": "backend/app/jobs/tasks.py",
+          "line": 100
+        },
+        {
+          "name": "process_artifact_cleanup",
+          "file": "backend/app/jobs/tasks.py",
+          "line": 107
+        },
+        {
+          "name": "sweep_artifact_cleanup",
+          "file": "backend/app/jobs/tasks.py",
+          "line": 150
+        },
+        {
+          "name": "run_retention_cleanup",
+          "file": "backend/app/jobs/tasks.py",
+          "line": 159
         }
       ],
       "test_files": [
         "backend/tests/unit/test_auth_cleanup_schedule.py",
         "backend/tests/unit/test_auth_jobs.py",
+        "backend/tests/unit/test_artifact_cleanup_outbox.py",
+        "backend/tests/unit/test_retention.py",
         "backend/tests/unit/test_email_delivery.py",
         "backend/tests/unit/test_email_queue.py",
         "backend/tests/unit/test_rate_limit.py"
@@ -1467,115 +2574,212 @@
       ],
       "unit_targets": [
         {
+          "name": "is_container_name",
+          "file": "backend/app/infrastructure/sandbox/policy.py",
+          "line": 20
+        },
+        {
+          "name": "is_pinned_image",
+          "file": "backend/app/infrastructure/sandbox/policy.py",
+          "line": 24
+        },
+        {
           "name": "build_docker_run_args",
           "file": "backend/app/infrastructure/sandbox/policy.py",
-          "line": 70
+          "line": 79
         },
         {
           "name": "pytest_command",
           "file": "backend/app/infrastructure/sandbox/policy.py",
-          "line": 112
+          "line": 124
         },
         {
           "name": "SandboxPolicy.describe",
           "file": "backend/app/infrastructure/sandbox/policy.py",
-          "line": 60
+          "line": 69
         },
         {
           "name": "get_launcher",
           "file": "backend/app/infrastructure/sandbox/launcher.py",
-          "line": 134
+          "line": 200
         },
         {
           "name": "SandboxLauncher.run",
           "file": "backend/app/infrastructure/sandbox/launcher.py",
-          "line": 48
+          "line": 59
+        },
+        {
+          "name": "SandboxLauncher.terminate",
+          "file": "backend/app/infrastructure/sandbox/launcher.py",
+          "line": 61
         },
         {
           "name": "DisabledLauncher.run",
           "file": "backend/app/infrastructure/sandbox/launcher.py",
-          "line": 57
+          "line": 70
+        },
+        {
+          "name": "DisabledLauncher.terminate",
+          "file": "backend/app/infrastructure/sandbox/launcher.py",
+          "line": 75
+        },
+        {
+          "name": "_BoundedCapture.text",
+          "file": "backend/app/infrastructure/sandbox/launcher.py",
+          "line": 104
+        },
+        {
+          "name": "DockerSandboxLauncher.terminate",
+          "file": "backend/app/infrastructure/sandbox/launcher.py",
+          "line": 131
         },
         {
           "name": "DockerSandboxLauncher.run",
           "file": "backend/app/infrastructure/sandbox/launcher.py",
-          "line": 96
+          "line": 155
         },
         {
           "name": "extract_junit",
           "file": "backend/app/infrastructure/sandbox/results.py",
-          "line": 50
+          "line": 51
         },
         {
           "name": "parse_junit_xml",
           "file": "backend/app/infrastructure/sandbox/results.py",
-          "line": 66
+          "line": 71
         },
         {
           "name": "reconcile_with_collected",
           "file": "backend/app/infrastructure/sandbox/results.py",
-          "line": 112
+          "line": 117
+        },
+        {
+          "name": "check_exit_code",
+          "file": "backend/app/infrastructure/sandbox/results.py",
+          "line": 123
         },
         {
           "name": "sanitize_logs",
           "file": "backend/app/infrastructure/sandbox/results.py",
-          "line": 118
+          "line": 131
         },
         {
           "name": "SuiteResult.counts",
           "file": "backend/app/infrastructure/sandbox/results.py",
-          "line": 39
+          "line": 40
         },
         {
           "name": "outputs_match",
           "file": "backend/app/modules/execution/oracle.py",
-          "line": 60
+          "line": 70
         },
         {
           "name": "resolve_oracle",
           "file": "backend/app/modules/execution/oracle.py",
-          "line": 81
+          "line": 93
         },
         {
           "name": "resolve_rows",
           "file": "backend/app/modules/execution/oracle.py",
-          "line": 139
+          "line": 155
         },
         {
           "name": "to_output",
           "file": "backend/app/modules/execution/service.py",
-          "line": 82
+          "line": 88
         },
         {
           "name": "ExecutionService.trigger",
           "file": "backend/app/modules/execution/service.py",
-          "line": 164
+          "line": 227
         },
         {
           "name": "ExecutionService.list",
           "file": "backend/app/modules/execution/service.py",
-          "line": 218
+          "line": 328
         },
         {
           "name": "ExecutionService.get",
           "file": "backend/app/modules/execution/service.py",
-          "line": 222
+          "line": 332
         },
         {
           "name": "ExecutionService.cancel",
           "file": "backend/app/modules/execution/service.py",
-          "line": 225
+          "line": 335
+        },
+        {
+          "name": "ExecutionWorker.recover_stale",
+          "file": "backend/app/modules/execution/service.py",
+          "line": 481
         },
         {
           "name": "ExecutionWorker.run",
           "file": "backend/app/modules/execution/service.py",
-          "line": 301
+          "line": 493
+        },
+        {
+          "name": "ExecutionRepository.add",
+          "file": "backend/app/modules/execution/repository.py",
+          "line": 18
+        },
+        {
+          "name": "ExecutionRepository.get",
+          "file": "backend/app/modules/execution/repository.py",
+          "line": 21
+        },
+        {
+          "name": "ExecutionRepository.lock",
+          "file": "backend/app/modules/execution/repository.py",
+          "line": 24
+        },
+        {
+          "name": "ExecutionRepository.list_started_before",
+          "file": "backend/app/modules/execution/repository.py",
+          "line": 31
+        },
+        {
+          "name": "ExecutionRepository.get_project_execution",
+          "file": "backend/app/modules/execution/repository.py",
+          "line": 39
+        },
+        {
+          "name": "ExecutionRepository.list_project",
+          "file": "backend/app/modules/execution/repository.py",
+          "line": 44
+        },
+        {
+          "name": "ExecutionRepository.get_project_run",
+          "file": "backend/app/modules/execution/repository.py",
+          "line": 51
+        },
+        {
+          "name": "ExecutionRepository.get_run",
+          "file": "backend/app/modules/execution/repository.py",
+          "line": 56
+        },
+        {
+          "name": "ExecutionRepository.get_snapshot",
+          "file": "backend/app/modules/execution/repository.py",
+          "line": 59
+        },
+        {
+          "name": "ExecutionRepository.get_snapshot_run",
+          "file": "backend/app/modules/execution/repository.py",
+          "line": 62
+        },
+        {
+          "name": "ExecutionRepository.latest_eligible_run",
+          "file": "backend/app/modules/execution/repository.py",
+          "line": 65
         }
       ],
       "test_files": [
         "backend/tests/unit/test_sandbox_execution_units.py",
         "backend/tests/integration/test_executions_api.py",
-        "backend/tests/unit/test_sandbox_isolation_verification.py"
+        "backend/tests/integration/test_srs_cross_integration.py",
+        "backend/tests/unit/test_sandbox_isolation_verification.py",
+        "Lab3_AuthService_Automation.py"
       ],
       "limitations": [
         "Thực thi Python không đáng tin cậy vẫn TẮT mặc định (DisabledLauncher -> BLOCKED) chờ security review (#45–#49).",
@@ -1583,53 +2787,78 @@
       ]
     },
     {
-      "name": "System, errors và database adapter",
-      "scope": "Health, readiness PostgreSQL+Redis, system info ({name, version}), ánh xạ AppError, redaction log, validation request và lệnh kiểm tra kết nối DB.",
+      "name": "System, errors, database adapter và SRS v1.2 foundation",
+      "scope": "Health, readiness PostgreSQL+Redis, system info ({name, version}), ánh xạ AppError, redaction log, hằng số srs_contracts.py và tương thích schema Alembic migration 20261218_0017.",
       "endpoints": [
+        {
+          "method": "GET",
+          "path": "/api/v1/system/info",
+          "file": "backend/app/api/v1/router.py",
+          "line": 32
+        },
         {
           "method": "GET",
           "path": "/health",
           "file": "backend/app/main.py",
-          "line": 24
+          "line": 26
         },
         {
           "method": "GET",
           "path": "/ready",
           "file": "backend/app/main.py",
-          "line": 30
-        },
-        {
-          "method": "GET",
-          "path": "/api/v1/system/info",
-          "file": "backend/app/api/v1/router.py",
-          "line": 31
+          "line": 32
         }
       ],
       "unit_targets": [
         {
           "name": "health",
           "file": "backend/app/main.py",
-          "line": 25
+          "line": 26
         },
         {
           "name": "ready",
           "file": "backend/app/main.py",
-          "line": 31
+          "line": 32
         },
         {
           "name": "error_response",
           "file": "backend/app/api/errors.py",
-          "line": 43
+          "line": 51
         },
         {
           "name": "validation_error",
           "file": "backend/app/api/errors.py",
-          "line": 54
+          "line": 62
         },
         {
           "name": "register_error_handlers",
           "file": "backend/app/api/errors.py",
-          "line": 66
+          "line": 74
+        },
+        {
+          "name": "info",
+          "file": "backend/app/api/v1/router.py",
+          "line": 32
+        },
+        {
+          "name": "redact_secrets",
+          "file": "backend/app/core/logging.py",
+          "line": 36
+        },
+        {
+          "name": "install_log_redaction",
+          "file": "backend/app/core/logging.py",
+          "line": 106
+        },
+        {
+          "name": "RedactingLogFilter.filter",
+          "file": "backend/app/core/logging.py",
+          "line": 95
+        },
+        {
+          "name": "get_settings",
+          "file": "backend/app/core/config.py",
+          "line": 41
         },
         {
           "name": "main",
@@ -1640,12 +2869,15 @@
       "test_files": [
         "backend/tests/unit/test_api_errors.py",
         "backend/tests/unit/test_database_connection.py",
-        "backend/tests/unit/test_health.py"
+        "backend/tests/unit/test_health.py",
+        "backend/tests/unit/test_srs_foundation.py",
+        "backend/tests/integration/test_srs_migration_0017.py",
+        "backend/tests/integration/test_srs_cross_integration.py"
       ],
       "limitations": [
         "Readiness Redis chỉ đặt socket_connect_timeout=2, chưa đặt socket_timeout (xem BE-03).",
         "Một số HTTPException của sources/router.py chưa chuyển hết sang AppError (xem BE-02; projects đã chuẩn hóa).",
-        "BE-01 (/api/v1/system/info) đã được khắc phục ở Pha 0."
+        "BE-01 (/api/v1/system/info) đã được khắc phục ở Pha 0; BE-04 (lone surrogate) đã được chặn ở SRS v1.2."
       ]
     }
   ],
@@ -1664,31 +2896,31 @@
       "id": "BE-02",
       "severity": "PARTIALLY RESOLVED (P2 in sources)",
       "file": "backend/app/modules/sources/router.py",
-      "line": 57,
-      "problem": "Projects API đã chuẩn hóa AppError {code, message, fields} (#81); một số lỗi ở sources/router.py vẫn dùng HTTPException dạng chuỗi.",
-      "evidence": "POST /api/v1/projects trả 422 với detail={code:'INPUT_INVALID', message, fields}; sources/router.py:57,63,71,86,88 còn dùng HTTPException.",
+      "line": 59,
+      "problem": "Projects API đã chuẩn hóa AppError {code, message, fields}; sources/router.py đã trả detail có cấu trúc nhưng vẫn qua HTTPException thay vì AppError.",
+      "evidence": "POST /api/v1/projects trả 422 AppError {code:'INPUT_INVALID', message, fields}; _upload_error tại sources/router.py:59-62, 81, 88 còn dùng HTTPException.",
       "verification": "Probe BB-AUD-02 (Pass): HTTP 422; detail={\"code\": \"INPUT_INVALID\", \"message\": \"Project name must contain 1 to 120 characters\", \"fields\": {\"name\": \"Project name must contain 1 to 120 characters\"}} (đã chuẩn hóa ở #81).",
-      "suggested_case": "Đồng bộ nốt HTTPException của sources/router.py sang AppError trong Pha 2."
+      "suggested_case": "Đồng bộ nốt _upload_error trong sources/router.py sang AppError để thống nhất error handler."
     },
     {
       "id": "BE-03",
       "severity": "P2",
       "file": "backend/app/main.py",
-      "line": 40,
+      "line": 42,
       "problem": "Readiness Redis không đặt socket_timeout, nên ping có thể không kết thúc khi đã kết nối nhưng server không phản hồi.",
-      "evidence": "Redis.from_url(..., socket_connect_timeout=2).ping() tại backend/app/main.py:40 chỉ giới hạn thời gian mở kết nối, khác get_rate_limiter có cả connect_timeout và socket_timeout tại rate_limit.py:63-66.",
+      "evidence": "Redis.from_url(..., socket_connect_timeout=2).ping() tại backend/app/main.py:42 chỉ giới hạn thời gian mở kết nối, khác get_rate_limiter có cả connect_timeout và socket_timeout tại rate_limit.py:63-66.",
       "verification": "Đã kiểm tra cấu hình bằng mock (redis_read_timeout_configured=false). Chưa chạy Redis thật không phản hồi (NOT_RUN).",
       "suggested_case": "Mô phỏng Redis kết nối thành công nhưng không trả PING; xác minh endpoint có timeout budget, không gán PASS khi chưa chạy."
     },
     {
       "id": "BE-04",
-      "severity": "P2",
+      "severity": "RESOLVED (was P2)",
       "file": "backend/app/modules/datasets/service.py",
-      "line": 28,
-      "problem": "JSON lồng trong expected_output/input_data có lone surrogate được chấp nhận ở validate_rows, sau đó không serialize được UTF-8 khi tạo JSONResponse.",
-      "evidence": "validate_rows([{row_number:2,function_name:f,expected_output:JSON string chứa escape \\ud800}]) trả status='valid'; JSONResponse(rows) phát sinh UnicodeEncodeError. _strict_json chỉ chặn non-finite, không kiểm tra Unicode scalar.",
-      "verification": "AUD-CSV-01 kiểm chứng ranh giới UnicodeEncodeError; Probe BB-AUD-03 (Fail): UnicodeEncodeError khi JSONResponse serialize lone surrogate (surrogates not allowed); AUD-CSV-01 xác nhận ranh giới.",
-      "suggested_case": "Gửi expected_output hoặc input_data là JSON chứa escaped lone surrogate; mong lỗi có cấu trúc hoặc dòng invalid thay vì lỗi 500. Không sửa backend trong audit."
+      "line": 40,
+      "problem": "Đã khắc phục ở SRS v1.2: _assert_valid_utf8_tree và _assert_utf8_json_serializable từ chối lone surrogate trong JSON lồng trước khi serialize JSONResponse.",
+      "evidence": "validate_rows -> _assert_valid_utf8_tree tại backend/app/modules/datasets/service.py:32-90; xác minh bằng AUD-CSV-01.",
+      "verification": "AUD-CSV-01 + Probe BB-AUD-03 (Pass): Serialized cleanly without UnicodeEncodeError.",
+      "suggested_case": "Giữ ca hồi quy AUD-CSV-01 chặn escaped lone surrogate trong expected_output/input_data."
     }
   ],
   "boundaries": [
@@ -1696,10 +2928,11 @@
     "Không sửa backend/app, migrations, dependency hoặc cơ chế ứng dụng.",
     "Unit/integration SQLite/mock không chứng minh PostgreSQL/Redis/SMTP/Celery production hoạt động.",
     "Finding BE-03 là thiếu timeout quan sát từ mã; không được ghi là đã benchmark hoặc đã gây timeout thật.",
-    "Thực thi mã Python chưa tin cậy (sandbox) vẫn TẮT theo quy định bảo mật; các metric động trả N/A trừ khi có trace xác minh.",
+    "Thực thi mã Python chưa tin cậy (sandbox) vẫn TẮT theo quy định bảo mật; các metric động trả N/A trừ khi có trace nội bộ đã xác minh.",
+    "TBD-04 chưa được duyệt; hệ thống không tự cài sẵn template chính thức L1–L5.",
     "Báo cáo này sử dụng kết quả chạy thực tế từ junit.xml, coverage.json và audit-probes.json trong outputs/backend-labs-latest/."
   ],
-  "endpoint_count": 76,
+  "endpoint_count": 78,
   "test_definitions": [
     {
       "file": "backend/tests/integration/test_ai_config_api.py",
@@ -1720,286 +2953,460 @@
       "doc": null
     },
     {
+      "file": "backend/tests/integration/test_ai_config_api.py",
+      "name": "test_replacement_preserves_id_and_created_at_and_rejects_bad_headers",
+      "line": 144,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_artifact_cleanup_api.py",
+      "name": "TestArtifactCleanupApi.test_delete_and_cleanup_are_project_scoped_and_dry_run_is_readonly",
+      "line": 30,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_artifact_cleanup_api.py",
+      "name": "TestArtifactCleanupApi.test_api_outbox_broker_outage_then_worker_and_sweep_execution",
+      "line": 94,
+      "doc": null
+    },
+    {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_uc01_main_flow_register_verify_then_login",
-      "line": 18,
+      "line": 25,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_uc01_invalid_input_returns_400_with_field_errors",
-      "line": 35,
+      "line": 42,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_uc01_missing_or_unknown_fields_return_400",
-      "line": 51,
+      "line": 58,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_uc01_duplicate_email_returns_409",
-      "line": 57,
+      "line": 64,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_auth_api.py",
+      "name": "test_duplicate_registration_never_resends_or_discloses_account_state",
+      "line": 74,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_uc01_invalid_or_reused_link_returns_400",
-      "line": 67,
+      "line": 89,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_uc01_a1_resend_sends_new_link_and_retires_the_old_one",
-      "line": 78,
+      "line": 100,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_uc01_resend_answers_the_same_for_unknown_email",
-      "line": 90,
+      "line": 112,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_uc01_email_queue_outage_returns_503",
-      "line": 96,
+      "line": 118,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_uc02_wrong_password_and_unknown_email_return_same_401",
-      "line": 111,
+      "line": 133,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_uc02_unverified_account_returns_403",
-      "line": 123,
+      "line": 145,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_uc02_login_returns_bearer_tokens",
-      "line": 130,
+      "line": 152,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_uc02_logout_ends_session_and_refresh",
-      "line": 137,
+      "line": 159,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_uc02_refresh_rotates_tokens",
-      "line": 151,
+      "line": 173,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_protected_routes_require_a_bearer_token",
-      "line": 161,
+      "line": 183,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_rate_limit_outcomes",
-      "line": 171,
+      "line": 193,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_reset_does_not_reveal_account_and_revokes_sessions",
-      "line": 185,
+      "line": 207,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_auth_api.py",
       "name": "test_auth_link_tokens_cannot_cross_purpose_or_be_reused",
-      "line": 207,
+      "line": 229,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_auth_api.py",
+      "name": "test_logout_between_refresh_check_and_rotation_prevents_new_pair",
+      "line": 248,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_auth_api.py",
+      "name": "test_rotation_winning_the_logout_race_is_the_only_success",
+      "line": 266,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_auth_api.py",
+      "name": "test_final_worker_attempt_preserves_original_verification_link",
+      "line": 286,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_coverage_and_provenance.py",
       "name": "test_parse_report_keeps_numerators_denominators_and_lines",
-      "line": 39,
+      "line": 53,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_coverage_and_provenance.py",
       "name": "test_branch_score_states_keep_zero_distinct_from_na_failed_timeout",
-      "line": 48,
+      "line": 65,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_coverage_and_provenance.py",
       "name": "test_inconsistent_reports_are_rejected",
-      "line": 89,
+      "line": 124,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_coverage_and_provenance.py",
       "name": "test_line_ranges",
-      "line": 96,
+      "line": 131,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_coverage_and_provenance.py",
-      "name": "test_api_persists_statement_and_branch_coverage_with_provenance",
-      "line": 109,
+      "name": "test_api_persists_all_10_metrics_and_coverage_with_provenance_from_internal_evidence",
+      "line": 210,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_coverage_and_provenance.py",
       "name": "test_na_failed_and_timeout_metrics_still_carry_provenance",
-      "line": 142,
+      "line": 310,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_coverage_and_provenance.py",
-      "name": "test_invalid_coverage_report_is_rejected_with_field_error",
-      "line": 152,
+      "name": "test_public_http_spoofed_coverage_or_code_payload_is_rejected_with_422",
+      "line": 354,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_datasets_api.py",
       "name": "test_preview_select_link_and_immutable_versions",
-      "line": 42,
+      "line": 46,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_datasets_api.py",
       "name": "test_dataset_api_hides_other_owners_and_rejects_bad_selection",
-      "line": 77,
+      "line": 81,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_datasets_api.py",
       "name": "test_dataset_api_rejects_wrong_media_type_and_large_body_with_structured_errors",
-      "line": 96,
+      "line": 100,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_datasets_api.py",
       "name": "test_csv_preview_does_not_persist_and_import_uses_existing_dataset_flow",
-      "line": 109,
+      "line": 113,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_datasets_api.py",
       "name": "test_csv_preview_is_bounded_but_validates_all_rows",
-      "line": 148,
+      "line": 152,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_datasets_api.py",
       "name": "test_csv_import_rejects_invalid_mapping_without_persisting",
-      "line": 166,
+      "line": 170,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_datasets_api.py",
       "name": "test_csv_endpoints_report_encoding_and_schema_errors",
-      "line": 181,
+      "line": 185,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_datasets_api.py",
       "name": "test_csv_endpoints_require_auth_and_owned_project",
-      "line": 194,
+      "line": 202,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_datasets_api.py",
       "name": "test_csv_endpoints_bound_upload_size_and_reject_wrong_media_type",
-      "line": 212,
+      "line": 220,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_datasets_api.py",
       "name": "test_csv_import_accepts_explicit_delimiter",
-      "line": 230,
+      "line": 238,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_datasets_api.py",
+      "name": "test_post_datasets_nested_surrogates_and_vietnamese_emoji_db_consistency",
+      "line": 276,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_datasets_api.py",
+      "name": "test_post_datasets_outer_json_surrogate_and_nonfinite_commit_zero_rows",
+      "line": 374,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_datasets_api.py",
+      "name": "test_csv_import_surrogates_nan_and_vietnamese_emoji_db_consistency",
+      "line": 387,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_datasets_api.py",
+      "name": "test_post_datasets_and_csv_import_excessive_nesting_depth_stay_201_and_readable",
+      "line": 448,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_datasets_api.py",
+      "name": "test_link_reference_rejects_legacy_surrogate_input_rows_with_422_and_unchanged_db",
+      "line": 525,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_datasets_api.py",
+      "name": "test_csv_upload_exact_limit_and_bounded_original",
+      "line": 575,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_datasets_api.py",
+      "name": "test_ambiguous_csv_mapping_rejected_without_writes",
+      "line": 612,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_datasets_api.py",
+      "name": "test_import_retains_metadata_and_isolates_unsafe_code_across_revisions",
+      "line": 624,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_datasets_api.py",
+      "name": "test_invalid_schema_version_is_rejected_before_insert",
+      "line": 653,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_evaluations_api.py",
-      "name": "test_evaluate_and_get_run_persists_static_and_verified_runtime_metrics",
-      "line": 151,
+      "name": "test_public_http_anti_spoofing_rejects_client_runtime_and_code_overrides",
+      "line": 219,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_evaluations_api.py",
-      "name": "test_snapshot_generation_success_na_zero_and_partial",
-      "line": 241,
+      "name": "test_evaluate_and_get_run_persists_all_10_metrics_and_verified_zero_evidence",
+      "line": 250,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_evaluations_api.py",
-      "name": "test_assertion_rubric_reviews_upsert_redaction_and_audit_event",
-      "line": 301,
+      "name": "test_snapshot_generation_success_rate_dispatched_attempts_and_collection_gate",
+      "line": 411,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_evaluations_api.py",
+      "name": "test_assertion_rubric_reviews_drive_assertion_quality_with_redaction_and_append_only_batches",
+      "line": 613,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_evaluations_api.py",
       "name": "test_resolves_generation_run_table_directly_when_stacked_with_s4",
-      "line": 385,
+      "line": 704,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_evaluations_api.py",
       "name": "test_owner_isolation_returns_404_across_all_evaluation_endpoints",
-      "line": 582,
+      "line": 901,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_evaluations_api.py",
+      "name": "test_strict_execution_scoped_evaluation_contract_and_no_fallback",
+      "line": 940,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_evaluations_api.py",
+      "name": "test_evaluate_run_rejects_divergent_execution_source_sha256_and_tampered_evidence_hash",
+      "line": 1087,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_executions_api.py",
       "name": "test_trigger_records_oracle_policy_and_blocks_while_sandbox_disabled",
-      "line": 87,
+      "line": 99,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_executions_api.py",
+      "name": "test_trigger_with_broker_down_fails_the_run_and_returns_503",
+      "line": 133,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_executions_api.py",
       "name": "test_worker_records_runner_results_and_safe_logs",
-      "line": 118,
+      "line": 159,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_executions_api.py",
       "name": "test_worker_never_turns_runner_problems_into_results",
-      "line": 141,
+      "line": 185,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_executions_api.py",
       "name": "test_cancel_queued_now_and_running_after_worker_confirms",
-      "line": 152,
+      "line": 196,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_executions_api.py",
       "name": "test_ownership_eligibility_and_validation",
-      "line": 178,
+      "line": 222,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_executions_api.py",
       "name": "test_worker_never_leaves_an_execution_running_after_an_unexpected_error",
-      "line": 203,
+      "line": 247,
       "doc": "Review fix: an OSError while preparing the workspace or a crashing launcher ends FAILED, not RUNNING."
     },
     {
       "file": "backend/tests/integration/test_executions_api.py",
       "name": "test_disabled_sandbox_blocks_without_writing_generated_code_to_disk",
-      "line": 228,
+      "line": 272,
       "doc": "Review fix: with the sandbox disabled nothing is staged on the host (and no workdir is required)."
     },
     {
       "file": "backend/tests/integration/test_executions_api.py",
       "name": "test_cancel_while_pending_is_not_overwritten_by_the_worker",
-      "line": 238,
+      "line": 282,
       "doc": "Review fix: a cancel that lands while the workspace is prepared stops the run before the sandbox."
+    },
+    {
+      "file": "backend/tests/integration/test_executions_api.py",
+      "name": "test_lost_worker_is_recovered_without_replay_or_orphans",
+      "line": 338,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_executions_api.py",
+      "name": "test_redelivery_never_replays_a_started_run",
+      "line": 354,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_executions_api.py",
+      "name": "test_result_does_not_overwrite_a_run_that_was_already_ended",
+      "line": 366,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_executions_api.py",
+      "name": "test_recover_stale_task_is_scheduled_and_uses_the_disabled_launcher",
+      "line": 381,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_executions_api.py",
+      "name": "test_trigger_locks_frozen_source_and_dataset_and_rejects_overrides",
+      "line": 392,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_executions_api.py",
+      "name": "test_trigger_explicit_generation_run_id_binds_selected_older_run",
+      "line": 420,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_executions_api.py",
+      "name": "test_trigger_rejects_non_completed_explicit_generation_run_id",
+      "line": 445,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_executions_api.py",
+      "name": "test_default_trigger_preserves_frozen_snapshot_after_source_and_dataset_edits",
+      "line": 464,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_executions_api.py",
+      "name": "test_source_and_dataset_override_rejected_and_csv_only_supported",
+      "line": 518,
+      "doc": null
     },
     {
       "file": "backend/tests/integration/test_experiments_api.py",
@@ -2018,6 +3425,24 @@
       "name": "test_project_experiment_list_summary_filters_and_paging",
       "line": 301,
       "doc": "#83 (FR-PRJ-003): status, run counts, status filter, created_at order, paging, X-Total-Count."
+    },
+    {
+      "file": "backend/tests/integration/test_experiments_api.py",
+      "name": "test_csv_only_distinguishes_source_identity_and_renders_each_case",
+      "line": 378,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_experiments_api.py",
+      "name": "test_rows_must_belong_to_selected_functions_on_every_write",
+      "line": 436,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_experiments_api.py",
+      "name": "test_csv_only_selection_limits_and_protocol_mismatch",
+      "line": 460,
+      "doc": null
     },
     {
       "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
@@ -2064,49 +3489,97 @@
     {
       "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
       "name": "test_failed_run_has_no_fake_response",
-      "line": 221,
+      "line": 229,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
       "name": "test_quota_exhaustion_pauses_unsent_runs_and_keeps_completed_ones",
-      "line": 230,
+      "line": 238,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
       "name": "test_rate_limit_retries_with_retry_after_then_pauses_when_exhausted",
-      "line": 255,
+      "line": 264,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
       "name": "test_unknown_error_is_recorded_and_never_completed",
-      "line": 272,
+      "line": 282,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
       "name": "test_rendered_prompt_secret_is_blocked_before_provider",
-      "line": 286,
+      "line": 296,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
       "name": "test_progress_artifacts_and_cancel_work_with_empty_keyring",
-      "line": 319,
+      "line": 333,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
       "name": "test_concurrent_starts_allow_only_one_active_job",
-      "line": 352,
+      "line": 366,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
       "name": "test_broker_failure_is_recorded_and_same_request_retries_enqueue",
-      "line": 375,
+      "line": 389,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
+      "name": "test_ineligible_artifacts_keep_diagnostics",
+      "line": 444,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
+      "name": "test_cross_job_pause_then_resume_and_cancel",
+      "line": 463,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
+      "name": "test_response_strings_are_scrubbed_before_storage",
+      "line": 487,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
+      "name": "test_missing_credential_after_launch_is_not_sent",
+      "line": 501,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
+      "name": "test_frozen_protocol_is_rechecked_before_dispatch",
+      "line": 515,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
+      "name": "test_cancel_after_prepare_never_sends",
+      "line": 537,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
+      "name": "test_canonical_json_module_is_checked_as_python",
+      "line": 561,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_generation_artifacts_and_errors.py",
+      "name": "test_local_cooldown_is_scoped_and_expires",
+      "line": 570,
       "doc": null
     },
     {
@@ -2118,31 +3591,31 @@
     {
       "file": "backend/tests/integration/test_generation_retry_cancel.py",
       "name": "test_401_reflected_key_is_redacted_failed_and_timeout_marks_timeout",
-      "line": 316,
+      "line": 320,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_generation_retry_cancel.py",
       "name": "test_mid_batch_cancellation_stops_remaining_queued_runs_and_multi_project_isolation",
-      "line": 364,
+      "line": 371,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_project_edit_frozen_snapshots.py",
       "name": "test_project_metadata_edits_never_mutate_frozen_snapshot_or_run_provenance",
-      "line": 171,
+      "line": 177,
       "doc": "FR-PRJ-002 & BR-03: Editing project metadata updates history but never changes frozen snapshots."
     },
     {
       "file": "backend/tests/integration/test_project_edit_frozen_snapshots.py",
       "name": "test_interleaved_project_edits_and_multiple_snapshots_preserve_all_historical_snapshots",
-      "line": 485,
+      "line": 574,
       "doc": "Interleaving project metadata edits with multiple frozen snapshots never alters prior snapshots."
     },
     {
       "file": "backend/tests/integration/test_project_edit_frozen_snapshots.py",
       "name": "test_rejected_and_cross_owner_project_edits_leave_history_and_frozen_snapshots_intact",
-      "line": 673,
+      "line": 783,
       "doc": "Invalid (422) or cross-tenant (404) project metadata edits do not touch history or snapshots."
     },
     {
@@ -2260,100 +3733,226 @@
       "doc": null
     },
     {
+      "file": "backend/tests/integration/test_prompts_api.py",
+      "name": "test_secrets_rejected_before_draft_or_bundle_write",
+      "line": 345,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_prompts_api.py",
+      "name": "test_custom_protocol_defaults_mismatch_and_preview_secret",
+      "line": 373,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_prompts_api.py",
+      "name": "test_legacy_and_malformed_protocol_cannot_be_approved_or_ready",
+      "line": 403,
+      "doc": null
+    },
+    {
       "file": "backend/tests/integration/test_release_regression_s7.py",
       "name": "TestEndToEndReleaseRegressionS1ToS7.test_full_s1_to_s7_pipeline_regression",
-      "line": 145,
+      "line": 174,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_release_regression_s7.py",
       "name": "TestMetricStateAndZeroVsNaRegression.test_zero_vs_na_failed_and_timeout_across_evaluation_reporting_and_csv",
-      "line": 780,
+      "line": 1102,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_release_regression_s7.py",
       "name": "TestSecurityAndCrossTenantIsolationRegression.test_cross_tenant_404_isolation_secret_redaction_csv_formulas_and_tampered_backup",
-      "line": 1078,
+      "line": 1585,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
       "name": "test_progress_counts_positions_and_unconfirmed_worker",
-      "line": 123,
+      "line": 144,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
       "name": "test_progress_empty_project_and_ownership",
-      "line": 142,
+      "line": 163,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
       "name": "test_history_filters_pages_and_reports_total",
-      "line": 153,
+      "line": 174,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
       "name": "test_history_rejects_invalid_filters",
-      "line": 177,
-      "doc": null
-    },
-    {
-      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
-      "name": "test_history_never_exposes_other_owners",
-      "line": 183,
-      "doc": null
-    },
-    {
-      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
-      "name": "test_strategy_summary_pools_same_conditions_with_sample_counts",
       "line": 198,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_history_never_exposes_other_owners",
+      "line": 204,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_strategy_summary_pools_same_conditions_with_sample_counts",
+      "line": 219,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
       "name": "test_strategy_summary_refuses_to_pool_mixed_conditions",
-      "line": 228,
+      "line": 262,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
       "name": "test_strategy_summary_scope_and_empty_state",
-      "line": 248,
+      "line": 285,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_strategy_summary_filters_by_experiment_id_and_snapshot_ids",
+      "line": 295,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_strategy_summary_reports_insufficient_evidence_when_provenance_missing",
+      "line": 373,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_strategy_summary_exposes_provenance_conditions_and_mixed_edge_cases",
+      "line": 406,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_strategy_summary_distinguishes_disjoint_frozen_selected_rows",
+      "line": 428,
+      "doc": "GAP-2: Snapshots on the same DatasetVersion with disjoint frozen_selected_rows must get distinct condition_keys and INCOMPARABLE."
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_delete_refuses_active_runs_and_keeps_their_data",
+      "line": 506,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_runs_csv_export_matches_history_filters",
+      "line": 559,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_runs_csv_export_rejects_invalid_filters_like_history",
+      "line": 575,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_export_filename_header_is_exposed_to_cors",
+      "line": 582,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_strategy_comparison_csv_filters_scope_model_baseline_and_strategies",
+      "line": 593,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_completed_generation_without_execution_reports_na_not_fabricated_pass",
+      "line": 782,
+      "doc": "P0-1: COMPLETED generation with no Execution must never become 1/1 passed or reuse LLM latency."
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_projects_latest_execution_batch_and_all_ten_metrics_without_mixing",
+      "line": 812,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_results_kpis_follow_the_same_filters_as_history_and_csv",
+      "line": 871,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_csv_only_same_function_name_with_different_target_digest_is_incomparable",
+      "line": 916,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_strategy_summary_refuses_pooling_across_protocol_or_evaluator_versions",
+      "line": 947,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_delete_refuses_when_linked_execution_is_active_with_zero_side_effects",
+      "line": 985,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_report_history_and_strategy_summary.py",
+      "name": "test_delete_cascades_executions_metrics_reviews_snapshot_aggregates_outbox_and_audit",
+      "line": 1004,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_reports_and_audit_api.py",
       "name": "TestReportsAndExportsApi.test_summary_results_comparability_csv_exports_and_owner_isolation",
-      "line": 30,
+      "line": 31,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_reports_and_audit_api.py",
       "name": "TestReportsAndExportsApi.test_delete_run_removes_safe_artifact_and_blocks_traversal_or_symlink",
-      "line": 326,
+      "line": 353,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_reports_and_audit_api.py",
       "name": "TestAuditIntegrityAndBackupApi.test_audit_events_owner_scoping_filters_and_pagination",
-      "line": 440,
+      "line": 470,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_reports_and_audit_api.py",
       "name": "TestAuditIntegrityAndBackupApi.test_integrity_cleanup_and_backup_restore_http_endpoints",
-      "line": 537,
+      "line": 567,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_reports_and_audit_api.py",
       "name": "TestStackedGenerationAndEvaluationAdapter.test_aggregates_and_deletes_generation_runs_and_metric_records_when_present",
-      "line": 639,
+      "line": 675,
       "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_reports_and_audit_api.py",
+      "name": "test_reports_results_and_csv_model_filter_exact_match_and_run_provenance",
+      "line": 910,
+      "doc": "GAP-1 & GAP-2/3: model filter uses exact trimmed case-insensitive match; results expose generation_run_id and frozen_selected_rows."
+    },
+    {
+      "file": "backend/tests/integration/test_reports_and_audit_api.py",
+      "name": "test_csv_only_backup_export_verify_and_restore_http_round_trip",
+      "line": 1097,
+      "doc": "NFR-DAT-001/002: CSV_ONLY snapshot (source_id=None) exports, passes integrity, rejects tamper, and restores."
     },
     {
       "file": "backend/tests/integration/test_sources_api.py",
@@ -2364,13 +3963,31 @@
     {
       "file": "backend/tests/integration/test_sources_api.py",
       "name": "test_source_api_rejects_bad_inputs_without_creating_versions",
-      "line": 78,
+      "line": 80,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_sources_api.py",
       "name": "test_source_api_hides_other_users_projects",
-      "line": 99,
+      "line": 101,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_sources_api.py",
+      "name": "test_file_origin_and_optional_filename",
+      "line": 127,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_sources_api.py",
+      "name": "test_source_errors_have_structured_fields",
+      "line": 149,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_sources_api.py",
+      "name": "test_source_transport_error_envelope",
+      "line": 162,
       "doc": null
     },
     {
@@ -2388,67 +4005,67 @@
     {
       "file": "backend/tests/integration/test_sprint2_python_csv_boundary.py",
       "name": "test_python_source_blocks_dangerous_imports_and_calls_without_execution",
-      "line": 195,
+      "line": 197,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_sprint2_python_csv_boundary.py",
       "name": "test_python_source_rejects_empty_whitespace_and_functionless_code",
-      "line": 217,
+      "line": 220,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_sprint2_python_csv_boundary.py",
       "name": "test_python_source_size_limit_and_encoding_boundaries",
-      "line": 236,
+      "line": 239,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_sprint2_python_csv_boundary.py",
       "name": "test_python_source_immutable_sha256_revision_incrementing",
-      "line": 277,
+      "line": 282,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_sprint2_python_csv_boundary.py",
       "name": "test_csv_preview_and_import_utf8_bom_and_delimiter_detection",
-      "line": 362,
+      "line": 367,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_sprint2_python_csv_boundary.py",
       "name": "test_csv_preview_and_import_reject_malformed_csv_with_422",
-      "line": 417,
+      "line": 422,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_sprint2_python_csv_boundary.py",
       "name": "test_csv_import_rejects_missing_or_invalid_canonical_columns_with_422",
-      "line": 455,
+      "line": 464,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_sprint2_python_csv_boundary.py",
       "name": "test_csv_row_validation_physical_line_tracking_and_immutable_selection_snapshots",
-      "line": 475,
+      "line": 484,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_sprint2_python_csv_boundary.py",
       "name": "test_python_to_csv_reference_linking_revalidates_rows_and_preserves_history",
-      "line": 604,
+      "line": 613,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_sprint2_python_csv_boundary.py",
       "name": "test_reference_link_rejects_other_project_and_other_owner_sources_with_404",
-      "line": 692,
+      "line": 701,
       "doc": null
     },
     {
       "file": "backend/tests/integration/test_sprint2_python_csv_boundary.py",
       "name": "test_cross_user_ownership_isolation_across_all_source_and_dataset_endpoints",
-      "line": 756,
+      "line": 765,
       "doc": null
     },
     {
@@ -2473,6 +4090,54 @@
       "file": "backend/tests/integration/test_sprint3_e2e_edge_cases.py",
       "name": "test_openapi_schema_audit_excludes_encrypted_secret_and_plaintext_api_key_on_outputs",
       "line": 628,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_srs_cross_integration.py",
+      "name": "test_csv_only_full_pipeline_immutability_10_metrics_backup_and_uc13_delete",
+      "line": 155,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_srs_cross_integration.py",
+      "name": "test_srs_v1_2_operational_boundaries_and_retention_idempotency",
+      "line": 870,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_srs_migration_0017.py",
+      "name": "test_upgrade_preserves_history_orphans_and_schema",
+      "line": 234,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_srs_migration_0017.py",
+      "name": "test_attempts_batches_and_delete_cascade",
+      "line": 298,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_srs_migration_0017.py",
+      "name": "test_downgrade_refuses_loss_before_ddl",
+      "line": 340,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_srs_migration_0017.py",
+      "name": "test_clean_downgrade_restores_legacy_ids_and_reupgrade",
+      "line": 357,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_srs_migration_0017.py",
+      "name": "test_programmatic_url_override",
+      "line": 378,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/integration/test_srs_migration_0017.py",
+      "name": "test_sqlite_failed_rebuild_rolls_back_and_restores_foreign_keys",
+      "line": 389,
       "doc": null
     },
     {
@@ -2512,6 +4177,42 @@
       "doc": null
     },
     {
+      "file": "backend/tests/live/test_sandbox_isolation_live.py",
+      "name": "test_policy_isolates_network_filesystem_privileges_and_secrets",
+      "line": 104,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/live/test_sandbox_isolation_live.py",
+      "name": "test_memory_limit_stops_the_run_and_is_reported",
+      "line": 121,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/live/test_sandbox_isolation_live.py",
+      "name": "test_process_limit_stops_a_fork_bomb",
+      "line": 127,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/live/test_sandbox_isolation_live.py",
+      "name": "test_timeout_removes_the_container",
+      "line": 134,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/live/test_sandbox_isolation_live.py",
+      "name": "test_cancel_removes_the_container",
+      "line": 141,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/live/test_sandbox_isolation_live.py",
+      "name": "test_output_flood_neither_blocks_nor_grows_without_bound",
+      "line": 147,
+      "doc": null
+    },
+    {
       "file": "backend/tests/unit/test_account_service.py",
       "name": "test_register_creates_one_unverified_user_and_queues_verification",
       "line": 35,
@@ -2531,92 +4232,98 @@
     },
     {
       "file": "backend/tests/unit/test_account_service.py",
-      "name": "test_unverified_retry_with_same_password_only_resends_the_link",
+      "name": "test_unverified_duplicate_never_checks_password_or_resends",
       "line": 66,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_account_service.py",
       "name": "test_queue_outage_keeps_account_inactive_and_retry_recovers",
-      "line": 77,
+      "line": 80,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_account_service.py",
       "name": "test_concurrent_duplicate_insert_is_reported_as_duplicate",
-      "line": 90,
+      "line": 94,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_account_service.py",
       "name": "test_verification_link_is_one_time_and_activates_account",
-      "line": 101,
+      "line": 105,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_account_service.py",
       "name": "test_verification_link_is_valid_for_24_hours",
-      "line": 113,
+      "line": 117,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_account_service.py",
       "name": "test_expired_verification_link_is_rejected",
-      "line": 122,
+      "line": 126,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_account_service.py",
       "name": "test_resend_invalidates_the_previous_verification_link",
-      "line": 131,
+      "line": 135,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_account_service.py",
       "name": "test_unknown_verification_token_is_rejected",
-      "line": 141,
-      "doc": null
-    },
-    {
-      "file": "backend/tests/unit/test_account_service.py",
-      "name": "test_verification_token_without_user_is_rejected",
       "line": 145,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_account_service.py",
+      "name": "test_verification_token_without_user_is_rejected",
+      "line": 149,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_account_service.py",
       "name": "test_public_email_requests_only_queue_normalized_address",
-      "line": 162,
+      "line": 166,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_account_service.py",
       "name": "test_public_email_request_rejects_invalid_address_before_queue",
-      "line": 171,
+      "line": 175,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_account_service.py",
       "name": "test_password_reset_replaces_password_and_revokes_sessions",
-      "line": 189,
+      "line": 193,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_account_service.py",
       "name": "test_only_the_newest_reset_link_works",
-      "line": 207,
+      "line": 211,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_account_service.py",
       "name": "test_expired_reset_link_keeps_password_and_sessions",
-      "line": 218,
+      "line": 222,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_account_service.py",
       "name": "test_reset_rejects_short_password_and_unknown_token",
-      "line": 231,
+      "line": 235,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_account_service.py",
+      "name": "test_replaced_link_cannot_be_claimed_after_validation",
+      "line": 245,
       "doc": null
     },
     {
@@ -2644,63 +4351,141 @@
       "doc": null
     },
     {
+      "file": "backend/tests/unit/test_artifact_cleanup_outbox.py",
+      "name": "test_beat_schedule_registers_artifact_sweep_and_enqueue_helper",
+      "line": 68,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_artifact_cleanup_outbox.py",
+      "name": "test_delete_run_result_rolls_back_cleanly_on_db_commit_failure",
+      "line": 90,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_artifact_cleanup_outbox.py",
+      "name": "test_cleanup_orphan_artifacts_rolls_back_on_commit_failure_and_dry_run_is_readonly",
+      "line": 128,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_artifact_cleanup_outbox.py",
+      "name": "test_broker_interruption_persists_outbox_and_beat_sweep_recovers",
+      "line": 172,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_artifact_cleanup_outbox.py",
+      "name": "test_active_dedupe_prevents_duplicate_pending_rows_and_allows_requeue_after_completion",
+      "line": 210,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_artifact_cleanup_outbox.py",
+      "name": "test_worker_retries_on_oserror_redacts_error_and_marks_failed_at_max_attempts",
+      "line": 239,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_artifact_cleanup_outbox.py",
+      "name": "test_worker_db_commit_failure_recovery_and_already_deleted_file_idempotency",
+      "line": 320,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_artifact_cleanup_outbox.py",
+      "name": "test_worker_skips_actively_referenced_artifact_and_rejects_unsafe_paths",
+      "line": 417,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_artifact_cleanup_outbox.py",
+      "name": "test_delete_run_result_rejects_cross_project_and_symlinked_root",
+      "line": 470,
+      "doc": null
+    },
+    {
       "file": "backend/tests/unit/test_auth_cleanup_schedule.py",
       "name": "test_auth_cleanup_is_scheduled_daily",
       "line": 4,
       "doc": null
     },
     {
+      "file": "backend/tests/unit/test_auth_cleanup_schedule.py",
+      "name": "test_audit_retention_cleanup_is_scheduled_daily",
+      "line": 9,
+      "doc": null
+    },
+    {
       "file": "backend/tests/unit/test_auth_jobs.py",
       "name": "test_worker_sends_links_only_to_eligible_accounts",
-      "line": 23,
+      "line": 25,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_auth_jobs.py",
       "name": "test_worker_retry_hides_smtp_details",
-      "line": 51,
+      "line": 53,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_auth_jobs.py",
       "name": "test_worker_rejects_unknown_link_kind",
-      "line": 63,
+      "line": 65,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_auth_jobs.py",
       "name": "test_scheduled_cleanup_removes_only_records_past_retention",
-      "line": 69,
+      "line": 71,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_auth_jobs.py",
       "name": "test_ping_is_a_safe_probe",
-      "line": 79,
+      "line": 81,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_auth_jobs.py",
+      "name": "test_scheduled_retention_task_prunes_expired_audit_and_backup_records",
+      "line": 85,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_auth_security.py",
       "name": "test_password_hash_is_salted_one_way_digest",
-      "line": 10,
+      "line": 24,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_auth_security.py",
       "name": "test_malformed_or_foreign_digest_never_verifies",
-      "line": 19,
+      "line": 33,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_auth_security.py",
       "name": "test_missing_account_still_spends_hashing_time_and_fails",
-      "line": 25,
+      "line": 39,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_auth_security.py",
       "name": "test_new_token_returns_raw_value_and_its_hash_only",
-      "line": 30,
+      "line": 44,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_auth_security.py",
+      "name": "test_only_one_sqlite_session_can_claim_the_same_pair",
+      "line": 51,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_auth_security.py",
+      "name": "test_atomic_rotation_rechecks_epoch_after_loading_user",
+      "line": 96,
       "doc": null
     },
     {
@@ -2746,21 +4531,39 @@
       "doc": null
     },
     {
+      "file": "backend/tests/unit/test_auth_validation.py",
+      "name": "test_invalid_email_parts",
+      "line": 76,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_auth_validation.py",
+      "name": "test_email_exact_local_domain_and_total_limits_and_idn",
+      "line": 83,
+      "doc": null
+    },
+    {
       "file": "backend/tests/unit/test_backup_integrity.py",
       "name": "TestIntegrityService.test_verify_project_integrity_detects_clean_and_tampered_records",
-      "line": 197,
+      "line": 237,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_backup_integrity.py",
       "name": "TestIntegrityService.test_cleanup_orphan_artifacts_supports_dry_run_and_blocks_symlinks",
-      "line": 254,
+      "line": 294,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_backup_integrity.py",
       "name": "TestBackupService.test_export_omits_credentials_redacts_secrets_and_verifies_restore_hashes",
-      "line": 303,
+      "line": 353,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_backup_integrity.py",
+      "name": "TestBackupService.test_csv_only_project_export_verify_tamper_reject_and_restore_roundtrip",
+      "line": 439,
       "doc": null
     },
     {
@@ -2791,6 +4594,12 @@
       "file": "backend/tests/unit/test_credential_vault.py",
       "name": "test_mask_secret_never_exposes_prefix_or_short_keys",
       "line": 63,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_credential_vault.py",
+      "name": "test_vault_rejects_noncanonical_envelopes_and_invalid_key_ids",
+      "line": 71,
       "doc": null
     },
     {
@@ -2928,13 +4737,25 @@
     {
       "file": "backend/tests/unit/test_csv_import.py",
       "name": "test_mapping_parameter_must_be_a_json_object_with_unique_keys",
-      "line": 150,
+      "line": 153,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_csv_import.py",
       "name": "test_mapping_parameter_decodes_canonical_to_original_headers",
-      "line": 157,
+      "line": 160,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_csv_import.py",
+      "name": "test_reject_multiple_targets_for_normalized_header",
+      "line": 170,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_csv_import.py",
+      "name": "test_ambiguous_mapped_header_identifies_affected_field",
+      "line": 177,
       "doc": null
     },
     {
@@ -2952,229 +4773,325 @@
     {
       "file": "backend/tests/unit/test_dataset_rows.py",
       "name": "test_validation_preserves_valid_rows_and_reports_each_invalid_row",
-      "line": 16,
+      "line": 20,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_dataset_rows.py",
       "name": "test_invalid_expected_output_is_not_guessed",
-      "line": 37,
+      "line": 41,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_dataset_rows.py",
       "name": "test_oversized_json_number_is_reported_per_row",
-      "line": 44,
+      "line": 48,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_dataset_rows.py",
       "name": "test_nonfinite_input_data_is_reported_per_row",
-      "line": 50,
+      "line": 54,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_dataset_rows.py",
       "name": "test_linked_reference_must_contain_matching_function_and_pass_policy",
-      "line": 56,
+      "line": 60,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_dataset_rows.py",
       "name": "test_shared_reference_is_parsed_once_for_multiple_rows",
-      "line": 64,
+      "line": 68,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_dataset_rows.py",
       "name": "test_row_type_policy_and_identifier_failures_are_isolated",
-      "line": 81,
+      "line": 85,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_dataset_rows.py",
       "name": "test_json_zero_and_null_keep_csv_provenance_without_inference",
-      "line": 95,
+      "line": 99,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_dataset_rows.py",
       "name": "test_oversized_embedded_source_is_invalid_without_execution",
-      "line": 110,
+      "line": 114,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_dataset_rows.py",
       "name": "test_selection_and_reference_link_make_immutable_owner_scoped_revisions",
-      "line": 131,
+      "line": 135,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_dataset_rows.py",
       "name": "test_duplicate_row_numbers_and_invalid_source_owner_are_rejected",
-      "line": 161,
+      "line": 165,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_dataset_rows.py",
       "name": "test_link_to_different_reference_drops_no_longer_valid_selection",
-      "line": 171,
+      "line": 175,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_dataset_rows.py",
+      "name": "test_nested_lone_surrogates_in_json_fields_mark_row_invalid_and_serialize_cleanly",
+      "line": 206,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_dataset_rows.py",
+      "name": "test_valid_vietnamese_emoji_and_surrogate_pairs_are_preserved",
+      "line": 228,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_dataset_rows.py",
+      "name": "test_mixed_dataset_rows_preserve_valid_and_isolate_surrogate_and_nonfinite_rows",
+      "line": 254,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_dataset_rows.py",
+      "name": "test_validate_rows_sanitizes_top_level_surrogates_without_raising",
+      "line": 301,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_dataset_rows.py",
+      "name": "test_validate_rows_rejects_surrogate_reference_code_without_raising",
+      "line": 307,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_dataset_rows.py",
+      "name": "test_dataset_service_create_rejects_raw_surrogates_with_zero_db_commits",
+      "line": 328,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_dataset_rows.py",
+      "name": "test_dataset_service_create_persists_clean_utf8_when_nested_json_has_surrogate",
+      "line": 336,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_dataset_rows.py",
+      "name": "test_validate_rows_accepts_nested_json_within_depth_limit",
+      "line": 368,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_dataset_rows.py",
+      "name": "test_validate_rows_rejects_excessive_json_nesting_depth",
+      "line": 389,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_dataset_rows.py",
+      "name": "test_dataset_service_create_handles_max_depth_and_rejects_cyclic_or_overdeep_objects",
+      "line": 409,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_dataset_rows.py",
+      "name": "test_unsafe_embedded_python_preserves_valid_neighbors",
+      "line": 445,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_dataset_rows.py",
+      "name": "test_dataset_immutability_and_project_cascade_with_linked_source",
+      "line": 456,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_email_delivery.py",
       "name": "test_verification_link_sends_token_in_fragment",
-      "line": 10,
+      "line": 12,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_email_delivery.py",
       "name": "test_remote_smtp_rejects_plaintext_and_local_sender",
-      "line": 47,
+      "line": 49,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_email_delivery.py",
       "name": "test_remote_smtp_uses_tls_authentication_and_configured_sender",
-      "line": 63,
+      "line": 65,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_email_delivery.py",
       "name": "test_link_validity_is_described_for_humans",
-      "line": 105,
+      "line": 107,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_email_delivery.py",
+      "name": "test_final_smtp_error_records_failure_and_keeps_reset_link",
+      "line": 111,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_email_queue.py",
       "name": "test_queue_redacts_task_arguments_and_never_contains_a_link_token",
-      "line": 8,
+      "line": 11,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_email_queue.py",
       "name": "test_queue_failure_is_reported_as_unavailable",
-      "line": 19,
+      "line": 22,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_email_queue.py",
+      "name": "test_delivery_retry_limit",
+      "line": 32,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_email_queue.py",
+      "name": "test_outside_worker_has_no_retry_limit",
+      "line": 38,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "TestMetricOutcomeAndEligibility.test_measured_zero_is_preserved_as_exact_float",
-      "line": 41,
+      "line": 50,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "TestMetricOutcomeAndEligibility.test_measured_rejects_missing_boolean_or_non_finite_values",
-      "line": 55,
+      "line": 64,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "TestMetricOutcomeAndEligibility.test_non_measured_states_require_none_numeric_value_and_reason",
-      "line": 67,
+      "line": 76,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "TestMetricOutcomeAndEligibility.test_non_completed_active_or_cancelled_runs_return_not_applicable",
-      "line": 95,
-      "doc": null
-    },
-    {
-      "file": "backend/tests/unit/test_evaluation_metrics.py",
-      "name": "TestMetricOutcomeAndEligibility.test_timeout_and_failed_runs_propagate_terminal_states",
       "line": 104,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
+      "name": "TestMetricOutcomeAndEligibility.test_timeout_and_failed_runs_propagate_terminal_states",
+      "line": 113,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "TestMetricOutcomeAndEligibility.test_completed_run_gates_dynamic_metrics_fail_closed_by_default",
-      "line": 122,
+      "line": 131,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "TestMetricOutcomeAndEligibility.test_line_coverage_trace_scoring_distinguishes_zero_na_failed_timeout",
-      "line": 146,
+      "line": 155,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "TestStaticPythonValidityAndGenerationSuccess.test_extracts_fenced_python_with_surrounding_prose",
-      "line": 186,
+      "line": 195,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "TestStaticPythonValidityAndGenerationSuccess.test_raw_python_with_embedded_backticks_in_string_is_preserved",
-      "line": 208,
+      "line": 217,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
-      "name": "TestStaticPythonValidityAndGenerationSuccess.test_invalid_syntax_or_placeholder_test_bodies_score_zero",
-      "line": 229,
+      "name": "TestStaticPythonValidityAndGenerationSuccess.test_syntax_validity_separates_pure_ast_parse_from_structure_and_target_linkage",
+      "line": 227,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "TestStaticPythonValidityAndGenerationSuccess.test_target_function_call_verification",
-      "line": 237,
+      "line": 258,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "TestStaticPythonValidityAndGenerationSuccess.test_generation_success_batch_metric_preserves_zero_and_na",
-      "line": 261,
+      "line": 290,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_evaluation_metrics.py",
+      "name": "TestStaticPythonValidityAndGenerationSuccess.test_appendix_d_structural_collection_runtime_and_duration_scorers",
+      "line": 326,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "TestMutmutParserAndScorer.test_operator_inference_covers_taxonomy",
-      "line": 286,
+      "line": 423,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "TestMutmutParserAndScorer.test_parses_all_mutmut_statuses_and_excludes_non_eligible_from_denominator",
-      "line": 293,
+      "line": 430,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "TestMutmutParserAndScorer.test_zero_killed_with_survivors_preserves_zero_float",
-      "line": 382,
+      "line": 519,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "TestMutmutParserAndScorer.test_zero_denominator_and_disabled_execution_and_runner_errors",
-      "line": 404,
+      "line": 541,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "TestStaticAssertionQualityAnalyzer.test_classifies_all_seven_assertion_categories_and_scores_density",
-      "line": 463,
+      "line": 600,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
-      "name": "TestStaticAssertionQualityAnalyzer.test_valid_test_file_with_zero_assertions_scores_numeric_zero",
-      "line": 515,
+      "name": "TestStaticAssertionQualityAnalyzer.test_valid_test_file_with_zero_assertions_returns_not_applicable",
+      "line": 680,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "TestStaticAssertionQualityAnalyzer.test_syntax_invalid_file_returns_not_applicable",
-      "line": 524,
+      "line": 688,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_evaluation_metrics.py",
       "name": "test_evaluation_module_contains_zero_untrusted_execution_primitives",
-      "line": 531,
+      "line": 695,
       "doc": null
     },
     {
@@ -3205,6 +5122,18 @@
       "file": "backend/tests/unit/test_experiment_validation.py",
       "name": "test_extract_ast_function_map_supports_async_and_wraps_syntax_errors",
       "line": 106,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_experiment_validation.py",
+      "name": "test_csv_only_rechecks_source_policy_hash_and_ast",
+      "line": 122,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_experiment_validation.py",
+      "name": "test_csv_target_limit_independent_of_name_count",
+      "line": 139,
       "doc": null
     },
     {
@@ -3240,19 +5169,31 @@
     {
       "file": "backend/tests/unit/test_link_service.py",
       "name": "test_verification_is_sent_only_to_existing_unverified_accounts",
-      "line": 6,
+      "line": 14,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_link_service.py",
       "name": "test_reset_is_sent_only_to_verified_accounts",
-      "line": 17,
+      "line": 25,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_link_service.py",
       "name": "test_link_lifetimes_match_the_specification",
-      "line": 29,
+      "line": 37,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_link_service.py",
+      "name": "test_send_failure_rolls_back_and_only_final_attempt_records_failure",
+      "line": 43,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_link_service.py",
+      "name": "test_successful_reset_delivery_only_retires_previous_reset",
+      "line": 70,
       "doc": null
     },
     {
@@ -3289,6 +5230,12 @@
       "file": "backend/tests/unit/test_llm_adapters.py",
       "name": "test_adapters_reject_empty_secret_and_boolean_token_counts",
       "line": 160,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_llm_adapters.py",
+      "name": "test_retry_after_accepts_delta_and_http_date",
+      "line": 185,
       "doc": null
     },
     {
@@ -3586,87 +5533,171 @@
       "doc": null
     },
     {
+      "file": "backend/tests/unit/test_retention.py",
+      "name": "TestRetentionDefaultsAndConfig.test_settings_defaults_match_srs_contracts",
+      "line": 40,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_retention.py",
+      "name": "TestAuditAndExecutionLogRetention.test_prunes_91d_audit_and_terminal_execution_logs_while_preserving_89d_user_data_and_metrics",
+      "line": 48,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_retention.py",
+      "name": "TestBackupArchiveRetentionAndGuardrails.test_prunes_31d_json_archives_keeps_29d_and_non_json_and_skips_inner_symlinks",
+      "line": 437,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_retention.py",
+      "name": "TestBackupArchiveRetentionAndGuardrails.test_unset_or_blank_backup_storage_dir_is_safe_noop",
+      "line": 492,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_retention.py",
+      "name": "TestBackupArchiveRetentionAndGuardrails.test_rejects_symlinked_backup_dir_and_unsafe_or_overlapping_roots",
+      "line": 504,
+      "doc": null
+    },
+    {
       "file": "backend/tests/unit/test_sandbox_execution_units.py",
       "name": "test_docker_args_enforce_every_isolation_control",
-      "line": 34,
+      "line": 37,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_execution_units.py",
       "name": "test_policy_refuses_weaker_limits",
-      "line": 55,
+      "line": 58,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_execution_units.py",
       "name": "test_command_builder_rejects_unsafe_values",
-      "line": 63,
+      "line": 66,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_execution_units.py",
       "name": "test_launcher_is_disabled_unless_flag_and_review_id_are_both_set",
-      "line": 72,
+      "line": 75,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_execution_units.py",
-      "name": "test_docker_launcher_collects_output_and_caps_logs",
-      "line": 120,
+      "name": "test_docker_launcher_collects_output_and_always_removes_the_container",
+      "line": 125,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_sandbox_execution_units.py",
+      "name": "test_docker_launcher_bounds_flooded_output_and_keeps_the_report_at_the_end",
+      "line": 134,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_execution_units.py",
       "name": "test_docker_launcher_kills_and_removes_container_on_timeout",
-      "line": 129,
+      "line": 143,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_execution_units.py",
       "name": "test_docker_launcher_stops_on_cancel",
-      "line": 137,
+      "line": 151,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_sandbox_execution_units.py",
+      "name": "test_docker_launcher_removes_container_when_the_cancel_check_fails",
+      "line": 158,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_sandbox_execution_units.py",
+      "name": "test_docker_launcher_reports_memory_limit",
+      "line": 170,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_sandbox_execution_units.py",
+      "name": "test_terminate_reports_a_container_that_could_not_be_removed",
+      "line": 180,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_sandbox_execution_units.py",
+      "name": "test_terminate_and_oom_check_survive_a_missing_docker_client",
+      "line": 188,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_execution_units.py",
       "name": "test_parse_junit_records_each_status_from_runner_evidence",
-      "line": 155,
-      "doc": null
-    },
-    {
-      "file": "backend/tests/unit/test_sandbox_execution_units.py",
-      "name": "test_parse_junit_rejects_unsafe_or_broken_reports",
-      "line": 172,
-      "doc": null
-    },
-    {
-      "file": "backend/tests/unit/test_sandbox_execution_units.py",
-      "name": "test_extract_junit_absent_returns_none",
-      "line": 177,
-      "doc": null
-    },
-    {
-      "file": "backend/tests/unit/test_sandbox_execution_units.py",
-      "name": "test_logs_are_redacted_masked_and_capped",
-      "line": 181,
-      "doc": null
-    },
-    {
-      "file": "backend/tests/unit/test_sandbox_execution_units.py",
-      "name": "test_oracle_with_reference_run_verifies_quarantines_and_labels",
       "line": 209,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_execution_units.py",
+      "name": "test_parse_junit_rejects_unsafe_or_broken_reports",
+      "line": 226,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_sandbox_execution_units.py",
+      "name": "test_extract_junit_rejects_ambiguous_reports",
+      "line": 236,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_sandbox_execution_units.py",
+      "name": "test_report_must_agree_with_pytest_exit_code",
+      "line": 250,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_sandbox_execution_units.py",
+      "name": "test_logs_do_not_repeat_the_junit_report",
+      "line": 259,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_sandbox_execution_units.py",
+      "name": "test_extract_junit_absent_returns_none",
+      "line": 264,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_sandbox_execution_units.py",
+      "name": "test_logs_are_redacted_masked_and_capped",
+      "line": 268,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_sandbox_execution_units.py",
+      "name": "test_oracle_with_reference_run_verifies_quarantines_and_labels",
+      "line": 300,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_sandbox_execution_units.py",
       "name": "test_oracle_without_reference_run_never_invents_expected_values",
-      "line": 228,
+      "line": 319,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_sandbox_execution_units.py",
+      "name": "test_oracle_preserves_json_null_distinct_from_missing_or_blank",
+      "line": 328,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_execution_units.py",
       "name": "test_outputs_match",
-      "line": 240,
+      "line": 389,
       "doc": null
     },
     {
@@ -3678,91 +5709,121 @@
     {
       "file": "backend/tests/unit/test_sandbox_isolation_verification.py",
       "name": "TestDynamicMetricFailClosedEligibility.test_dynamic_metrics_fail_closed_by_default_when_sandbox_not_approved",
-      "line": 93,
+      "line": 110,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_isolation_verification.py",
       "name": "TestDynamicMetricFailClosedEligibility.test_static_metrics_remain_eligible_on_completed_runs_with_sandbox_disabled",
-      "line": 120,
+      "line": 139,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_isolation_verification.py",
       "name": "TestDynamicMetricFailClosedEligibility.test_unverified_coverage_and_mutation_claims_are_rejected_fail_closed",
-      "line": 131,
+      "line": 150,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_isolation_verification.py",
       "name": "TestDynamicMetricFailClosedEligibility.test_missing_traces_with_sandbox_disabled_return_sandbox_disable_reason",
-      "line": 173,
-      "doc": null
-    },
-    {
-      "file": "backend/tests/unit/test_sandbox_isolation_verification.py",
-      "name": "TestDynamicMetricFailClosedEligibility.test_verified_traces_strictly_distinguish_zero_na_failed_and_timeout",
       "line": 192,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_isolation_verification.py",
+      "name": "TestDynamicMetricFailClosedEligibility.test_verified_traces_strictly_distinguish_zero_na_failed_and_timeout",
+      "line": 211,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_sandbox_isolation_verification.py",
       "name": "TestDynamicMetricFailClosedEligibility.test_metric_outcome_redacts_secrets_in_failure_reasons",
-      "line": 315,
+      "line": 334,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_isolation_verification.py",
       "name": "TestStaticAstPolicyEscapeBlocking.test_allowed_imports_whitelist_excludes_all_io_network_and_system_modules",
-      "line": 329,
+      "line": 348,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_isolation_verification.py",
       "name": "TestStaticAstPolicyEscapeBlocking.test_blocks_forbidden_direct_and_from_imports",
-      "line": 367,
+      "line": 386,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_isolation_verification.py",
       "name": "TestStaticAstPolicyEscapeBlocking.test_blocks_dangerous_builtin_calls",
-      "line": 398,
+      "line": 417,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_isolation_verification.py",
       "name": "TestStaticAstPolicyEscapeBlocking.test_blocks_relative_wildcard_and_structural_escapes",
-      "line": 419,
+      "line": 438,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_isolation_verification.py",
       "name": "TestSandboxResourceAndIsolationContractAlignment.test_policy_contract_matches_documented_srs_pilot_resource_targets",
-      "line": 429,
+      "line": 448,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sandbox_isolation_verification.py",
       "name": "TestSandboxResourceAndIsolationContractAlignment.test_policy_contract_enforces_mandatory_isolation_invariants",
-      "line": 446,
+      "line": 465,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_secret_redaction.py",
       "name": "test_redact_secrets_scrubs_headers_provider_prefixes_and_extra_values",
-      "line": 7,
+      "line": 9,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_secret_redaction.py",
       "name": "test_redacting_log_filter_scrubs_message_and_percent_args",
-      "line": 24,
+      "line": 26,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_secret_redaction.py",
       "name": "test_child_logger_propagation_and_exc_info_traceback_are_redacted",
-      "line": 41,
+      "line": 43,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_secret_redaction.py",
+      "name": "test_uvicorn_access_log_record_formats_without_logging_error",
+      "line": 82,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_secret_redaction.py",
+      "name": "test_uvicorn_access_log_redacts_secret_query_param",
+      "line": 92,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_secret_redaction.py",
+      "name": "test_record_factory_keeps_args_for_access_formatter",
+      "line": 105,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_secret_redaction.py",
+      "name": "test_secret_split_between_template_and_arg_is_still_redacted",
+      "line": 116,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_secret_redaction.py",
+      "name": "test_mapping_args_are_redacted",
+      "line": 132,
       "doc": null
     },
     {
@@ -3840,98 +5901,266 @@
     {
       "file": "backend/tests/unit/test_source_policy.py",
       "name": "test_discovers_top_level_functions_without_running_code",
-      "line": 6,
+      "line": 14,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_source_policy.py",
       "name": "test_rejects_unsupported_source_with_reason",
-      "line": 26,
+      "line": 34,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_source_policy.py",
+      "name": "test_compilation_and_signature_without_execution",
+      "line": 39,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_source_policy.py",
+      "name": "test_only_distinct_top_level_functions_are_selectable",
+      "line": 47,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_source_policy.py",
+      "name": "test_non_pure_imports_even_in_nested_functions",
+      "line": 64,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_source_policy.py",
+      "name": "test_prohibited_builtin_aliases",
+      "line": 75,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_source_policy.py",
+      "name": "test_prohibited_attribute_references",
+      "line": 86,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_source_policy.py",
+      "name": "test_unsafe_nested_expressions_and_state",
+      "line": 103,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sources.py",
       "name": "test_source_versions_are_immutable_and_owner_scoped",
-      "line": 33,
+      "line": 36,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sources.py",
       "name": "test_oversize_and_invalid_source_do_not_create_versions",
-      "line": 57,
+      "line": 60,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sources.py",
       "name": "test_reuploading_same_content_keeps_revision",
-      "line": 66,
+      "line": 69,
       "doc": null
     },
     {
       "file": "backend/tests/unit/test_sources.py",
       "name": "test_source_rejects_non_utf8_without_persisting",
-      "line": 75,
+      "line": 78,
       "doc": null
     },
     {
-      "file": "Lab3_AuthService_Automation.py",
-      "name": "test_normalize_email_lab3",
-      "line": 102,
+      "file": "backend/tests/unit/test_sources.py",
+      "name": "test_source_versions_reject_update_and_project_cascades",
+      "line": 85,
       "doc": null
     },
     {
-      "file": "Lab3_AuthService_Automation.py",
-      "name": "test_password_lab3",
-      "line": 135,
+      "file": "backend/tests/unit/test_srs_foundation.py",
+      "name": "test_all_application_services_import",
+      "line": 55,
       "doc": null
     },
     {
-      "file": "Lab3_AuthService_Automation.py",
-      "name": "test_dataset_json_surrogate_is_rejected_before_serialization",
-      "line": 150,
-      "doc": "AUD-CSV-01: verify strict row JSON rejection and lone surrogate UTF-8 serialization boundary."
-    },
-    {
-      "file": "Lab3_AuthService_Automation.py",
-      "name": "test_prompt_template_validation_lab3",
-      "line": 229,
+      "file": "backend/tests/unit/test_srs_foundation.py",
+      "name": "test_contracts",
+      "line": 64,
       "doc": null
     },
     {
-      "file": "Lab3_AuthService_Automation.py",
-      "name": "test_experiment_config_validation_lab3",
-      "line": 272,
+      "file": "backend/tests/unit/test_srs_foundation.py",
+      "name": "test_protocol_is_canonical_unicode_and_user_defined",
+      "line": 98,
       "doc": null
     },
     {
-      "file": "Lab3_AuthService_Automation.py",
-      "name": "test_evaluation_metric_states_lab3",
-      "line": 354,
+      "file": "backend/tests/unit/test_srs_foundation.py",
+      "name": "test_unclean_schema_version",
+      "line": 116,
       "doc": null
     },
     {
-      "file": "Lab3_AuthService_Automation.py",
-      "name": "test_reporting_and_ai_config_security_lab3",
-      "line": 465,
+      "file": "backend/tests/unit/test_srs_foundation.py",
+      "name": "test_invalid_output_schema",
+      "line": 146,
       "doc": null
     },
     {
-      "file": "Lab3_AuthService_Automation.py",
-      "name": "test_sandbox_execution_policy_lab3",
+      "file": "backend/tests/unit/test_srs_foundation.py",
+      "name": "test_input_modes_and_target_limit",
+      "line": 151,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_srs_foundation.py",
+      "name": "test_legacy_hash_matches_existing_integrity_and_detects_target_substitution",
+      "line": 211,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_srs_foundation.py",
+      "name": "test_csv_frozen_rows_and_distinct_targets_are_bound_to_snapshot",
+      "line": 231,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_srs_foundation.py",
+      "name": "test_fk_on_checks_and_partial_uniqueness",
+      "line": 395,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_srs_foundation.py",
+      "name": "test_legacy_singleton_inheritance_and_csv_requires_digest",
+      "line": 463,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_srs_foundation.py",
+      "name": "test_version_and_finalized_batch_guards_keep_legacy_updates",
+      "line": 492,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_srs_foundation.py",
+      "name": "test_foreign_key_actions_and_immutable_versions_allow_deletion",
+      "line": 524,
+      "doc": null
+    },
+    {
+      "file": "backend/tests/unit/test_srs_foundation.py",
+      "name": "test_legacy_snapshot_metric_write_does_not_reference_a_nonexistent_run",
       "line": 541,
       "doc": null
     },
     {
       "file": "Lab3_AuthService_Automation.py",
+      "name": "test_normalize_email_lab3",
+      "line": 180,
+      "doc": null
+    },
+    {
+      "file": "Lab3_AuthService_Automation.py",
+      "name": "test_password_lab3",
+      "line": 213,
+      "doc": null
+    },
+    {
+      "file": "Lab3_AuthService_Automation.py",
+      "name": "test_dataset_json_surrogate_is_rejected_before_serialization",
+      "line": 228,
+      "doc": "AUD-CSV-01: verify strict row JSON rejects lone surrogates cleanly before serialization."
+    },
+    {
+      "file": "Lab3_AuthService_Automation.py",
+      "name": "test_prompt_template_validation_lab3",
+      "line": 336,
+      "doc": null
+    },
+    {
+      "file": "Lab3_AuthService_Automation.py",
+      "name": "test_experiment_config_validation_lab3",
+      "line": 379,
+      "doc": null
+    },
+    {
+      "file": "Lab3_AuthService_Automation.py",
+      "name": "test_evaluation_metric_states_lab3",
+      "line": 461,
+      "doc": null
+    },
+    {
+      "file": "Lab3_AuthService_Automation.py",
+      "name": "test_reporting_and_ai_config_security_lab3",
+      "line": 591,
+      "doc": null
+    },
+    {
+      "file": "Lab3_AuthService_Automation.py",
+      "name": "test_sandbox_execution_policy_lab3",
+      "line": 667,
+      "doc": null
+    },
+    {
+      "file": "Lab3_AuthService_Automation.py",
       "name": "test_coverage_and_provenance_lab3",
-      "line": 614,
+      "line": 740,
       "doc": null
     },
     {
       "file": "Lab3_AuthService_Automation.py",
       "name": "test_phase0_and_phase1_gates_lab3",
-      "line": 695,
+      "line": 821,
       "doc": null
+    },
+    {
+      "file": "Lab3_AuthService_Automation.py",
+      "name": "test_srs_v12_foundation_contracts_lab3",
+      "line": 889,
+      "doc": "Verify SRS v1.2 core contracts, migration 0017 foundation constraints, 20 MiB CSV limit, and CSV_ONLY freeze."
+    },
+    {
+      "file": "Lab3_AuthService_Automation.py",
+      "name": "test_prompt_protocol_and_tbd04_gate_lab3",
+      "line": 1058,
+      "doc": "Verify USER_CUSTOM prompt output schema gate, Unicode canonical JSON, and TBD-04 non-invention."
+    },
+    {
+      "file": "Lab3_AuthService_Automation.py",
+      "name": "test_generation_lifecycle_and_cooldown_lab3",
+      "line": 1109,
+      "doc": "Verify generation dispatch lifecycle states, bounded cooldown fallback, and router vault boundaries."
+    },
+    {
+      "file": "Lab3_AuthService_Automation.py",
+      "name": "test_appendix_d_ten_metrics_states_lab3",
+      "line": 1145,
+      "doc": "Verify all 10 Appendix D evaluation metrics distinguish 0.0, N/A, FAILED, and TIMEOUT."
+    },
+    {
+      "file": "Lab3_AuthService_Automation.py",
+      "name": "test_execution_input_lock_and_python_ast_policy_lab3",
+      "line": 1291,
+      "doc": "Verify execution snapshot input lock, anti-spoofing, Python AST policy, and SANDBOX_DISABLED gate."
+    },
+    {
+      "file": "Lab3_AuthService_Automation.py",
+      "name": "test_uc13_cascade_delete_and_cleanup_outbox_lab3",
+      "line": 1431,
+      "doc": "Verify UC-13 atomic cascade deletion, active-run conflict guard, and outbox worker safety."
+    },
+    {
+      "file": "Lab3_AuthService_Automation.py",
+      "name": "test_retention_and_csv_only_backup_lab3",
+      "line": 1631,
+      "doc": "Verify 90/30d retention cleanup, unsafe backup dir rejection, and CSV_ONLY backup round-trip."
+    },
+    {
+      "file": "Lab3_AuthService_Automation.py",
+      "name": "test_secret_redaction_and_zero_leak_lab3",
+      "line": 1796,
+      "doc": "Verify secret redaction patterns and zero real credentials in Lab 3 automation scripts."
     }
   ]
 }

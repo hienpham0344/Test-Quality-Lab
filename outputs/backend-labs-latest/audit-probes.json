@@ -1,5 +1,5 @@
 {
-  "executed_at": "2026-12-01T00:14:01.329285+07:00",
+  "executed_at": "2026-12-19T02:15:49.440566+07:00",
   "environment": "TestClient, SQLite in-memory, owner giả lập; không có dịch vụ ngoài.",
   "probes": [
     {
@@ -23,11 +23,11 @@
     {
       "id": "BB-AUD-03",
       "finding": "BE-04",
-      "status": "Fail",
+      "status": "Pass",
       "title": "JSON lồng chứa Unicode không hợp lệ được xử lý có cấu trúc",
       "procedure": "Gọi datasets.service.validate_rows với expected_output chứa lone surrogate \\ud800.",
       "expected": "Từ chối dữ liệu hoặc báo invalid theo dòng, không ném UnicodeEncodeError.",
-      "observed": "UnicodeEncodeError khi JSONResponse serialize lone surrogate (surrogates not allowed); AUD-CSV-01 xác nhận ranh giới."
+      "observed": "Serialized cleanly without UnicodeEncodeError."
     }
   ],
   "readiness_inspection": {

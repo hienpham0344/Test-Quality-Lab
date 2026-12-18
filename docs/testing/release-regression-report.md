@@ -6,11 +6,11 @@ This report documents the automated verification baseline for **Test Quality Lab
 
 | Verification Suite | Command Executed | Verified Result & Evidence Scope |
 | :--- | :--- | :--- |
-| **Backend Ruff Lint** | `cd backend && ruff check app tests ../sandbox/tests` | **PASSED** (`All checks passed!`, `0` errors; strict `router -> service -> repository` layering across domain modules) |
+| **Backend Ruff Lint** | `cd backend && .venv/bin/ruff check app tests ../sandbox/tests ../Lab3_AuthService_Automation.py ../outputs/backend-labs-latest` | **PASSED** (`All checks passed!`, `0` errors; strict `router -> service -> repository` layering across domain modules and Lab 1–3 scripts) |
 | **Wave 0 Schema & Migration `0017` Suite** | `cd backend && pytest -q tests/unit/test_srs_foundation.py tests/integration/test_srs_migration_0017.py tests/unit/test_session_service.py` | **PASSED** (Real `0016 -> 0017` Alembic upgrade on populated legacy DB, ORM metadata parity, `CSV_ONLY` snapshot hashes, `ck_prompt_versions_approved_schema`, `generation_attempts`, `executions` `ON DELETE CASCADE`, and `evaluation_key` constraints) |
-| **Backend Domain & Sandbox Policy Suites** | `cd backend && pytest -q tests/unit tests/integration ../sandbox/tests` | **PASSED** across Wave 0 + Wave 1 backend & `sandbox/tests` (`18/18` sandbox fail-closed & Compose isolation tests; `1,073` unit/integration tests passing prior to Wave 2 cross-integration test updates in `test_release_regression_s7.py` and `test_project_edit_frozen_snapshots.py`) |
+| **Backend Domain, Lab 3 & Sandbox Policy Suites** | `cd backend && .venv/bin/pytest tests/unit tests/integration ../Lab3_AuthService_Automation.py --cov=app --cov-branch` + `cd backend && .venv/bin/pytest -q ../sandbox/tests tests/performance` | **PASSED** (`1,152/1,152` unit/integration/Lab3 tests passing: `727` unit + `335` integration + `90` Lab3, `12` `live` tests deselected; `93.90%` statement / `82.08%` branch / `91.21%` combined coverage; plus `19/19` passing across `sandbox/tests` (`18` fail-closed & Compose isolation) and `tests/performance` (`1` read-latency test)) |
 | **Frontend ESLint Check** | `cd frontend && npm run lint` | **PASSED** (`0` ESLint errors across all Carbon Dark components, routes, and feature modules) |
-| **Frontend Vitest Unit & Component Suite** | `cd frontend && npm test -- --run` | **PASSED** (`54/54` test files, `642+` tests passing across setup, shell, onboarding, executions, evaluations, reports, and audit) |
+| **Frontend Vitest Unit & Component Suite** | `cd frontend && npx vitest run --reporter=json --outputFile=../outputs/backend-labs-latest/frontend-vitest.json` | **PASSED** (`54/54` test files, `642/642` tests passing across setup, shell, onboarding, executions, evaluations, reports, and audit) |
 | **Frontend Production Bundle Split Check** | `cd frontend && npm run build` | **PASSED** (`18` JS chunks emitted, **every chunk `< 500 kB`**, max chunk `react-core` `~223 kB`, `0` chunk-size warnings) |
 
 > **Honest Scope & Locked Governance Gates (`AGENTS.md`, `Phụ lục F`, `Phụ lục I`)**:
@@ -44,3 +44,17 @@ This report documents the automated verification baseline for **Test Quality Lab
    - **Shared API Client & 10-Metric Normalization**: `frontend/src/services/api.test.js`, `frontend/tests/services/phase1ApiClient.test.js`, `frontend/tests/evaluations/evaluations-api.test.js`, `frontend/tests/evaluations/evaluation-metrics.test.js`.
    - **Setup, `20 MiB` CSV, `USER_CUSTOM` Prompts & `CSV_ONLY` Wizard**: `frontend/tests/sources/SourceAndProviderPages.test.jsx`, `frontend/tests/datasets/ColumnMappingCard.test.jsx`, `frontend/tests/datasets/DatasetsManager.test.jsx`, `frontend/tests/prompts/PromptsManagementPage.test.jsx`, `frontend/tests/experiments/ExperimentSetupPage.test.jsx`, `frontend/tests/generation/GenerationProgressPage.test.jsx`, `frontend/tests/generation/GenerationArtifactsPage.test.jsx`.
    - **Analytics, Honest Modals, Strategy Comparison & Keyboard/ARIA Primitives**: `frontend/tests/components/Modal.test.jsx`, `frontend/tests/components/Primitives.test.jsx`, `frontend/tests/executions/ExecutionDetailModal.test.jsx`, `frontend/tests/executions/TestCaseDetailModal.test.jsx`, `frontend/tests/executions/AssertionQualityCard.test.jsx`, `frontend/tests/executions/QualityEvaluationView.test.jsx`, `frontend/tests/evaluations/EvaluationsPage.test.jsx`, `frontend/tests/reports/ResultsDashboardPage.test.jsx`, `frontend/tests/reports/ResultsProgressOverview.test.jsx`, `frontend/tests/reports/ResultsFiltersBar.test.jsx`, `frontend/tests/reports/ResultsHistoryTable.test.jsx`, `frontend/tests/reports/StrategyComparisonView.test.jsx`, `frontend/tests/reports/report-metrics.test.js`, `frontend/tests/audit/AuditLogPage.test.jsx`.
+
+---
+
+## 4. Lab 1–3 Deliverables Baseline (`2026-12-19`)
+
+Verified via `outputs/backend-labs-latest/workbook-qa.json` (`PASS`, `0` formula errors across all 3 workbooks) and `outputs/backend-labs-latest/delivery-manifest.json` (byte-for-byte identical between repository root and `outputs/backend-labs-latest/`):
+
+| Deliverable | Version | Sheets (Charts) | Test Counts & Result | Bytes | SHA-256 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `Lab1_Black_Box_Test_Cases.xlsx` | `v1.4` (`TQL_LAB1_BB_v1.4`) | `24` (`0` charts) | `989` cases (`982` Pass, `0` Fail, `7` Untested; `642` FE Vitest + `340` BE [`335` integration + `2` health + `3` probes] + `7` live/readiness) | `175,210` | `e5ae9fb6fa7a8e811a9cfe3c48465a0e47c3a73fd192b451a3ca18f59d60b85f` |
+| `Lab2_Unit_Test_Cases.xlsx` | `v1.5` (`TQL_LAB2_UTC_v1.5`) | `79` (`2` charts) | `790` cases (`790` PASS, `0` FAIL; `727` BE unit + `63` Lab 3 cataloged cases) | `586,608` | `c596b0058a5c6ba5c93cda3a6fa6b66c0daa5404f685bdb44642b098b9a9eb05` |
+| `Lab3_Automation_Test_Report.xlsx` | `Lab3` (`SRS v1.2`, `2026-12-19`) | `4` (`0` charts) | `1,152` cases (`1,152` PASS, `0` FAIL; `335` integration + `727` unit + `90` Lab 3) | `203,073` | `f885f9439c2216526ea53b4a1c520290a99577c957b1d364d4ab033305eaf951` |
+
+> **Governance Preservation**: All Lab 1–3 evidence preserves `AGENTS.md` boundaries (`SANDBOX_DISABLED` fail-closed `BLOCKED` / `N/A`, `TBD-04` official `L1`–`L5` templates unapproved / `USER_CUSTOM` only, and `10` `Phụ lục D` metric states distinguishing numeric `0.0`, `N/A`, `FAILED`, and `TIMEOUT`).
