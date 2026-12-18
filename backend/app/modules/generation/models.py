@@ -47,6 +47,8 @@ class GenerationRunStatus(StrEnum):
 ACTIVE_JOB_STATUSES: tuple[str, ...] = (
     GenerationJobStatus.QUEUED.value,
     GenerationJobStatus.RUNNING.value,
+    GenerationJobStatus.PAUSED.value,
+    GenerationJobStatus.CANCELLING.value,
 )
 
 TERMINAL_JOB_STATUSES: tuple[str, ...] = (

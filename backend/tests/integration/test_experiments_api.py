@@ -345,3 +345,132 @@ def test_project_experiment_list_summary_filters_and_paging(exp_api) -> None:
     foreign = client.get(url)
     assert foreign.status_code == 404
     assert foreign.json()["detail"]["code"] == "NOT_FOUND"
+
+
+
+def _csv_config(api):
+    with Session(api["engine"]) as db:
+        svc = DatasetService(db)
+        version = svc.create(api["owner_id"],api["project_id"],[
+            {"row_number":n,"task_id":f"case-{n}","function_name":"add",
+             "python_source":f"def add(x):\n    return x + {delta}\n",
+             "input_data":f"[{n}]","expected_output":str(n+delta)}
+            for n,delta in [(2,1),(3,2),(4,1)]
+        ])
+        chosen = svc.select(api["owner_id"],api["project_id"],version.dataset_id,[2,3,4])
+        return {"dataset_id":str(chosen.dataset_id),"dataset_revision":chosen.revision,
+                "function_names":["add"],"models":[{"provider":"groq","model":"test-model"}],
+                "strategies":["L1"],"repeats":1}
+
+
+def _approve_fixture(api, strategy="L1", **protocol):
+    client = api["client"]
+    base = f"/api/v1/projects/{api['project_id']}"
+    assert client.put(f"{base}/ai-configs/groq", json={
+        "default_model":"test-model","api_key":uuid.uuid4().hex,
+    }).status_code == 200
+    versions = f"{base}/prompts/{strategy}/versions"
+    draft = client.post(versions,json={"user_template":"{function_name} {function_signature}\n{function_code}\n{csv_cases}", **protocol})
+    assert draft.status_code == 201
+    assert client.post(f"{versions}/{draft.json()['version']}/approve").status_code == 200
+
+
+def test_csv_only_distinguishes_source_identity_and_renders_each_case(exp_api,tmp_path):
+    import hashlib
+
+    from app.core.config import Settings
+    from app.infrastructure.llm.mock import MockLLMAdapter, MockSuccess
+    from app.modules.experiments.frozen import verify_snapshot_hash
+    from app.modules.experiments.repository import ExperimentRepository
+    from app.modules.generation.schemas import GenerationStartInput
+    from app.modules.generation.service import GenerationExecutionService, GenerationService
+
+    client = exp_api["client"]
+    base = f"/api/v1/projects/{exp_api['project_id']}/experiments"
+    config = _csv_config(exp_api)
+    _approve_fixture(exp_api)
+    validation = client.post(f"{base}/validate",json=config).json()
+    assert validation["can_freeze"] and validation["run_count"] == 2
+    assert validation["normalized_config"]["selected_rows"] == [2,3,4]
+    exp = client.post(base,json={"name":"Case grouping","config":config}).json()
+    assert exp["run_count"] == client.get(base).json()[0]["run_count"] == 2
+    path = f"{base}/{exp['id']}/snapshots"
+    response = client.post(path)
+    assert response.status_code == 201
+    snap = response.json()
+    assert snap["input_mode"] == "CSV_ONLY"
+    assert all(snap[key] is None for key in ("source_id","source_revision","source_sha256","frozen_code"))
+    assert snap["run_count"] == len(snap["runs"]) == 2
+    assert [fn["row_numbers"] for fn in snap["frozen_functions"]] == [[2,4],[3]]
+    assert len({run["target_source_sha256"] for run in snap["runs"]}) == 2
+    for row in snap["frozen_rows"]:
+        assert row["source_sha256"] == row["target_source_sha256"] == hashlib.sha256(row["python_source"].encode()).hexdigest()
+        assert row["expected_output_provenance"] == "csv"
+        assert row["input_data"] == [row["row_number"]]
+    prompt = snap["frozen_prompts"]["L1"]
+    assert prompt["origin"] == "USER_CUSTOM" and prompt["schema_version"] == "pytest-module/v1"
+    assert len(prompt["output_schema_sha256"]) == 64
+    assert client.post(path).json()["snapshot_sha256"] == snap["snapshot_sha256"]
+    with Session(exp_api["engine"]) as db:
+        repo = ExperimentRepository(db)
+        sid = uuid.UUID(snap["id"])
+        snapshot = repo.get_snapshot(uuid.UUID(exp["id"]),sid)
+        assert verify_snapshot_hash(snapshot, repo.list_runs(sid))
+        vault = app.dependency_overrides[get_vault]()
+        service = GenerationService(db,vault=vault)
+        launch = service.start_generation(exp_api["owner_id"],exp_api["project_id"],GenerationStartInput(snapshot_id=sid,request_id="csv"))
+        adapter = MockLLMAdapter(steps=[MockSuccess(content="def test_add():\n    assert add(1) > 0\n")]*2)
+        worker = GenerationExecutionService(db,vault=vault,registry=MockLLMAdapter.build_registry(adapter),
+                                           settings=Settings(artifact_dir=str(tmp_path)))
+        assert worker.execute_job(launch.job_id).status == "COMPLETED"
+        runs = service.get_dashboard(exp_api["owner_id"],exp_api["project_id"]).runs
+        for run, planned in zip(runs,snap["runs"],strict=True):
+            assert run.target_source_sha256 == planned["target_source_sha256"]
+            assert run.attempts[0].rendered_prompt_sha256 == planned["rendered_prompt_sha256"]
+    first, second = (call.user_prompt for call in adapter.calls)
+    assert "return x + 1" in first and "case-2" in first and "case-4" in first and "case-3" not in first
+    assert "return x + 2" in second and "case-3" in second and "case-2" not in second and "case-4" not in second
+
+
+@pytest.mark.parametrize("with_source", [False,True])
+def test_rows_must_belong_to_selected_functions_on_every_write(exp_api,with_source):
+    from app.modules.experiments.models import Experiment
+
+    client = exp_api["client"]
+    base = f"/api/v1/projects/{exp_api['project_id']}/experiments"
+    cfg = _csv_config(exp_api)
+    if with_source:
+        cfg.update(source_id=str(exp_api["source_id"]),source_revision=1)
+    invalid = {**cfg,"function_names":["subtract"]}
+    exp = client.post(base,json={"name":"Valid","config":cfg}).json()
+    path = f"{base}/{exp['id']}"
+    responses = [client.post(f"{base}/validate",json=invalid),
+                 client.post(base,json={"name":"Mismatch","config":invalid}),
+                 client.patch(path,json={"config":invalid})]
+    with Session(exp_api["engine"]) as db:
+        db.get(Experiment,uuid.UUID(exp["id"])).draft_config = invalid
+        db.commit()
+    responses.append(client.post(f"{path}/snapshots"))
+    for response in responses:
+        assert response.status_code == 422
+        assert "selected_rows" in response.json()["detail"]["fields"]
+    assert client.get(f"{path}/snapshots").json() == []
+
+
+def test_csv_only_selection_limits_and_protocol_mismatch(exp_api):
+    cfg = _csv_config(exp_api)
+    client = exp_api["client"]
+    base = f"/api/v1/projects/{exp_api['project_id']}/experiments"
+    for change in ({"selected_rows":[]},{"selected_rows":[100]},{"function_names":["add","missing"]},
+                   {"dataset_id":str(exp_api["dataset_id"]),"dataset_revision":exp_api["dataset_rev"]}):
+        result = client.post(f"{base}/validate",json={**cfg,**change})
+        assert result.status_code == 422 and result.json()["detail"]["code"] == "INPUT_INVALID"
+    limit = client.post(f"{base}/validate",json={**cfg,"repeats":501})
+    assert limit.json()["detail"]["code"] == "EXPERIMENT_RUN_LIMIT"
+    _approve_fixture(exp_api)
+    _approve_fixture(exp_api,"L2",output_schema={"type":"object","properties":{"x":{"type":"integer"}}})
+    cfg["strategies"] = ["L1","L2"]
+    assert client.post(f"{base}/validate",json=cfg).status_code == 422
+    exp = client.post(base,json={"name":"Protocol mismatch","config":cfg}).json()
+    blocked = client.post(f"{base}/{exp['id']}/snapshots")
+    assert blocked.status_code == 422 and "strategies" in blocked.json()["detail"]["fields"]

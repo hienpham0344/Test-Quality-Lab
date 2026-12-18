@@ -81,7 +81,9 @@ class GenerationRunOutput(BaseModel):
     repeat: int
     status: GenerationRunStatus
     attempt_count: int
-    attempts: list[GenerationAttemptOutput] | None = None
+    rendered_prompt_redacted: dict[str, Any] | None = None
+    rendered_prompt_sha256: str | None = None
+    attempts: list[GenerationAttemptOutput] = Field(default_factory=list)
     target_source_sha256: str | None = None
     artifact_sha256: str | None
     error: GenerationErrorOutput | None
@@ -97,6 +99,9 @@ class GenerationArtifactsOutput(BaseModel):
 
     run_id: uuid.UUID
     job_id: uuid.UUID
+    rendered_prompt_redacted: dict[str, Any] | None = None
+    rendered_prompt_sha256: str | None = None
+    attempts: list[GenerationAttemptOutput] = Field(default_factory=list)
     status: GenerationRunStatus
     raw_response: str | None
     parsed_test: str | None

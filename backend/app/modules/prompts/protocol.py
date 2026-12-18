@@ -2,7 +2,11 @@
 
 import json
 import re
+from copy import deepcopy
 from typing import Any
+
+from app.core.exceptions import AppError, ErrorCode
+from app.core.srs_contracts import PromptOrigin
 
 try:
     from jsonschema import SchemaError
@@ -137,3 +141,55 @@ def validate_output_schema(value: dict[str, Any]) -> dict[str, Any]:
 
 def canonicalize_output_schema(value: dict[str, Any]) -> str:
     return canonical_json(validate_output_schema(value))
+
+
+DEFAULT_SCHEMA_VERSION = "pytest-module/v1"
+DEFAULT_PYTEST_MODULE_SCHEMA = validate_output_schema(
+    {
+        "type": "object",
+        "properties": {"test_module": {"type": "string", "minLength": 1}},
+        "required": ["test_module"],
+        "additionalProperties": False,
+    }
+)
+
+
+def resolve_user_protocol(
+    version: str | None, schema: dict[str, Any] | None
+) -> tuple[str, dict[str, Any]]:
+    if version is None:
+        version = DEFAULT_SCHEMA_VERSION
+    if schema is None and version == DEFAULT_SCHEMA_VERSION:
+        schema = deepcopy(DEFAULT_PYTEST_MODULE_SCHEMA)
+    try:
+        validate_schema_version(version)
+    except ValueError as exc:
+        raise AppError(ErrorCode.INPUT_INVALID, str(exc), {"schema_version": str(exc)}) from exc
+    if schema is None:
+        raise AppError(
+            ErrorCode.INPUT_INVALID,
+            "Custom protocol requires output_schema",
+            {"output_schema": "Required for custom schema_version"},
+        )
+    try:
+        return version, validate_output_schema(schema)
+    except ValueError as exc:
+        raise AppError(ErrorCode.INPUT_INVALID, str(exc), {"output_schema": str(exc)}) from exc
+
+
+def protocol_key(
+    origin: str | None, version: str | None, schema: dict[str, Any] | None
+) -> tuple[str, str]:
+    """Validate persisted metadata without defaulting missing legacy fields."""
+    if origin != PromptOrigin.USER_CUSTOM.value or version is None or schema is None:
+        raise ValueError("Missing user-defined output protocol")
+    return validate_schema_version(version), canonicalize_output_schema(schema)
+
+
+def require_consistent_protocol(keys: set[tuple[str, str]]) -> None:
+    if len(keys) > 1:
+        raise AppError(
+            ErrorCode.INPUT_INVALID,
+            "Selected strategies have incompatible output protocols",
+            {"strategies": "schema_version and output_schema must match across strategies"},
+        )

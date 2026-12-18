@@ -17,6 +17,12 @@ from app.modules.ai_config.service import AIConfigService
 from app.modules.audit.service import AuditAction, AuditService
 from app.modules.datasets.models import DatasetVersion
 from app.modules.datasets.repository import DatasetRepository
+from app.modules.experiments.frozen import (
+    FrozenTargetKey,
+    compute_snapshot_hash,
+    frozen_target_key,
+    render_target_prompt,
+)
 from app.modules.experiments.models import Experiment, ExperimentSnapshot, ExperimentSnapshotRun
 from app.modules.experiments.repository import ExperimentRepository
 from app.modules.experiments.schemas import (
@@ -36,10 +42,11 @@ from app.modules.experiments.validation import (
     NormalizedExperimentConfig,
     extract_ast_function_map,
     normalize_experiment_config,
+    resolve_selected_rows,
 )
 from app.modules.projects.repository import ProjectRepository
 from app.modules.prompts.models import StrategyCode
-from app.modules.prompts.renderer import SafePromptRenderer
+from app.modules.prompts.protocol import protocol_key, require_consistent_protocol
 from app.modules.prompts.service import PromptRegistryService
 from app.modules.sources.models import SourceVersion
 from app.modules.sources.repository import SourceRepository
@@ -61,10 +68,14 @@ class ExperimentPage:
 
 def derive_experiment_status(snapshot_count: int, job_statuses: list[str]) -> ExperimentStatus:
     """An active job wins (RUNNING over QUEUED); otherwise the latest job; otherwise DRAFT/READY."""
-    if ExperimentStatus.RUNNING.value in job_statuses:
-        return ExperimentStatus.RUNNING
-    if ExperimentStatus.QUEUED.value in job_statuses:
-        return ExperimentStatus.QUEUED
+    for status in (
+        ExperimentStatus.RUNNING,
+        ExperimentStatus.CANCELLING,
+        ExperimentStatus.QUEUED,
+        ExperimentStatus.PAUSED,
+    ):
+        if status.value in job_statuses:
+            return status
     if job_statuses:
         return ExperimentStatus(job_statuses[-1])
     return ExperimentStatus.READY if snapshot_count > 0 else ExperimentStatus.DRAFT
@@ -93,74 +104,49 @@ class ExperimentService:
         raw_config: ExperimentConfigInput,
     ) -> tuple[
         NormalizedExperimentConfig,
-        SourceVersion,
+        SourceVersion | None,
         DatasetVersion | None,
         list[dict[str, Any]] | None,
+        dict[FrozenTargetKey, list[int]],
     ]:
         self._require_project(owner_id, project_id)
-        if self.sources.source(owner_id, project_id, raw_config.source_id) is None:
-            raise AppError(ErrorCode.NOT_FOUND, "Python source not found")
-        source_ver = self.sources.version(raw_config.source_id, raw_config.source_revision)
-        if source_ver is None:
-            raise AppError(ErrorCode.NOT_FOUND, "Python source revision not found")
+        cfg = raw_config
+        source = None
+        if cfg.source_id is not None and cfg.source_revision is not None:
+            if self.sources.source(owner_id, project_id, cfg.source_id) is None:
+                raise AppError(ErrorCode.NOT_FOUND, "Python source not found")
+            source = self.sources.version(cfg.source_id, cfg.source_revision)
+            if source is None:
+                raise AppError(ErrorCode.NOT_FOUND, "Python source revision not found")
 
-        available_fns = {fn.name: fn.line for fn in source_ver.functions}
-        normalized = normalize_experiment_config(raw_config, available_functions=available_fns)
-
-        dataset_ver: DatasetVersion | None = None
-        selected_row_dicts: list[dict[str, Any]] | None = None
-        cfg = normalized.config
-
+        dataset = None
+        rows = None
+        targets: dict[FrozenTargetKey, list[int]] = {}
         if cfg.dataset_id is not None and cfg.dataset_revision is not None:
             if self.datasets.dataset(owner_id, project_id, cfg.dataset_id) is None:
                 raise AppError(ErrorCode.NOT_FOUND, "CSV dataset not found")
-            dataset_ver = self.datasets.version(cfg.dataset_id, cfg.dataset_revision)
-            if dataset_ver is None:
+            dataset = self.datasets.version(cfg.dataset_id, cfg.dataset_revision)
+            if dataset is None:
                 raise AppError(ErrorCode.NOT_FOUND, "CSV dataset revision not found")
+            rows, targets = resolve_selected_rows(cfg, dataset, source.sha256 if source else None)
+            cfg = cfg.model_copy(update={"selected_rows": [row["row_number"] for row in rows]})
 
-            effective_rows = (
-                cfg.selected_rows
-                if cfg.selected_rows is not None
-                else sorted(set(dataset_ver.selected_rows))
-            )
-            if not effective_rows:
-                raise AppError(
-                    ErrorCode.INPUT_INVALID,
-                    "Select at least one CSV row for dataset-backed experiment",
-                    {"selected_rows": "At least one row must be selected"},
-                )
-
-            rows_by_num: dict[int, dict[str, Any]] = {
-                int(row["row_number"]): row for row in dataset_ver.rows
+        available = (
+            {fn.name: fn.line for fn in source.functions}
+            if source
+            else {key.function_name: 0 for key in targets}
+        )
+        normalized = normalize_experiment_config(
+            cfg, available_functions=available, target_count=None if source else len(targets)
+        )
+        if source:
+            targets = {
+                frozen_target_key(source.sha256, name): [
+                    row["row_number"] for row in rows or () if row["function_name"] == name
+                ]
+                for name in normalized.function_names
             }
-            chosen: list[dict[str, Any]] = []
-            for row_num in effective_rows:
-                row = rows_by_num.get(row_num)
-                if row is None:
-                    raise AppError(
-                        ErrorCode.INPUT_INVALID,
-                        f"CSV row {row_num} does not exist in dataset revision",
-                        {"selected_rows": f"Unknown row {row_num}"},
-                    )
-                if row.get("status") != "valid":
-                    raise AppError(
-                        ErrorCode.CSV_ROW_INVALID,
-                        f"CSV row {row_num} is not valid and cannot be selected",
-                        {"selected_rows": f"Row {row_num} is not valid"},
-                    )
-                chosen.append(copy.deepcopy(row))
-
-            selected_row_dicts = chosen
-            cfg = cfg.model_copy(update={"selected_rows": effective_rows})
-            normalized = NormalizedExperimentConfig(
-                config=cfg,
-                function_names=normalized.function_names,
-                models=normalized.models,
-                strategies=normalized.strategies,
-                run_count=normalized.run_count,
-            )
-
-        return normalized, source_ver, dataset_ver, selected_row_dicts
+        return normalized, source, dataset, rows, targets
 
     @staticmethod
     def _clean_metadata(name: str, description: str | None) -> tuple[str, str | None]:
@@ -173,10 +159,30 @@ class ExperimentService:
             )
         return cleaned_name, description
 
-    @staticmethod
-    def _to_experiment_output(row: Experiment) -> ExperimentOutput:
+    def _to_experiment_output(self, row: Experiment) -> ExperimentOutput:
         cfg = ExperimentConfigInput.model_validate(row.draft_config)
-        run_count = len(cfg.function_names) * len(cfg.models) * len(cfg.strategies) * cfg.repeats
+        count = len(cfg.function_names)
+        if (
+            cfg.source_id is None
+            and cfg.dataset_id is not None
+            and cfg.dataset_revision is not None
+        ):
+            dataset = self.datasets.version(cfg.dataset_id, cfg.dataset_revision)
+            if dataset is None:
+                raise AppError(ErrorCode.NOT_FOUND, "CSV dataset revision not found")
+            selected = set(
+                cfg.selected_rows if cfg.selected_rows is not None else dataset.selected_rows
+            )
+            names = {item["row_number"]:item["function_name"].strip()
+                     for item in dataset.input_rows if item["row_number"] in selected}
+            count = len(
+                {
+                    (result["source_sha256"], names[result["row_number"]])
+                    for result in dataset.rows
+                    if result["row_number"] in selected
+                }
+            )
+        run_count = count * len(cfg.models) * len(cfg.strategies) * cfg.repeats
         return ExperimentOutput(
             id=row.id,
             project_id=row.project_id,
@@ -241,6 +247,7 @@ class ExperimentService:
                     id=r.id,
                     ordinal=r.ordinal,
                     function_name=r.function_name,
+                    target_source_sha256=r.target_source_sha256,
                     function_line=r.function_line,
                     provider=ProviderId(r.provider),
                     model=r.model,
@@ -274,10 +281,16 @@ class ExperimentService:
             item.strategy: item for item in self.prompts.list_strategies(owner_id, project_id)
         }
         unapproved = [
-            strat
-            for strat in normalized.strategies
-            if summaries[strat].approved_version is None
+            strat for strat in normalized.strategies if summaries[strat].approved_version is None
         ]
+        approved = [
+            self.prompts.require_approved_version(owner_id, project_id, strat)
+            for strat in normalized.strategies
+            if strat not in unapproved
+        ]
+        require_consistent_protocol(
+            {protocol_key(pv.origin, pv.schema_version, pv.output_schema) for pv in approved}
+        )
         return ExperimentValidationOutput(
             normalized_config=normalized.config,
             run_count=normalized.run_count,
@@ -325,7 +338,8 @@ class ExperimentService:
         self._require_project(owner_id, project_id)
         if not 1 <= limit <= EXPERIMENT_LIST_LIMIT_MAX:
             raise AppError(
-                ErrorCode.INPUT_INVALID, "Invalid filter",
+                ErrorCode.INPUT_INVALID,
+                "Invalid filter",
                 {"limit": f"Must be between 1 and {EXPERIMENT_LIST_LIMIT_MAX}"},
             )
         if offset < 0:
@@ -342,12 +356,11 @@ class ExperimentService:
         items.sort(key=lambda item: item.created_at, reverse=order == ExperimentSortOrder.DESC)
         return ExperimentPage(items=items[offset : offset + limit], total=len(items))
 
-    @classmethod
     def _to_list_item(
-        cls, row: Experiment, counts: tuple[int, int, int], job_statuses: list[str]
+        self, row: Experiment, counts: tuple[int, int, int], job_statuses: list[str]
     ) -> ExperimentListItem:
         total, done, failed = counts
-        base = cls._to_experiment_output(row).model_dump()
+        base = self._to_experiment_output(row).model_dump()
         return ExperimentListItem(
             **base,
             status=derive_experiment_status(row.latest_snapshot_number, job_statuses),
@@ -400,12 +413,12 @@ class ExperimentService:
         experiment_id: uuid.UUID,
     ) -> SnapshotDetailOutput:
         self._require_project(owner_id, project_id)
-        exp = self.repo.get_experiment(project_id, experiment_id)
+        exp = self.repo.get_experiment(project_id, experiment_id, lock=True)
         if exp is None:
             raise AppError(ErrorCode.NOT_FOUND, "Experiment not found")
 
         raw_cfg = ExperimentConfigInput.model_validate(exp.draft_config)
-        normalized, source_ver, dataset_ver, selected_row_dicts = self._resolve_inputs(
+        normalized, source_ver, dataset_ver, selected_row_dicts, targets = self._resolve_inputs(
             owner_id, project_id, raw_cfg
         )
 
@@ -419,6 +432,7 @@ class ExperimentService:
                     "model": target.model,
                     "credential_key_id": cred.key_id,
                     "credential_key_hint": cred.key_hint,
+                    "credential_updated_at": cred.updated_at.isoformat(),
                 }
             )
 
@@ -430,6 +444,10 @@ class ExperimentService:
             approved_by_strategy[strat] = pv
             frozen_prompts[strat.value] = {
                 "template_id": str(pv.template_id),
+                "origin": pv.origin,
+                "schema_version": pv.schema_version,
+                "output_schema": copy.deepcopy(pv.output_schema),
+                "output_schema_sha256": _canonical_sha256(pv.output_schema),
                 "version": pv.version,
                 "sha256": pv.sha256,
                 "system_template": pv.system_template,
@@ -437,55 +455,53 @@ class ExperimentService:
                 "required_variables": list(pv.required_variables),
             }
 
-        # 3. Extract static AST function details and render deterministic prompt hashes.
-        fn_map = extract_ast_function_map(source_ver.code)
-        frozen_functions: list[dict[str, Any]] = []
-        rendered_hash_by_pair: dict[tuple[str, StrategyCode], str] = {}
+        require_consistent_protocol(
+            {
+                protocol_key(pv.origin, pv.schema_version, pv.output_schema)
+                for pv in approved_by_strategy.values()
+            }
+        )
 
-        for fn_name in normalized.function_names:
-            extracted = fn_map.get(fn_name)
+        # Keep the source digest in the key even when several rows define the same name.
+        module = source_ver.code if source_ver else None
+        sources = (
+            {source_ver.sha256: source_ver.code} if source_ver else
+            {row["target_source_sha256"]: row["python_source"] for row in selected_row_dicts or []}
+        )
+        functions_by_source = {
+            digest: extract_ast_function_map(code) for digest, code in sources.items()
+        }
+        frozen_functions: list[dict[str, Any]] = []
+        rendered_hash_by_pair: dict[tuple[FrozenTargetKey, StrategyCode], str] = {}
+        for key, numbers in targets.items():
+            digest, name = key
+            extracted = functions_by_source[digest].get(name)
             if extracted is None:
                 raise AppError(
                     ErrorCode.INPUT_INVALID,
-                    f"Function '{fn_name}' could not be extracted from source AST",
-                    {"function_names": f"Missing AST definition for '{fn_name}'"},
+                    "Missing AST definition",
+                    {"function_names": f"Cannot extract {name}"},
                 )
-            frozen_functions.append(
-                {
-                    "name": extracted.name,
-                    "line": extracted.line,
-                    "signature": extracted.signature,
-                    "docstring": extracted.docstring,
-                    "code": extracted.code,
-                }
-            )
-            matching_cases = (
-                [r for r in selected_row_dicts if r.get("function_name") == fn_name]
-                if selected_row_dicts is not None
-                else []
-            )
-            render_ctx = {
-                "function_name": extracted.name,
-                "function_signature": extracted.signature,
-                "function_code": extracted.code,
-                "module_code": source_ver.code,
+            function = {
+                "name": name,
+                "line": extracted.line,
+                "lineno": extracted.line,
+                "end_lineno": extracted.end_line,
+                "signature": extracted.signature,
                 "docstring": extracted.docstring,
-                "csv_cases": json.dumps(
-                    matching_cases, sort_keys=True, separators=(",", ":"), ensure_ascii=False
-                ),
+                "code": extracted.code,
+                "target_source_sha256": digest,
+                "source_sha256": digest,
+                "row_numbers": numbers,
             }
+            if source_ver is None:
+                function["python_source"] = sources[digest]
+            frozen_functions.append(function)
             for strat in normalized.strategies:
-                pv = approved_by_strategy[strat]
-                rendered = SafePromptRenderer.render(
-                    strategy=pv.strategy,
-                    version=pv.version,
-                    template_sha256=pv.sha256,
-                    system_template=pv.system_template,
-                    user_template=pv.user_template,
-                    required_variables=list(pv.required_variables),
-                    context=render_ctx,
+                rendered = render_target_prompt(
+                    strat.value, frozen_prompts[strat.value], function, selected_row_dicts, module
                 )
-                rendered_hash_by_pair[(fn_name, strat)] = rendered.rendered_sha256
+                rendered_hash_by_pair[key, strat] = rendered.rendered_sha256
 
         # 4. Materialize deterministic planned run matrix.
         frozen_params = normalized.config.parameters.model_dump(mode="json")
@@ -494,17 +510,18 @@ class ExperimentService:
         runs: list[ExperimentSnapshotRun] = []
         ordinal = 0
 
-        for fn_name in normalized.function_names:
-            fn_line = fn_map[fn_name].line
+        for key in targets:
+            digest, fn_name = key
+            fn_line = functions_by_source[digest][fn_name].line
             for target in normalized.models:
                 for strat in normalized.strategies:
                     pv = approved_by_strategy[strat]
-                    rendered_sha = rendered_hash_by_pair[(fn_name, strat)]
+                    rendered_sha = rendered_hash_by_pair[key, strat]
                     for repeat_idx in range(1, normalized.config.repeats + 1):
                         ordinal += 1
                         run_hash = _canonical_sha256(
                             {
-                                "source_sha256": source_ver.sha256,
+                                "source_sha256": digest,
                                 "dataset_sha256": dataset_ver.sha256 if dataset_ver else None,
                                 "function_name": fn_name,
                                 "function_line": fn_line,
@@ -524,6 +541,7 @@ class ExperimentService:
                                 snapshot_id=snapshot_id,
                                 ordinal=ordinal,
                                 function_name=fn_name,
+                                target_source_sha256=digest,
                                 function_line=fn_line,
                                 provider=target.provider.value,
                                 model=target.model,
@@ -541,26 +559,6 @@ class ExperimentService:
             if normalized.config.selected_rows is not None
             else None
         )
-        snapshot_sha = _canonical_sha256(
-            {
-                "source_id": str(source_ver.source_id),
-                "source_revision": source_ver.revision,
-                "source_sha256": source_ver.sha256,
-                "frozen_code": source_ver.code,
-                "frozen_functions": frozen_functions,
-                "dataset_id": str(dataset_ver.dataset_id) if dataset_ver else None,
-                "dataset_revision": dataset_ver.revision if dataset_ver else None,
-                "dataset_sha256": dataset_ver.sha256 if dataset_ver else None,
-                "frozen_rows": selected_row_dicts,
-                "frozen_selected_rows": frozen_selected_rows,
-                "frozen_models": frozen_models,
-                "frozen_parameters": frozen_params,
-                "frozen_prompts": frozen_prompts,
-                "repeats": normalized.config.repeats,
-                "run_hashes": [r.run_hash for r in runs],
-            }
-        )
-
         now = utcnow()
         exp.latest_snapshot_number = next_number
         exp.updated_at = now
@@ -569,10 +567,10 @@ class ExperimentService:
             experiment_id=exp.id,
             project_id=project_id,
             snapshot_number=next_number,
-            source_id=source_ver.source_id,
-            source_revision=source_ver.revision,
-            source_sha256=source_ver.sha256,
-            frozen_code=source_ver.code,
+            source_id=source_ver.source_id if source_ver else None,
+            source_revision=source_ver.revision if source_ver else None,
+            source_sha256=source_ver.sha256 if source_ver else None,
+            frozen_code=module,
             frozen_functions=frozen_functions,
             dataset_id=dataset_ver.dataset_id if dataset_ver else None,
             dataset_revision=dataset_ver.revision if dataset_ver else None,
@@ -584,9 +582,9 @@ class ExperimentService:
             frozen_prompts=frozen_prompts,
             repeats=normalized.config.repeats,
             run_count=len(runs),
-            snapshot_sha256=snapshot_sha,
             created_at=now,
         )
+        snapshot.snapshot_sha256 = compute_snapshot_hash(snapshot, runs)
         self.repo.add_snapshot(snapshot)
         self.db.flush()
         self.repo.add_snapshot_runs(runs)

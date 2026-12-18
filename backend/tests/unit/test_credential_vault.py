@@ -65,3 +65,17 @@ def test_mask_secret_never_exposes_prefix_or_short_keys() -> None:
     masked = mask_secret("gsk_live_1234567890wxyz")
     assert masked == "••••••••wxyz"
     assert "gsk_live" not in masked
+
+
+
+def test_vault_rejects_noncanonical_envelopes_and_invalid_key_ids():
+    import uuid
+
+    vault = CredentialVault(f"key-1:{uuid.uuid4().hex}")
+    _, envelope = vault.encrypt(uuid.uuid4().hex, aad="test-project:groq")
+    for invalid in (envelope + "!", envelope.replace("v1:", "v2:"), envelope[:-5]):
+        with pytest.raises(AppError) as error:
+            vault.decrypt(invalid, aad="test-project:groq")
+        assert error.value.code == ErrorCode.ACCESS_DENIED
+    with pytest.raises(AppError):
+        CredentialVault(f"{'a'*65}:{uuid.uuid4().hex}")

@@ -264,7 +264,7 @@ def test_transient_503_retries_only_remaining_runs_and_writes_verified_artifacts
                 status_code=503, body="Service temporarily overloaded", reflect_api_key=True
             ),
             MockSuccess(content="def test_div_r2():\n    assert divide(8, 2) == 4.0\n"),
-            MockSuccess(content=f"# leaked {secret}\ndef test_div_r3():\n    assert True\n"),
+            MockSuccess(content=f"# leaked {secret}\ndef test_div_r3():\n    assert divide(9, 3) == 3\n"),
         ],
     )
     registry = MockLLMAdapter.build_registry(adapter)
@@ -300,6 +300,10 @@ def test_transient_503_retries_only_remaining_runs_and_writes_verified_artifacts
     assert final_dash["jobs"][0]["status"] == "COMPLETED"
     assert [r["status"] for r in final_dash["runs"]] == ["COMPLETED", "COMPLETED", "COMPLETED"]
     assert [r["attempt_count"] for r in final_dash["runs"]] == [1, 2, 1]
+    retried = final_dash["runs"][1]["attempts"]
+    assert [(a["attempt_no"],a["dispatch_state"]) for a in retried] == [(1,"SENT"),(2,"SENT")]
+    assert retried[0]["error_info"]["code"] == "PROVIDER_UNAVAILABLE"
+    assert retried[1]["artifact_sha256"] == final_dash["runs"][1]["artifact_sha256"]
     assert [r["repeat"] for r in final_dash["runs"]] == [1, 2, 3]
 
     # Verify artifacts on disk match sha256 and scrubbed any leaked secret in run #3.
@@ -353,6 +357,9 @@ def test_401_reflected_key_is_redacted_failed_and_timeout_marks_timeout(gen_qa_a
     assert runs[0]["error"]["stage"] == "provider"
     assert "[REDACTED]" in runs[0]["error"]["message"]
     assert runs[1]["error"]["code"] == "PROVIDER_TIMEOUT"
+    assert runs[0]["attempts"][0]["dispatch_state"] == "SENT"
+    assert runs[1]["attempts"][0]["dispatch_state"] == "UNKNOWN"
+    assert runs[1]["attempts"][0]["response_received_at"] is None
     assert "[REDACTED]" in runs[1]["error"]["message"]
 
     with Session(gen_qa_api["engine"]) as db:
@@ -404,13 +411,16 @@ def test_mid_batch_cancellation_stops_remaining_queued_runs_and_multi_project_is
                 json={"reason": "Stop remaining runs"},
             )
             assert cancel_res.status_code == 200
-            assert cancel_res.json()["status"] == "CANCELLED"
+            assert cancel_res.json()["status"] == "CANCELLING"
+            assert not db.in_transaction()
+            duplicate = client.post(f"/api/v1/projects/{proj_a_id}/generation/jobs/{job_a_id}/cancel")
+            assert duplicate.json() == cancel_res.json()
 
     adapter_a = MockLLMAdapter(
         ProviderId.GROQ,
         steps=[
             MockSuccess(
-                content="def test_run_1():\n    assert True\n", on_call=cancel_during_first_run
+                content="def test_run_1():\n    assert divide(2, 2) == 1\n", on_call=cancel_during_first_run
             ),
             MockSuccess(content="def test_should_not_run():\n    assert True\n"),
         ],
@@ -428,24 +438,25 @@ def test_mid_batch_cancellation_stops_remaining_queued_runs_and_multi_project_is
     assert len(adapter_a.calls) == 1
     dash_a = client.get(f"/api/v1/projects/{proj_a_id}/generation").json()
     assert dash_a["jobs"][0]["status"] == "CANCELLED"
-    assert [r["status"] for r in dash_a["runs"]] == [
-        "COMPLETED",
-        "CANCELLED",
-        "CANCELLED",
-        "CANCELLED",
-    ]
+    assert [r["status"] for r in dash_a["runs"]] == ["CANCELLED"] * 4
+    first = dash_a["runs"][0]
+    assert first["artifact_sha256"] is None
+    [attempt] = first["attempts"]
+    assert attempt["dispatch_state"] == "SENT"
+    assert attempt["response_received_at"] and attempt["finished_at"]
+    assert attempt["validation"]["eligible"] is True
+    assert all(not r["attempts"] for r in dash_a["runs"][1:])
 
-    # Cancelling an already terminal CANCELLED job returns 409 GENERATION_CONFLICT.
     dup_cancel = client.post(f"/api/v1/projects/{proj_a_id}/generation/jobs/{job_a_id}/cancel")
-    assert dup_cancel.status_code == 409
-    assert dup_cancel.json()["detail"]["code"] == "GENERATION_CONFLICT"
+    assert dup_cancel.status_code == 200
+    assert dup_cancel.json() == dash_a["jobs"][0]
 
     with Session(gen_qa_api["engine"]) as db:
         actions_a = list(
             db.scalars(select(AuditEvent.action).where(AuditEvent.user_id == gen_qa_api["owner_a"]))
         )
         assert "generation.started" in actions_a
-        assert "generation.cancelled" in actions_a
+        assert actions_a.count("generation.cancelled") == 1
 
     # Meanwhile Project B's queued job is completely unaffected and executes cleanly to COMPLETED!
     adapter_b = MockLLMAdapter(ProviderId.GROQ, steps=[MockSuccess(), MockSuccess()])

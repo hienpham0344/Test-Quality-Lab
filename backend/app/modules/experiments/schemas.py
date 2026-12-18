@@ -5,7 +5,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, computed_field, model_validator
 
 from app.core.srs_contracts import MAX_PLANNED_RUNS, MAX_TARGET_FUNCTIONS, ExperimentInputMode
 from app.infrastructure.llm import GenerationParameters, ProviderId
@@ -28,7 +28,7 @@ class ExperimentConfigInput(BaseModel):
     function_names: list[str] = Field(min_length=1, max_length=MAX_TARGET_FUNCTIONS)
     dataset_id: uuid.UUID | None = None
     dataset_revision: int | None = Field(default=None, gt=0)
-    selected_rows: list[int] | None = None
+    selected_rows: list[StrictInt] | None = None
     models: list[ModelTargetInput] = Field(min_length=1, max_length=50)
     strategies: list[StrategyCode] = Field(min_length=1, max_length=5)
     repeats: int = Field(default=1, ge=1, le=MAX_PLANNED_RUNS)

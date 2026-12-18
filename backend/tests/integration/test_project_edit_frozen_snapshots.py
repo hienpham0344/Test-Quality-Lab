@@ -561,8 +561,16 @@ def test_interleaved_project_edits_and_multiple_snapshots_preserve_all_historica
     )
     assert snap_1["snapshot_number"] == 1
 
-    # Evaluate a manual run linked to Snapshot #1.
-    run_1_id = uuid.uuid4()
+    # Wave 0 requires a persisted generation_run for the metric FK.
+    launch = client.post(
+        f"/api/v1/projects/{project_id}/generation",
+        json={"snapshot_id": snap_1["id"], "request_id": "interleaved-snapshot-1"},
+    )
+    assert launch.status_code == 202 and launch.json()["status"] == "COMPLETED"
+    run = client.get(f"/api/v1/projects/{project_id}/generation").json()["runs"][0]
+    assert run["snapshot_id"] == snap_1["id"]
+    assert run["target_source_sha256"] == snap_1["source_sha256"]
+    run_1_id = run["id"]
     eval_1 = copy.deepcopy(
         client.post(
             f"/api/v1/projects/{project_id}/evaluations/runs/{run_1_id}/evaluate",

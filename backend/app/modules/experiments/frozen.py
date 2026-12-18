@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from app.core.srs_contracts import ExperimentInputMode
 from app.modules.prompts.protocol import canonical_json
+from app.modules.prompts.renderer import RenderedPrompt, SafePromptRenderer
 
 if TYPE_CHECKING:
     from app.modules.experiments.models import ExperimentSnapshot, ExperimentSnapshotRun
@@ -149,3 +150,41 @@ def verify_snapshot_hash(
         if hmac.compare_digest(expected, actual):
             return True
     return False
+
+
+def render_target_prompt(
+    strategy: str,
+    prompt: Mapping[str, Any],
+    function: Mapping[str, Any],
+    rows: Sequence[dict[str, Any]] | None,
+    module: str | None,
+) -> RenderedPrompt:
+    """Use the same source identity and case selection at freeze and dispatch."""
+    fn_digest = function.get("target_source_sha256") or function.get("source_sha256")
+    cases = [
+        row
+        for row in rows or ()
+        if row["function_name"] == function["name"]
+        and (
+            row.get("target_source_sha256")
+            or row.get("source_sha256")
+            or (fn_digest if module is not None else None)
+        )
+        == fn_digest
+    ]
+    return SafePromptRenderer.render(
+        strategy=strategy,
+        version=prompt["version"],
+        template_sha256=prompt["sha256"],
+        system_template=prompt.get("system_template"),
+        user_template=prompt["user_template"],
+        required_variables=list(prompt["required_variables"]),
+        context={
+            "function_name": function["name"],
+            "function_signature": function["signature"],
+            "function_code": function["code"],
+            "docstring": function["docstring"],
+            "module_code": module if module is not None else function["python_source"],
+            "csv_cases": canonical_json(cases),
+        },
+    )

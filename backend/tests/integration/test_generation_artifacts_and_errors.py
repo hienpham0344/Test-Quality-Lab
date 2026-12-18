@@ -131,7 +131,7 @@ def test_classify_run_error(exc, kind, code, retryable, pauses):
 
 def test_retry_after_parsing_and_countdown_bounds():
     assert parse_retry_after("12") == 12.0
-    assert parse_retry_after("Wed, 21 Oct 2026 07:28:00 GMT") is None
+    assert parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT") == 0
     assert parse_retry_after("-1") is None
     assert parse_retry_after(None) is None
     assert TransientGenerationError("x").countdown == 5.0
@@ -189,10 +189,12 @@ def test_raw_response_metadata_parsed_artifact_and_artifacts_endpoint(gen_api):
     artifact = (api["artifact_dir"] / good.artifact_relpath).read_text(encoding="utf-8")
     assert artifact == good.parsed_code and "```" not in artifact
 
-    # Prose is not valid Python: Generated, but not Syntax valid (stages stay separate, FR-GEN-004).
-    assert prose.status == "COMPLETED"
+    # Prose with no extractable Python fails at the parse stage.
+    assert prose.status == "FAILED"
     assert prose.validation["eligible"] is False
-    assert prose.validation["failed_stage"] in {"syntax_valid", "structure_valid"}
+    assert prose.validation["failed_stage"] == "parsed"
+    assert prose.error_info["code"] == "ARTIFACT_INVALID"
+    assert prose.artifact_relpath is None
 
     # An empty response cannot be parsed: Parsing Failed, raw response kept (empty), no artifact.
     assert empty.status == "FAILED"
@@ -202,6 +204,12 @@ def test_raw_response_metadata_parsed_artifact_and_artifacts_endpoint(gen_api):
     res = client.get(f"/api/v1/projects/{proj_id}/generation/runs/{good.id}/artifacts")
     assert res.status_code == 200
     body = res.json()
+    [attempt] = body["attempts"]
+    assert attempt["dispatch_state"] == "SENT" and attempt["response_received_at"]
+    assert attempt["rendered_prompt_sha256"] == body["rendered_prompt_sha256"]
+    assert body["rendered_prompt_redacted"]["user"] == adapter.calls[0].user_prompt
+    assert attempt["validation"] == body["validation"]
+    assert attempt["response_metadata"] == body["response_metadata"]
     assert body["raw_response"] == GOOD_TEST and body["parsed_test"] == good.parsed_code
     assert body["validation"]["stages"]["executable"] == "NOT_VERIFIED"
     failed = client.get(f"/api/v1/projects/{proj_id}/generation/runs/{empty.id}/artifacts").json()
@@ -235,15 +243,16 @@ def test_quota_exhaustion_pauses_unsent_runs_and_keeps_completed_ones(gen_api):
         MockHTTPError(status_code=429, body="You exceeded your current quota"),
     ])
     job = _execute(api, job_id, adapter)
-    assert job.status == "FAILED"
+    assert job.status == "PAUSED"
     first, quota, *unsent = _runs(api, job_id)
     assert first.status == "COMPLETED" and first.artifact_sha256  # completed result kept
     assert quota.status == "FAILED" and quota.error_info["code"] == "PROVIDER_QUOTA_EXHAUSTED"
-    assert [r.status for r in unsent] == ["FAILED", "FAILED"]
+    assert [r.status for r in unsent] == ["PAUSED", "PAUSED"]
     assert all(r.error_info["code"] == "PROVIDER_PAUSED" and r.attempt_count == 0 for r in unsent)
     assert len(adapter.calls) == 2  # paused runs were never sent
     assert job.error_summary == {
         "code": "PROVIDER_QUOTA_EXHAUSTED", "provider": "groq",
+        "first_failed_run_ordinal": quota.ordinal,
         "first_failed_run_id": str(quota.id), "first_failed_ordinal": quota.ordinal,
         "unsent_runs": 2, "retry_after_seconds": None,
         "occurred_at": job.error_summary["occurred_at"],
@@ -265,6 +274,7 @@ def test_rate_limit_retries_with_retry_after_then_pauses_when_exhausted(gen_api)
     job = _execute(api, job_id, adapter, max_attempts=2)  # second attempt: retries exhausted
     first, second = _runs(api, job_id)
     assert first.status == "FAILED" and first.error_info["code"] == "PROVIDER_RATE_LIMITED"
+    assert job.status == "PAUSED" and second.status == "PAUSED"
     assert second.error_info["code"] == "PROVIDER_PAUSED"
     assert job.error_summary["retry_after_seconds"] == 12
 
@@ -313,6 +323,10 @@ def test_rendered_prompt_secret_is_blocked_before_provider(gen_api, monkeypatch,
     result = gen_api["client"].get(f"{path}/runs/{run.id}/artifacts")
     assert result.status_code == 200
     assert result.json()["error"]["code"] == "PROMPT_SECRET_DETECTED"
+    [attempt] = result.json()["attempts"]
+    assert attempt["dispatch_state"] == "NOT_SENT"
+    assert attempt["finished_at"] and attempt["dispatched_at"] is None
+    assert attempt["error_info"]["code"] == "PROMPT_SECRET_DETECTED"
     assert secret not in result.text
 
 
@@ -419,3 +433,153 @@ def test_broker_failure_is_recorded_and_same_request_retries_enqueue(gen_api, mo
     assert recovered["celery_task_id"] == "task-recovered"
     assert recovered["error_summary"] is None
     assert len(dashboard["runs"]) == 1
+
+
+@pytest.mark.parametrize(("content","stage","error_stage"),[
+    ("No code available.", "parsed", "parse"),
+    ("def test_bad(:\n    pass", "syntax_valid", "syntax"),
+    ("def helper():\n    return divide(1,1)", "structure_valid", "structure"),
+    ("def test_wrong():\n    assert True", "target_linked", "target_link"),
+])
+def test_ineligible_artifacts_keep_diagnostics(gen_api,content,stage,error_stage):
+    _, job_id = _start(gen_api,1,"bad-artifact")
+    adapter = MockLLMAdapter(ProviderId.GROQ,steps=[MockSuccess(content=content)])
+    assert _execute(gen_api,job_id,adapter).status == "FAILED"
+    base = f"/api/v1/projects/{gen_api['proj_a_id']}/generation"
+    [run] = gen_api["client"].get(base).json()["runs"]
+    assert run["status"] == "FAILED" and run["artifact_eligible"] is False
+    body = gen_api["client"].get(f"{base}/runs/{run['id']}/artifacts").json()
+    assert body["validation"]["failed_stage"] == stage
+    assert body["validation"]["stages"]["executable"] == "NOT_VERIFIED"
+    assert body["validation"]["pytest_collection"] == "NOT_VERIFIED"
+    assert body["raw_response"] == content and body["response_metadata"]
+    assert (body["parsed_test"] is None) == (stage == "parsed")
+    assert body["error"]["stage"] == error_stage
+    assert body["error"]["code"] == "ARTIFACT_INVALID"
+    assert body["attempts"][0]["error_info"] == body["error"]
+    assert body["artifact_sha256"] is None
+
+
+def test_cross_job_pause_then_resume_and_cancel(gen_api,monkeypatch):
+    from app.modules.generation.cooldown import ProviderCooldown
+    _, job1 = _start(gen_api,2,"quota-first")
+    adapter = MockLLMAdapter(ProviderId.GROQ,steps=[MockHTTPError(402),MockSuccess(content=GOOD_TEST)])
+    assert _execute(gen_api,job1,adapter).status == "PAUSED"
+    snapshot, job2 = _start(gen_api,1,"quota-second")
+    assert _execute(gen_api,job2,adapter).status == "PAUSED"
+    assert len(adapter.calls) == 1
+    base = f"/api/v1/projects/{gen_api['proj_a_id']}/generation"
+    client = gen_api["client"]
+    [run] = _runs(gen_api,job2)
+    [attempt] = client.get(f"{base}/runs/{run.id}/artifacts").json()["attempts"]
+    assert attempt["dispatch_state"] == "NOT_SENT" and attempt["dispatched_at"] is None
+    assert attempt["error_info"]["code"] == "PROVIDER_PAUSED"
+    assert client.post(f"{base}/jobs/{job1}/cancel").json()["status"] == "CANCELLED"
+    assert [r.status for r in _runs(gen_api,job1)] == ["FAILED","CANCELLED"]
+    monkeypatch.setattr(ProviderCooldown,"remaining",lambda *_: 0)
+    response = client.post(base,json={"snapshot_id":snapshot,"request_id":"quota-second"})
+    assert response.json()["job_id"] == str(job2)
+    assert _execute(gen_api,job2,adapter).status == "COMPLETED"
+    assert len(adapter.calls) == 2
+    assert _runs(gen_api,job2)[0].attempt_count == 2
+
+
+def test_response_strings_are_scrubbed_before_storage(gen_api):
+    from app.modules.generation.service import _scrub
+    marker = "gsk_" + uuid.uuid4().hex
+    assert marker not in str(_scrub({"nested":[{"headers":{"Authorization":marker}}, marker]}))
+    _, job_id = _start(gen_api,1,"metadata")
+    adapter = MockLLMAdapter(ProviderId.GROQ,steps=[MockSuccess(content=GOOD_TEST,finish_reason=marker)])
+    assert _execute(gen_api,job_id,adapter).status == "COMPLETED"
+    [run] = _runs(gen_api,job_id)
+    assert run.response_metadata["finish_reason"] == "[REDACTED]"
+    base = f"/api/v1/projects/{gen_api['proj_a_id']}/generation"
+    assert marker not in gen_api["client"].get(f"{base}/runs/{run.id}/artifacts").text
+
+
+
+def test_missing_credential_after_launch_is_not_sent(gen_api):
+    _, job_id = _start(gen_api,1,"deleted-credential")
+    base = f"/api/v1/projects/{gen_api['proj_a_id']}"
+    client = gen_api["client"]
+    assert client.delete(f"{base}/ai-configs/groq").status_code == 204
+    adapter = MockLLMAdapter()
+    assert _execute(gen_api,job_id,adapter).status == "FAILED"
+    assert adapter.calls == []
+    [run] = client.get(f"{base}/generation").json()["runs"]
+    [attempt] = run["attempts"]
+    assert attempt["dispatch_state"] == "NOT_SENT" and attempt["dispatched_at"] is None
+    assert attempt["error_info"]["code"] == "CREDENTIAL_MISSING"
+
+
+def test_frozen_protocol_is_rechecked_before_dispatch(gen_api):
+    from sqlalchemy import update
+
+    from app.modules.experiments.models import ExperimentSnapshot
+
+    sid, job_id = _start(gen_api,1,"corrupt-protocol")
+    with Session(gen_api["engine"]) as db:
+        snapshot = db.get(ExperimentSnapshot,uuid.UUID(sid))
+        prompts = dict(snapshot.frozen_prompts)
+        prompts["L1"] = {**prompts["L1"],"origin":"LEGACY_UNKNOWN"}
+        db.execute(update(ExperimentSnapshot).where(ExperimentSnapshot.id==snapshot.id).values(frozen_prompts=prompts))
+        db.commit()
+    adapter = MockLLMAdapter()
+    assert _execute(gen_api,job_id,adapter).status == "FAILED"
+    assert adapter.calls == []
+    base = f"/api/v1/projects/{gen_api['proj_a_id']}/generation"
+    [run] = gen_api["client"].get(base).json()["runs"]
+    [attempt] = run["attempts"]
+    assert attempt["dispatch_state"] == "NOT_SENT"
+    assert attempt["error_info"]["code"] == "PROMPT_NOT_APPROVED"
+
+
+def test_cancel_after_prepare_never_sends(gen_api,monkeypatch):
+    from app.modules.generation.repository import GenerationRepository
+
+    _, job_id = _start(gen_api,2,"prepared-cancel")
+    base = f"/api/v1/projects/{gen_api['proj_a_id']}/generation"
+    client = gen_api["client"]
+    mark_sending = GenerationRepository.mark_sending
+    def cancel_before_dispatch(repo,*args):
+        response = client.post(f"{base}/jobs/{job_id}/cancel")
+        assert response.json()["status"] == "CANCELLED"
+        return mark_sending(repo,*args)
+    monkeypatch.setattr(GenerationRepository,"mark_sending",cancel_before_dispatch)
+    adapter = MockLLMAdapter()
+    assert _execute(gen_api,job_id,adapter).status == "CANCELLED"
+    assert not adapter.calls
+    first, second = client.get(base).json()["runs"]
+    assert first["status"] == second["status"] == "CANCELLED"
+    assert not second["attempts"]
+    [attempt] = first["attempts"]
+    assert attempt["dispatch_state"] == "NOT_SENT"
+    assert attempt["finished_at"] and attempt["error_info"]["code"] == "CANCELLED"
+
+
+
+def test_canonical_json_module_is_checked_as_python():
+    import json
+
+    module = "def test_divide():\n    assert divide(6, 2) == 3\n"
+    check = check_generated_output(json.dumps({"test_module": module}), "divide")
+    assert check.eligible and check.parsed_code == module
+    assert check_generated_output('{"test_module": 1}', "divide").failed_stage == "parsed"
+
+
+def test_local_cooldown_is_scoped_and_expires(monkeypatch):
+    from app.modules.generation import cooldown
+
+    now = [100.0]
+    monkeypatch.setattr(cooldown, "_expiries", {})
+    monkeypatch.setattr(cooldown.time,"monotonic",lambda:now[0])
+    first,second = cooldown.ProviderCooldown(""),cooldown.ProviderCooldown("")
+    owner = uuid.uuid4()
+    key = first.key(owner,"groq","model")
+    first.pause(key,3)
+    assert second.remaining(key) == 3
+    assert not second.remaining(first.key(uuid.uuid4(),"groq","model"))
+    assert not second.remaining(first.key(owner,"groq","other"))
+    assert not second.remaining(first.key(owner,"gemini","model"))
+    now[0] += 4
+    assert not second.remaining(key)
