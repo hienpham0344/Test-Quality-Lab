@@ -11,6 +11,7 @@ from enum import StrEnum
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
+from app.infrastructure.email import queue
 from app.modules.auth.models import AuthToken, User
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.security import new_token
@@ -32,7 +33,8 @@ SendLink = Callable[[str, str, str, timedelta], None]
 
 
 class AuthLinkService:
-    def __init__(self, db: Session, send_link: SendLink):
+    def __init__(self, db: Session, send_link: SendLink, *, retries_exhausted: bool = False):
+        self.retries_exhausted = retries_exhausted
         self.db = db
         self.repo = AuthRepository(db)
         self.send_link = send_link
@@ -49,10 +51,18 @@ class AuthLinkService:
 
     def _issue(self, user: User, kind: LinkKind) -> None:
         now = utcnow()
-        self.repo.consume_user_tokens(user.id, kind, now)  # UC-01 A1: only the newest link works
+        user_id = user.id
         raw, digest = new_token()
-        self.db.add(
-            AuthToken(user_id=user.id, kind=kind, token_hash=digest, expires_at=now + LINK_TTL[kind])
-        )
+        token = AuthToken(user_id=user_id, kind=kind, token_hash=digest, expires_at=now + LINK_TTL[kind])
+        self.repo.add_token(token)
+        try:
+            self.send_link(kind, user.email, raw, LINK_TTL[kind])
+        except Exception:
+            self.db.rollback()
+            if self.retries_exhausted or queue.retries_exhausted():
+                # A separate transaction records only the account ID, purpose and time.
+                self.repo.record_delivery_failure(user_id, kind, utcnow())
+                self.db.commit()
+            raise
+        self.repo.consume_user_tokens(user_id, kind, now, keep=token.id)
         self.db.commit()
-        self.send_link(kind, user.email, raw, LINK_TTL[kind])

@@ -3,6 +3,7 @@
 import csv
 import io
 import json
+from collections import Counter
 from dataclasses import dataclass
 
 from app.core.exceptions import AppError, ErrorCode
@@ -60,7 +61,9 @@ def _detect_delimiter(text: str) -> str:
     return next(iter(candidates), ",")
 
 
-def parse_csv(data: bytes, delimiter: str | None = None) -> ParsedCsv:
+def parse_csv(
+    data: bytes, delimiter: str | None = None, *, mapping: dict | None = None
+) -> ParsedCsv:
     if not data or len(data) > MAX_REQUEST_BYTES:
         raise _schema(f"CSV size must be 1 to {MAX_REQUEST_BYTES} bytes", "file")
     try:
@@ -83,8 +86,7 @@ def parse_csv(data: bytes, delimiter: str | None = None) -> ParsedCsv:
         raise _schema("CSV headers must not be blank", "headers")
     if len(headers) > MAX_COLUMNS:
         raise _schema(f"CSV must contain at most {MAX_COLUMNS} columns", "headers")
-    if len(headers) != len(set(headers)):
-        raise _schema("CSV headers must be unique after trimming whitespace", "headers")
+    _check_headers(headers, mapping)
 
     rows: list[CsvRow] = []
     while True:
@@ -132,18 +134,52 @@ def decode_mapping(value: str | None) -> dict:
     return mapping
 
 
-def map_rows(parsed: ParsedCsv, mapping: dict) -> list[dict]:
-    fields = {}
+def _header_key(header: str) -> str:
+    return header.strip().casefold()
+
+
+def _check_headers(headers: list[str], mapping: dict | None) -> None:
+    counts = Counter(_header_key(header) for header in headers)
+    if len(counts) == len(headers):
+        return
+    message = "CSV headers must be unique after trimming whitespace and ignoring case"
+    fields = {
+        f"mapping.{target}": "The selected column is ambiguous"
+        for target, header in (mapping or {}).items()
+        if target in CANONICAL_FIELDS and isinstance(header, str) and counts[_header_key(header)] > 1
+    }
+    if fields:
+        raise AppError(ErrorCode.INPUT_INVALID, message, {"headers": message, **fields})
+    raise _schema(message, "headers")
+
+
+def map_csv(parsed: ParsedCsv, mapping: dict) -> tuple[dict[str, str], list[dict]]:
+    """Return the original trimmed header spellings and their canonical rows."""
+    _check_headers(parsed.headers, mapping)
+    columns = {_header_key(header): i for i, header in enumerate(parsed.headers)}
+    fields: dict[str, str] = {}
+    duplicates: dict[str, str] = {}
+    indices: dict[str, int] = {}
+    assigned: dict[int, str] = {}
     if "function_name" not in mapping:
         fields["mapping.function_name"] = "Choose a CSV header for function_name"
     for target, header in mapping.items():
         if target not in CANONICAL_FIELDS:
             fields["mapping"] = "Unknown canonical field"
-        elif not isinstance(header, str) or header not in parsed.headers:
+        elif not isinstance(header, str) or _header_key(header) not in columns:
             fields[f"mapping.{target}"] = "Choose an existing CSV header"
+        else:
+            index = columns[_header_key(header)]
+            if index in assigned:
+                for name in (target, assigned[index]):
+                    duplicates[f"mapping.{name}"] = "Choose a separate CSV column for each field"
+            assigned[index] = target
+            indices[target] = index
+    if duplicates:
+        raise AppError(ErrorCode.INPUT_INVALID, "Duplicate column mapping", {**fields, **duplicates})
     if fields:
         raise AppError(ErrorCode.CSV_SCHEMA, "Invalid column mapping", fields)
-    indices = {target: parsed.headers.index(header) for target, header in mapping.items()}
+    resolved = {target: parsed.headers[index] for target, index in indices.items()}
     rows: list[dict] = []
     for row in parsed.rows:
         canonical: dict = {"row_number": row.row_number}
@@ -152,4 +188,8 @@ def map_rows(parsed: ParsedCsv, mapping: dict) -> list[dict]:
             if target == "function_name" or value.strip():
                 canonical[target] = value
         rows.append(canonical)
-    return rows
+    return resolved, rows
+
+
+def map_rows(parsed: ParsedCsv, mapping: dict) -> list[dict]:
+    return map_csv(parsed, mapping)[1]

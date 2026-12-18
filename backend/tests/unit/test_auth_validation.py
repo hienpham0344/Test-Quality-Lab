@@ -64,3 +64,24 @@ def test_registration_returns_normalized_email_and_clean_display_name():
 @pytest.mark.parametrize("raw,expected", [(None, None), ("", None), ("   ", None), (" A ", "A")])
 def test_blank_display_name_is_stored_as_none(raw, expected):
     assert clean_display_name(raw) == expected
+
+
+@pytest.mark.parametrize("email", [
+    ".user@example.org", "user.@example.org", "a..b@example.org", "x@y..org",
+    "x@.example.org", "x@example.org.", "x@example", "x@@example.org", "x@a_b.org",
+    "x@-label.org", "x@label-.org", "x@bad.-x.org", "x@☃.org", "x@a.1a",
+    "x@a.123", "x@a.b", "x@a.xn--", "x@a.xn--a", "x@a.xn--1234",
+    "x" * 65 + "@a.org", "x@" + "a" * 64 + ".org", "a@" + ("b" * 63 + ".") * 4 + "org",
+])
+def test_invalid_email_parts(email):
+    with pytest.raises(AppError) as error:
+        normalize_email(email)
+    assert error.value.code == ErrorCode.AUTH_INVALID_INPUT
+    assert "email" in error.value.fields
+
+
+def test_email_exact_local_domain_and_total_limits_and_idn():
+    email = "u" * 64 + "@" + ".".join(["a" * 63] * 4)
+    assert len(email) == 320
+    assert normalize_email(email) == email
+    assert normalize_email(" A.B+TAG@MY-1.XN--P1AI ") == "a.b+tag@my-1.xn--p1ai"

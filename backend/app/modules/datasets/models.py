@@ -13,8 +13,9 @@ from sqlalchemy import (
     UniqueConstraint,
     Uuid,
     event,
+    select,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, column_property, mapped_column
 
 from app.core.exceptions import AppError, ErrorCode
 from app.infrastructure.database.base import Base
@@ -29,7 +30,7 @@ class Dataset(Base):
         ),
     )
 
-    original_csv: Mapped[bytes | None] = mapped_column(LargeBinary)
+    original_csv: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
     original_sha256: Mapped[str | None] = mapped_column(String(64))
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -64,6 +65,12 @@ class DatasetVersion(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     dataset_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True), ForeignKey("datasets.id", ondelete="CASCADE"), index=True
+    )
+    original_sha256 = column_property(
+        select(Dataset.original_sha256)
+        .where(Dataset.id == dataset_id)
+        .correlate_except(Dataset)
+        .scalar_subquery()
     )
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
     sha256: Mapped[str] = mapped_column(String(64), nullable=False)

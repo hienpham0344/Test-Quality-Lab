@@ -74,7 +74,9 @@ class SessionService:
         if session is None or session.revoked_at is not None or session.refresh_expires_at <= now:
             raise _invalid_session()
         user = self._active_user(session, locked_user)
-        session.revoked_at = now
+        if not self.repo.revoke_session(session, now):
+            self.db.rollback()
+            raise _invalid_session()
         pair = self._open_session(user)
         self.db.commit()
         return pair
@@ -89,10 +91,22 @@ class SessionService:
 
     def logout(self, raw_access_token: str) -> None:
         """Revoke the session, including its refresh token. Repeating it is harmless."""
-        session = self.repo.session_by_access(token_hash(raw_access_token))
-        if session is None or session.revoked_at is not None:
+        digest = token_hash(raw_access_token)
+        candidate = self.repo.session_by_access(digest)
+        if candidate is None or candidate.revoked_at is not None:
             return
-        session.revoked_at = utcnow()
+        user = self.repo.user_by_id(candidate.user_id, lock=True)
+        session = self.repo.session_by_access(digest, lock=True)
+        now = utcnow()
+        # Signing out after access expiry must still revoke a live refresh token.
+        if session is None or session.revoked_at is not None:
+            raise _invalid_session()
+        if session.refresh_expires_at <= now:
+            return
+        self._active_user(session, user)
+        if not self.repo.revoke_session(session, now):
+            self.db.rollback()
+            raise _invalid_session()
         self.audit.record(AuditAction.LOGGED_OUT, session.user_id)
         self.db.commit()
 
@@ -106,7 +120,7 @@ class SessionService:
         access, access_hash = new_token()
         refresh, refresh_hash = new_token()
         now = utcnow()
-        self.db.add(
+        self.repo.add_session(
             AuthSession(
                 user_id=user.id,
                 access_hash=access_hash,

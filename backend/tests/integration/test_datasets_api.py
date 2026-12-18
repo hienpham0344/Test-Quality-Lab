@@ -1,3 +1,4 @@
+import hashlib
 import json
 import uuid
 from datetime import datetime, timezone
@@ -8,6 +9,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from app.core.srs_contracts import CSV_MAX_REQUEST_BYTES
 from app.infrastructure.database.base import Base
 from app.infrastructure.database.session import get_db
 from app.main import app
@@ -102,7 +104,7 @@ def test_dataset_api_rejects_wrong_media_type_and_large_body_with_structured_err
     assert wrong_type.status_code == 415
     assert wrong_type.json()["detail"]["code"] == "CSV_SCHEMA"
     too_large = client.post(
-        base, content=b"x" * (25 * 1024 * 1024 + 1), headers={"Content-Type": "application/json"}
+        base, content=b"x" * (20 * 1024 * 1024 + 1), headers={"Content-Type": "application/json"}
     )
     assert too_large.status_code == 413
     assert too_large.json()["detail"]["code"] == "CSV_SCHEMA"
@@ -188,7 +190,11 @@ def test_csv_endpoints_report_encoding_and_schema_errors(api, action, data):
         content=data, headers={"Content-Type": "text/csv"},
     )
     assert response.status_code == 422
-    assert response.json()["detail"]["code"] == "CSV_SCHEMA"
+    if action == "import" and data.startswith(b"name,name"):
+        assert response.json()["detail"]["code"] == "INPUT_INVALID"
+        assert "mapping.function_name" in response.json()["detail"]["fields"]
+    else:
+        assert response.json()["detail"]["code"] == "CSV_SCHEMA"
     assert client.get(base).json() == []
 
 
@@ -563,3 +569,92 @@ def test_link_reference_rejects_legacy_surrogate_input_rows_with_422_and_unchang
     with Session(engine) as db:
         assert db.get(Dataset, legacy_ds_id).current_revision == 1
         assert len(db.scalars(select(DatasetVersion).where(DatasetVersion.dataset_id == legacy_ds_id)).all()) == 1
+
+
+@pytest.mark.parametrize("size", [1024 * 1024, 1024 * 1024 + 1, 20 * 1024 * 1024])
+def test_csv_upload_exact_limit_and_bounded_original(api_with_db, size):
+    client, project_id, _, _, engine = api_with_db
+    base = f"/api/v1/projects/{project_id}/datasets"
+    assert CSV_MAX_REQUEST_BYTES == 20 * 1024 * 1024
+    prefix = b"\xef\xbb\xbfFn,ignored\r\nf,"
+    data = prefix + b"x" * (size - len(prefix))
+    assert len(data) == size
+    headers = {"Content-Type": "text/csv"}
+    params = {"mapping": '{"function_name":" fn "}'}
+    response = client.post(f"{base}/import", params=params, content=data, headers=headers)
+    assert response.status_code == 201
+    version = response.json()
+    assert version["schema_version"] == "csv-dataset/v1"
+    assert version["delimiter"] == "," and version["mapping"] == {"function_name": "Fn"}
+    digest = hashlib.sha256(data).hexdigest()
+    for item in (version, client.get(base).json()[0], client.get(f"{base}/{version['dataset_id']}").json()):
+        assert item["original_sha256"] == digest
+        assert "original_csv" not in item
+    with Session(engine) as db:
+        dataset = db.scalar(select(Dataset))
+        assert dataset.original_sha256 == digest
+        assert dataset.original_csv == (data if size <= 1024 * 1024 else None)
+    if size == CSV_MAX_REQUEST_BYTES:
+        for endpoint in ("preview", "import"):
+            response = client.post(f"{base}/{endpoint}", params=params, content=data + b"x", headers=headers)
+            assert response.status_code == 413
+            assert response.json()["detail"]["code"] == "CSV_SCHEMA"
+        assert len(client.get(base).json()) == 1
+
+
+@pytest.mark.parametrize("data,mapping,fields", [
+    (b"Fn,ID\nf,1\n", {"function_name": "fn", "task_id": " FN "},
+     {"mapping.function_name", "mapping.task_id"}),
+    (b"FN, fn \nf,g\n", {"function_name": "fn"}, {"headers", "mapping.function_name"}),
+    (b"Fn,Val\nf,0\n", {"function_name": "Fn", "expected_output": "VAL", "input_data": "Val"},
+     {"mapping.input_data", "mapping.expected_output"}),
+])
+def test_ambiguous_csv_mapping_rejected_without_writes(api, data, mapping, fields):
+    client, project_id, _, _ = api
+    base = f"/api/v1/projects/{project_id}/datasets"
+    response = client.post(f"{base}/import", content=data, headers={"Content-Type": "text/csv"},
+                           params={"mapping": json.dumps(mapping)})
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == "INPUT_INVALID"
+    assert set(detail["fields"]) == fields
+    assert client.get(base).json() == []
+
+
+def test_import_retains_metadata_and_isolates_unsafe_code_across_revisions(api):
+    client, project_id, _, _ = api
+    base = f"/api/v1/projects/{project_id}/datasets"
+    data = b"\xef\xbb\xbf Function ;Code\r\nf;def f(): return 1\r\ng;def g(x=open): pass\r\nh;\r\n"
+    response = client.post(
+        f"{base}/import", content=data, headers={"Content-Type": "application/octet-stream"},
+        params={"mapping": '{"function_name":"FUNCTION","python_source":" code "}',
+                "schema_version": "csv-dataset/v2"},
+    )
+    assert response.status_code == 201
+    version = response.json()
+    assert [row["status"] for row in version["rows"]] == ["valid", "invalid", "preview_only"]
+    assert version["rows"][1]["reasons"]
+    path = f"{base}/{version['dataset_id']}"
+    selected = client.post(f"{path}/selection", json={"row_numbers": [2]})
+    assert selected.status_code == 200
+    source = client.post(f"/api/v1/projects/{project_id}/sources", json={"code": "def h(): pass"})
+    linked = client.post(f"{path}/reference", json={"source_id": source.json()["source_id"], "revision": 1})
+    assert linked.status_code == 200
+    assert [row["status"] for row in linked.json()["rows"]] == ["valid", "invalid", "valid"]
+    for revision in (1, 2, 3):
+        item = client.get(f"{path}/versions/{revision}").json()
+        assert item["mapping"] == {"function_name": "Function", "python_source": "Code"}
+        assert item["delimiter"] == ";" and item["schema_version"] == "csv-dataset/v2"
+        assert item["original_sha256"] == hashlib.sha256(data).hexdigest()
+        assert "original_csv" not in item
+
+
+@pytest.mark.parametrize("schema", [" ", "x" * 65, "\x00"])
+def test_invalid_schema_version_is_rejected_before_insert(api, schema):
+    client, project_id, _, _ = api
+    base = f"/api/v1/projects/{project_id}/datasets"
+    response = client.post(f"{base}/import", content=b"name\nf\n", headers={"Content-Type": "text/csv"},
+                           params={"mapping": '{"function_name":"name"}', "schema_version": schema})
+    assert response.status_code == 422
+    assert "schema_version" in response.json()["detail"]["fields"]
+    assert client.get(base).json() == []

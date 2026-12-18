@@ -103,9 +103,9 @@ def test_python_source_valid_utf8_multiple_functions_paste_and_upload(boundary_a
     assert pasted_data["sha256"] == expected_sha_v1
     assert pasted_data["byte_size"] == len(code_v1.encode("utf-8"))
     assert pasted_data["functions"] == [
-        {"name": "hypotenuse", "line": 5},
-        {"name": "clamp_decimal", "line": 9},
-        {"name": "factorial_sum", "line": 12},
+        {"name": "hypotenuse", "line": 5, "signature": "hypotenuse(a: float, b: float) -> float"},
+        {"name": "clamp_decimal", "line": 9, "signature": "clamp_decimal(val: int, low: int, high: int) -> Decimal"},
+        {"name": "factorial_sum", "line": 12, "signature": "factorial_sum(n: int) -> int"},
     ]
 
     code_v2 = (
@@ -127,8 +127,8 @@ def test_python_source_valid_utf8_multiple_functions_paste_and_upload(boundary_a
     assert uploaded_data["sha256"] == hashlib.sha256(raw_v2).hexdigest()
     assert uploaded_data["byte_size"] == len(raw_v2)
     assert uploaded_data["functions"] == [
-        {"name": "mean_value", "line": 3},
-        {"name": "median_value", "line": 6},
+        {"name": "mean_value", "line": 3, "signature": "mean_value(items: list[float]) -> float"},
+        {"name": "median_value", "line": 6, "signature": "median_value(items: list[float]) -> float"},
     ]
 
 
@@ -147,7 +147,8 @@ def test_python_source_rejects_syntax_errors_with_422(boundary_api, bad_code):
 
     res_json = client.post(base, json={"code": bad_code})
     assert res_json.status_code == 422
-    assert "Invalid Python syntax" in res_json.json()["detail"]
+    assert "Invalid Python syntax" in res_json.json()["detail"]["message"]
+    assert res_json.json()["detail"]["code"] == "SOURCE_SYNTAX"
 
     res_raw = client.post(
         base,
@@ -155,7 +156,8 @@ def test_python_source_rejects_syntax_errors_with_422(boundary_api, bad_code):
         headers={"Content-Type": "text/x-python"},
     )
     assert res_raw.status_code == 422
-    assert "Invalid Python syntax" in res_raw.json()["detail"]
+    assert "Invalid Python syntax" in res_raw.json()["detail"]["message"]
+    assert res_raw.json()["detail"]["code"] == "SOURCE_SYNTAX"
     assert client.get(base).json() == []
 
 
@@ -201,7 +203,8 @@ def test_python_source_blocks_dangerous_imports_and_calls_without_execution(
 
     res = client.post(base, json={"code": dangerous_code})
     assert res.status_code == 422
-    assert expected_fragment in res.json()["detail"]
+    assert expected_fragment in res.json()["detail"]["message"]
+    assert res.json()["detail"]["code"] == "SOURCE_UNSUPPORTED"
     assert client.get(base).json() == []
 
 
@@ -245,7 +248,8 @@ def test_python_source_size_limit_and_encoding_boundaries(boundary_api):
         headers={"Content-Type": "application/octet-stream"},
     )
     assert bad_utf8.status_code == 422
-    assert "UTF-8" in bad_utf8.json()["detail"]
+    assert "UTF-8" in bad_utf8.json()["detail"]["message"]
+    assert bad_utf8.json()["detail"]["code"] == "INPUT_INVALID"
 
     # Exact MAX_SOURCE_BYTES boundary succeeds (201)
     prefix = "def max_boundary():\n    return '"
@@ -263,7 +267,8 @@ def test_python_source_size_limit_and_encoding_boundaries(boundary_api):
     assert len(over_max_code.encode("utf-8")) == MAX_SOURCE_BYTES + 1
     over_json_res = client.post(base, json={"code": over_max_code})
     assert over_json_res.status_code == 422
-    assert f"1 to {MAX_SOURCE_BYTES} bytes" in over_json_res.json()["detail"]
+    assert f"1 to {MAX_SOURCE_BYTES} bytes" in over_json_res.json()["detail"]["message"]
+    assert over_json_res.json()["detail"]["code"] == "INPUT_INVALID"
 
     # MAX_SOURCE_BYTES + 1 via raw upload stream is rejected with 413
     over_raw_res = client.post(
@@ -431,7 +436,11 @@ def test_csv_preview_and_import_reject_malformed_csv_with_422(
         )
         assert res.status_code == 422
         detail = res.json()["detail"]
-        assert detail["code"] == "CSV_SCHEMA"
+        if endpoint == "import" and bad_csv.startswith(b"function_name, function_name "):
+            assert detail["code"] == "INPUT_INVALID"
+            assert "mapping.function_name" in detail["fields"]
+        else:
+            assert detail["code"] == "CSV_SCHEMA"
         assert expected_field in detail["fields"]
 
     assert client.get(base).json() == []

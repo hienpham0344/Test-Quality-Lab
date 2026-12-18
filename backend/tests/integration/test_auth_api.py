@@ -1,10 +1,17 @@
 """HTTP contract of UC-01 and UC-02 (docs/api/contracts/auth.md)."""
 
+import smtplib
+
 import pytest
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.infrastructure.email.queue import EmailQueueUnavailable
+from app.jobs import tasks
 from app.modules.auth import router as auth_router
+from app.modules.auth.models import User
 from app.modules.auth.rate_limit import RateLimitExceeded, RateLimitUnavailable
+from app.modules.auth.repository import AuthRepository
 from tests.integration.conftest import bearer
 
 
@@ -62,6 +69,21 @@ def test_uc01_duplicate_email_returns_409(api):
     assert response.status_code == 409
     assert detail(response)["code"] == "AUTH_DUPLICATE_EMAIL"
     assert "email" in detail(response)["fields"]
+
+
+def test_duplicate_registration_never_resends_or_discloses_account_state(api):
+    email = "user@example.com"
+    assert api.register(email).status_code == 201
+    responses = [api.register(" USER@example.com "), api.register(email, "another-password")]
+    assert len(api.worker.outbox) == 1
+    old = api.worker.latest("verify")
+    assert api.client.post("/api/v1/auth/verify-email/resend", json={"email": email}).status_code == 200
+    assert api.verify(old).status_code == 400
+    assert api.verify(api.worker.latest("verify")).status_code == 200
+    responses.append(api.register(email))
+    assert all(r.status_code == 409 and detail(r) == detail(responses[0]) for r in responses)
+    assert detail(responses[0])["code"] == "AUTH_DUPLICATE_EMAIL"
+    assert len(api.worker.outbox) == 2
 
 
 def test_uc01_invalid_or_reused_link_returns_400(api):
@@ -130,7 +152,7 @@ def test_uc02_unverified_account_returns_403(api):
 def test_uc02_login_returns_bearer_tokens(api):
     tokens = api.register_and_login("user@example.com")
     assert tokens["token_type"] == "bearer"
-    assert tokens["expires_in"] == 900
+    assert tokens["expires_in"] == 3600
     assert tokens["access_token"] != tokens["refresh_token"]
 
 
@@ -221,3 +243,64 @@ def test_auth_link_tokens_cannot_cross_purpose_or_be_reused(api):
     body = {"token": reset_token, "new_password": "new-password-123"}
     assert api.client.post(reset_path, json=body).status_code == 200
     assert api.client.post(reset_path, json=body).status_code == 400
+
+
+def test_logout_between_refresh_check_and_rotation_prevents_new_pair(api, monkeypatch):
+    tokens = api.register_and_login("race@example.com")
+    revoke = AuthRepository.revoke_session
+
+    def logout_first(repo, session, when):
+        monkeypatch.setattr(AuthRepository, "revoke_session", revoke)
+        assert api.client.post("/api/v1/auth/logout", headers=bearer(tokens)).status_code == 200
+        return revoke(repo, session, when)
+
+    monkeypatch.setattr(AuthRepository, "revoke_session", logout_first)
+    payload = {"token": tokens["refresh_token"]}
+    response = api.client.post("/api/v1/auth/refresh", json=payload)
+    assert response.status_code == 401
+    assert detail(response)["code"] == "AUTH_SESSION_INVALID"
+    assert api.client.post("/api/v1/auth/refresh", json=payload).status_code == 401
+    assert api.client.get("/api/v1/auth/me", headers=bearer(tokens)).status_code == 401
+
+
+def test_rotation_winning_the_logout_race_is_the_only_success(api, monkeypatch):
+    tokens = api.register_and_login("rotation@example.com")
+    revoke = AuthRepository.revoke_session
+    rotated = {}
+
+    def refresh_first(repo, session, when):
+        monkeypatch.setattr(AuthRepository, "revoke_session", revoke)
+        response = api.client.post("/api/v1/auth/refresh", json={"token": tokens["refresh_token"]})
+        assert response.status_code == 200
+        rotated.update(response.json())
+        return revoke(repo, session, when)
+
+    monkeypatch.setattr(AuthRepository, "revoke_session", refresh_first)
+    response = api.client.post("/api/v1/auth/logout", headers=bearer(tokens))
+    assert response.status_code == 401
+    assert detail(response)["code"] == "AUTH_SESSION_INVALID"
+    assert api.client.get("/api/v1/auth/me", headers=bearer(rotated)).status_code == 200
+    assert api.client.get("/api/v1/auth/me", headers=bearer(tokens)).status_code == 401
+
+
+def test_final_worker_attempt_preserves_original_verification_link(api, engine, monkeypatch):
+    email = "delivery@example.com"
+    assert api.register(email).status_code == 201
+    old = api.worker.latest("verify")
+    queued = []
+    monkeypatch.setattr(auth_router, "enqueue_auth_link", lambda *args: queued.append(args))
+    assert api.client.post("/api/v1/auth/verify-email/resend", json={"email": email}).status_code == 200
+    assert queued == [("verify", email)]
+
+    def unavailable(*_):
+        raise smtplib.SMTPException("private provider response")
+
+    monkeypatch.setattr(tasks, "SessionLocal", lambda: Session(engine))
+    monkeypatch.setattr(tasks, "send_auth_link", unavailable)
+    task = tasks.request_auth_link
+    with pytest.raises(RuntimeError, match="^Email delivery unavailable$"):
+        task.apply(args=queued[0], retries=task.max_retries, throw=True)
+    with Session(engine) as check:
+        user_id = check.scalar(select(User.id).where(User.email == email))
+        assert AuthRepository(check).last_delivery_failure(user_id, "verify") is not None
+    assert api.verify(old).status_code == 200

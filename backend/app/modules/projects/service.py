@@ -70,9 +70,7 @@ class ProjectService:
             id=uuid.uuid4(), project_id=project.id, revision=1,
             name=name, description=description, changed_at=now,
         )
-        self.db.add(project)
-        self.db.flush()
-        self.db.add(history)
+        self.repo.add_project(project, history)
         self.audit.record(AuditAction.PROJECT_CREATED, owner_id, project.id)
         self.db.commit()
         return project
@@ -133,7 +131,7 @@ class ProjectService:
         project.name, project.description = name, description
         project.current_revision += 1
         project.updated_at = utcnow()
-        self.db.add(
+        self.repo.add_history(
             ProjectHistory(
                 id=uuid.uuid4(), project_id=project.id, revision=project.current_revision,
                 name=name, description=description, changed_at=project.updated_at,

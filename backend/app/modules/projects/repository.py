@@ -39,6 +39,14 @@ class ProjectRepository:
     def __init__(self, db: Session):
         self.db = db
 
+    def add_project(self, project: Project, history: ProjectHistory) -> None:
+        self.db.add(project)
+        self.db.flush()
+        self.add_history(history)
+
+    def add_history(self, history: ProjectHistory) -> None:
+        self.db.add(history)
+
     def list_owned(
         self,
         owner_id: uuid.UUID,

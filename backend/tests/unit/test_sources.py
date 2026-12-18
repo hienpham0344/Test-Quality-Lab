@@ -5,9 +5,12 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
+from app.core.exceptions import AppError, ErrorCode
 from app.infrastructure.database.base import Base
 from app.modules.auth.models import User
+from app.modules.projects.models import Project
 from app.modules.projects.service import ProjectService
+from app.modules.sources.models import SourceVersion
 from app.modules.sources.router import VersionOutput
 from app.modules.sources.service import SourceService
 
@@ -56,9 +59,9 @@ def test_source_versions_are_immutable_and_owner_scoped(context):
 
 def test_oversize_and_invalid_source_do_not_create_versions(context):
     sources, owner_id, _, project_id = context
-    with pytest.raises(ValueError, match="size"):
+    with pytest.raises(AppError, match="size"):
         sources.create(owner_id, project_id, b"x" * (1024 * 1024 + 1))
-    with pytest.raises(ValueError, match="syntax"):
+    with pytest.raises(AppError, match="syntax"):
         sources.create(owner_id, project_id, b"def broken(:\n")
     assert sources.list_owned(owner_id, project_id) == []
 
@@ -74,6 +77,22 @@ def test_reuploading_same_content_keeps_revision(context):
 
 def test_source_rejects_non_utf8_without_persisting(context):
     sources, owner_id, _, project_id = context
-    with pytest.raises(ValueError, match="UTF-8"):
+    with pytest.raises(AppError, match="UTF-8"):
         sources.create(owner_id, project_id, b"\xff")
     assert sources.list_owned(owner_id, project_id) == []
+
+
+def test_source_versions_reject_update_and_project_cascades(auth, db):
+    owner = auth.register()
+    project = ProjectService(db).create(owner.id, "Cascade", None)
+    version = SourceService(db).create(owner.id, project.id, b"def f(): pass")
+    version_id = version.id
+    version.code = "def g(): pass"
+    with pytest.raises(AppError) as error:
+        db.flush()
+    assert error.value.code == ErrorCode.SNAPSHOT_IMMUTABLE
+    db.rollback()
+    db.delete(db.get(Project, project.id))
+    db.commit()
+    db.expunge_all()
+    assert db.get(SourceVersion, version_id) is None

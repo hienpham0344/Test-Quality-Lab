@@ -11,6 +11,14 @@ class SourceRepository:
     def __init__(self, db: Session):
         self.db = db
 
+    def add_source(self, source: Source, version: SourceVersion) -> None:
+        self.db.add(source)
+        self.db.flush()
+        self.add_version(version)
+
+    def add_version(self, version: SourceVersion) -> None:
+        self.db.add(version)
+
     def owned_project_exists(self, owner_id: uuid.UUID, project_id: uuid.UUID) -> bool:
         return (
             self.db.scalar(
