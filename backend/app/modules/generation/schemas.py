@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.core.srs_contracts import DispatchState
 from app.infrastructure.llm import ProviderId
 from app.modules.generation.models import GenerationJobStatus, GenerationRunStatus
 from app.modules.prompts.models import StrategyCode
@@ -48,6 +49,25 @@ class GenerationJobOutput(BaseModel):
     error_summary: dict[str, Any] | None = None
 
 
+class GenerationAttemptOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, from_attributes=True)
+
+    id: uuid.UUID
+    run_id: uuid.UUID
+    attempt_no: int = Field(gt=0)
+    dispatch_state: DispatchState
+    created_at: datetime
+    dispatched_at: datetime | None = None
+    response_received_at: datetime | None = None
+    finished_at: datetime | None = None
+    rendered_prompt_redacted: dict[str, Any] | None = None
+    rendered_prompt_sha256: str | None = None
+    validation: dict[str, Any] | None = None
+    error_info: dict[str, Any] | None = None
+    response_metadata: dict[str, Any] | None = None
+    artifact_sha256: str | None = None
+
+
 class GenerationRunOutput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -61,6 +81,8 @@ class GenerationRunOutput(BaseModel):
     repeat: int
     status: GenerationRunStatus
     attempt_count: int
+    attempts: list[GenerationAttemptOutput] | None = None
+    target_source_sha256: str | None = None
     artifact_sha256: str | None
     error: GenerationErrorOutput | None
     # FR-GEN-004 (#40): eligible for the runner; None before the response was checked.

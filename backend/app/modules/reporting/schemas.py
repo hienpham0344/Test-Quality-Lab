@@ -10,8 +10,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 MetricStateLiteral = Literal["MEASURED", "N/A", "FAILED", "TIMEOUT"]
 MetricDisplayValue = float | Literal["N/A", "FAILED", "TIMEOUT"]
 ValidityLabel = Literal["PASSED", "FAILED", "TIMEOUT", "N/A"]
-ComparabilityStatus = Literal["COMPATIBLE", "CAUTION", "INCOMPARABLE"]
-RunStatusLiteral = Literal["QUEUED", "RUNNING", "COMPLETED", "FAILED", "TIMEOUT", "CANCELLED"]
+ComparabilityStatus = Literal[
+    "COMPATIBLE", "CAUTION", "COMPARABLE", "INCOMPARABLE", "INSUFFICIENT_EVIDENCE"
+]
+RunStatusLiteral = Literal[
+    "QUEUED", "RUNNING", "PAUSED", "CANCELLING", "COMPLETED", "FAILED", "TIMEOUT", "CANCELLED"
+]
 
 
 def _validate_metric_pair(
@@ -90,17 +94,27 @@ class RunMetricsOutput(BaseModel):
     assertion_score: MetricDisplayValue
     syntax_validity: MetricDisplayValue
     validity: ValidityLabel
+    structural_validity: MetricDisplayValue = "N/A"
+    pytest_collection: MetricDisplayValue = "N/A"
+    runtime_pass_rate: MetricDisplayValue = "N/A"
+    branch_coverage: MetricDisplayValue = "N/A"
+    execution_duration: MetricDisplayValue = "N/A"
+    generation_success_rate: MetricDisplayValue = "N/A"
 
 
 class ReportRunItemOutput(BaseModel):
     id: uuid.UUID
     generation_run_id: uuid.UUID | None = None
+    execution_id: uuid.UUID | None = None
+    evaluation_key: str | None = None
+    target_source_sha256: str | None = None
+    comparability_status: ComparabilityStatus | None = None
     project_id: uuid.UUID
     snapshot_id: uuid.UUID | None
     snapshot_sha256: str | None
     source_id: uuid.UUID | None
     source_name: str | None
-    source_sha256: str
+    source_sha256: str | None
     dataset_id: uuid.UUID | None
     dataset_name: str | None
     dataset_sha256: str | None
@@ -118,11 +132,13 @@ class ReportRunItemOutput(BaseModel):
     repeat_index: int
     status: str
     duration_ms: int | None
-    total_cases: int
-    completed_cases: int
-    passed_cases: int
-    failed_cases: int
-    timeout_cases: int
+    total_cases: int | None = Field(default=None, ge=0)
+    completed_cases: int | None = Field(default=None, ge=0)
+    passed_cases: int | None = Field(default=None, ge=0)
+    failed_cases: int | None = Field(default=None, ge=0)
+    timeout_cases: int | None = Field(default=None, ge=0)
+    error_cases: int | None = Field(default=None, ge=0)
+    skipped_cases: int | None = Field(default=None, ge=0)
     metrics: RunMetricsOutput
     error_message: str | None
     created_at: datetime
@@ -151,15 +167,15 @@ class StrategyComparisonRowOutput(BaseModel):
     model: str
     snapshot_id: str | None
     snapshot_sha256: str | None
-    source_sha256: str
+    source_sha256: str | None
     dataset_sha256: str | None
     prompt_version: str | int | None
     prompt_sha256: str | None
     total_runs: int
     completed_runs: int
-    total_cases: int
-    completed_cases: int
-    passed_cases: int
+    total_cases: int | None = Field(default=None, ge=0)
+    completed_cases: int | None = Field(default=None, ge=0)
+    passed_cases: int | None = Field(default=None, ge=0)
     pass_rate: MetricDisplayValue
     avg_coverage: MetricDisplayValue
     avg_mutation_score: MetricDisplayValue

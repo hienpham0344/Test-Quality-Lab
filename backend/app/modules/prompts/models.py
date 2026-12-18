@@ -7,19 +7,23 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
     UniqueConstraint,
     Uuid,
     event,
+    text,
 )
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.exceptions import AppError, ErrorCode
+from app.core.srs_contracts import PromptOrigin
 from app.infrastructure.database.base import Base
 
 
@@ -52,7 +56,10 @@ class PromptTemplate(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
     strategy: Mapped[str] = mapped_column(String(8), nullable=False, index=True)
     title: Mapped[str] = mapped_column(String(160), nullable=False)
@@ -64,7 +71,29 @@ class PromptTemplate(Base):
 
 class PromptVersion(Base):
     __tablename__ = "prompt_versions"
-    __table_args__ = (UniqueConstraint("template_id", "version"),)
+    __table_args__ = (
+        UniqueConstraint("template_id", "version"),
+        CheckConstraint(
+            "origin IN ('USER_CUSTOM', 'LEGACY_UNKNOWN')", name="ck_prompt_versions_origin"
+        ),
+        CheckConstraint(
+            "strategy IN ('L1', 'L2', 'L3', 'L4', 'L5')", name="ck_prompt_versions_strategy"
+        ),
+        CheckConstraint(
+            "status IN ('UNAPPROVED', 'APPROVED', 'DEPRECATED')", name="ck_prompt_versions_status"
+        ),
+        CheckConstraint(
+            "status <> 'APPROVED' OR (origin = 'USER_CUSTOM' AND output_schema IS NOT NULL AND schema_version IS NOT NULL)",
+            name="ck_prompt_versions_approved_schema",
+        ),
+        Index(
+            "uq_prompt_versions_approved",
+            "template_id",
+            unique=True,
+            sqlite_where=text("status = 'APPROVED'"),
+            postgresql_where=text("status = 'APPROVED'"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     template_id: Mapped[uuid.UUID] = mapped_column(
@@ -73,6 +102,9 @@ class PromptVersion(Base):
     strategy: Mapped[str] = mapped_column(String(8), nullable=False, index=True)
     version: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
+    origin: Mapped[str] = mapped_column(String(24), default=PromptOrigin.USER_CUSTOM.value)
+    output_schema: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    schema_version: Mapped[str | None] = mapped_column(String(64))
     system_template: Mapped[str | None] = mapped_column(Text, nullable=True)
     user_template: Mapped[str] = mapped_column(Text, nullable=False)
     required_variables: Mapped[list[str]] = mapped_column(JSON, nullable=False)
@@ -90,6 +122,9 @@ _IMMUTABLE_PROMPT_FIELDS = (
     "template_id",
     "strategy",
     "version",
+    "origin",
+    "output_schema",
+    "schema_version",
     "system_template",
     "user_template",
     "required_variables",

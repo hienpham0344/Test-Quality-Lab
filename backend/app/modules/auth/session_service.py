@@ -8,6 +8,7 @@ from datetime import timedelta
 
 from sqlalchemy.orm import Session
 
+from app.core import srs_contracts
 from app.core.clock import utcnow
 from app.core.exceptions import AppError, ErrorCode
 from app.modules.audit.service import AuditAction, AuditService
@@ -17,8 +18,8 @@ from app.modules.auth.security import new_token, token_hash, verify_password_or_
 from app.modules.auth.validation import PASSWORD_MAX_LENGTH, normalize_email
 
 # NFR-SEC-001: access token at most 1 hour, refresh token at most 1 day.
-ACCESS_TOKEN_TTL = timedelta(minutes=15)
-REFRESH_TOKEN_TTL = timedelta(days=1)
+ACCESS_TOKEN_TTL = srs_contracts.ACCESS_TOKEN_TTL
+REFRESH_TOKEN_TTL = srs_contracts.REFRESH_TOKEN_TTL
 # Expired tokens and sessions are kept this long before cleanup removes them.
 EXPIRED_RECORD_RETENTION = timedelta(days=7)
 

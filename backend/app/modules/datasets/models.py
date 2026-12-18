@@ -1,14 +1,36 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, UniqueConstraint, Uuid
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Integer,
+    LargeBinary,
+    String,
+    UniqueConstraint,
+    Uuid,
+    event,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.exceptions import AppError, ErrorCode
 from app.infrastructure.database.base import Base
 
 
 class Dataset(Base):
     __tablename__ = "datasets"
+    __table_args__ = (
+        CheckConstraint(
+            "original_sha256 IS NULL OR length(original_sha256) = 64",
+            name="ck_datasets_original_sha",
+        ),
+    )
+
+    original_csv: Mapped[bytes | None] = mapped_column(LargeBinary)
+    original_sha256: Mapped[str | None] = mapped_column(String(64))
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
@@ -21,7 +43,23 @@ class Dataset(Base):
 
 class DatasetVersion(Base):
     __tablename__ = "dataset_versions"
-    __table_args__ = (UniqueConstraint("dataset_id", "revision"),)
+    __table_args__ = (
+        UniqueConstraint("dataset_id", "revision"),
+        CheckConstraint(
+            "(reference_source_id IS NULL AND reference_revision IS NULL) OR (reference_source_id IS NOT NULL AND reference_revision IS NOT NULL)",
+            name="ck_dataset_versions_reference",
+        ),
+        ForeignKeyConstraint(
+            ["reference_source_id", "reference_revision"],
+            ["source_versions.source_id", "source_versions.revision"],
+            name="fk_dataset_versions_source",
+            ondelete="SET NULL",
+        ),
+    )
+
+    mapping: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+    schema_version: Mapped[str | None] = mapped_column(String(64))
+    delimiter: Mapped[str | None] = mapped_column(String(1))
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     dataset_id: Mapped[uuid.UUID] = mapped_column(
@@ -35,3 +73,8 @@ class DatasetVersion(Base):
     reference_source_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
     reference_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+@event.listens_for(DatasetVersion, "before_update")
+def _guard_dataset_update(_mapper: object, _connection: object, _target: DatasetVersion) -> None:
+    raise AppError(ErrorCode.SNAPSHOT_IMMUTABLE, "Dataset versions are immutable")

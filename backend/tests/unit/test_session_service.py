@@ -32,7 +32,7 @@ def test_login_opens_session_within_nfr_sec_001_limits(auth, db):
     pair = auth.sessions.login(" USER@example.com", PASSWORD)
 
     session = db.scalar(select(AuthSession))
-    assert pair.expires_in == 15 * 60
+    assert pair.expires_in == 3600
     assert session.access_expires_at - utcnow() <= timedelta(hours=1)
     assert session.refresh_expires_at - utcnow() <= timedelta(days=1)
     assert pair.access_token not in (session.access_hash, session.refresh_hash)

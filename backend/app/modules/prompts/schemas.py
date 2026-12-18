@@ -2,11 +2,17 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
+from app.core.srs_contracts import PromptOrigin
 from app.modules.prompts.models import PromptStatus, StrategyCode
+from app.modules.prompts.protocol import (
+    TBD04_OFFICIAL_TEMPLATES_APPROVED,
+    validate_output_schema,
+    validate_schema_version,
+)
 
 
 class PromptTemplateSummary(BaseModel):
@@ -21,9 +27,15 @@ class PromptTemplateSummary(BaseModel):
     updated_at: datetime
 
 
-class PromptVersionInput(BaseModel):
+class _UserProtocolInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    origin: Literal[PromptOrigin.USER_CUSTOM] = PromptOrigin.USER_CUSTOM
+    output_schema: Annotated[dict[str, Any], AfterValidator(validate_output_schema)] | None = None
+    schema_version: Annotated[str, AfterValidator(validate_schema_version)] | None = None
+
+
+class PromptVersionInput(_UserProtocolInput):
     system_template: str | None = Field(default=None, max_length=16000)
     user_template: str = Field(min_length=1, max_length=32000)
     notes: str | None = Field(default=None, max_length=2000)
@@ -34,6 +46,10 @@ class PromptVersionOutput(BaseModel):
 
     id: uuid.UUID
     template_id: uuid.UUID
+    origin: PromptOrigin | None = None
+    output_schema: dict[str, Any] | None = None
+    schema_version: str | None = None
+    tbd04_official_approved: Literal[False] = TBD04_OFFICIAL_TEMPLATES_APPROVED
     strategy: StrategyCode
     version: int
     status: PromptStatus
@@ -68,13 +84,12 @@ class PromptReadinessOutput(BaseModel):
 
     project_id: uuid.UUID
     all_approved: bool
+    tbd04_official_approved: Literal[False] = TBD04_OFFICIAL_TEMPLATES_APPROVED
     approved_strategies: list[StrategyCode]
     missing_strategies: list[StrategyCode]
 
 
-class PromptBundleStrategyInput(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class PromptBundleStrategyInput(_UserProtocolInput):
     strategy: StrategyCode
     system_template: str | None = Field(default=None, max_length=16000)
     user_template: str = Field(min_length=1, max_length=32000)

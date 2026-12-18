@@ -62,14 +62,17 @@ class MetricRecordOutput(BaseModel):
     id: uuid.UUID
     project_id: uuid.UUID
     snapshot_id: uuid.UUID | None
-    run_id: uuid.UUID
+    run_id: uuid.UUID | None = None
+    execution_id: uuid.UUID | None = None
+    evaluation_key: str | None = Field(default=None, max_length=64)
+    legacy_run_id: uuid.UUID | None = None
     metric_name: MetricName
     state: MetricState
     numeric_value: float | None
     numerator: int | None
     denominator: int | None
     reason: str | None
-    source_sha256: str
+    source_sha256: str | None = None
     details: dict[str, Any]
     provenance: dict[str, Any] | None = None
     evaluated_at: datetime
@@ -123,9 +126,10 @@ class RunEvaluationOutput(BaseModel):
     project_id: uuid.UUID
     run_id: uuid.UUID
     execution_id: uuid.UUID | None = None
+    evaluation_key: str | None = Field(default=None, max_length=64)
     evaluation_scope: Literal["execution", "run"] = "run"
     snapshot_id: uuid.UUID | None
-    source_sha256: str
+    source_sha256: str | None = None
     evaluated_at: datetime
     metric_records: list[MetricRecordOutput]
     assertion_details: AssertionDetailsOutput
@@ -148,7 +152,7 @@ class SnapshotGenerationSuccessInput(BaseModel):
 class SnapshotGenerationSuccessOutput(BaseModel):
     project_id: uuid.UUID
     snapshot_id: uuid.UUID
-    source_sha256: str
+    source_sha256: str | None = None
     total_planned_runs: int
     evaluated_runs: int
     valid_runs: int
@@ -168,7 +172,8 @@ class AssertionReviewBatchInput(BaseModel):
 class AssertionReviewOutput(BaseModel):
     id: uuid.UUID
     project_id: uuid.UUID
-    run_id: uuid.UUID
+    run_id: uuid.UUID | None = None
+    legacy_run_id: uuid.UUID | None = None
     assertion_id: str
     rubric_label: RubricLabel
     notes: str | None

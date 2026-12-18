@@ -1,5 +1,7 @@
+from app.core.srs_contracts import CSV_MAX_REQUEST_BYTES
+
 MAX_ROWS = 10_000
-MAX_REQUEST_BYTES = 25 * 1024 * 1024
+MAX_REQUEST_BYTES = CSV_MAX_REQUEST_BYTES
 MAX_JSON_NESTING_DEPTH = 200
 CANONICAL_FIELDS = frozenset({
     "task_id", "function_name", "python_source", "expected_output", "input_data",

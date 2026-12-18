@@ -5,9 +5,11 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
+from app.core.srs_contracts import MAX_PLANNED_RUNS, MAX_TARGET_FUNCTIONS, ExperimentInputMode
 from app.infrastructure.llm import GenerationParameters, ProviderId
+from app.modules.experiments.frozen import derive_experiment_input_mode
 from app.modules.prompts.models import StrategyCode
 
 
@@ -21,16 +23,28 @@ class ModelTargetInput(BaseModel):
 class ExperimentConfigInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    source_id: uuid.UUID
-    source_revision: int = Field(gt=0)
-    function_names: list[str] = Field(min_length=1, max_length=200)
+    source_id: uuid.UUID | None = None
+    source_revision: int | None = Field(default=None, gt=0)
+    function_names: list[str] = Field(min_length=1, max_length=MAX_TARGET_FUNCTIONS)
     dataset_id: uuid.UUID | None = None
     dataset_revision: int | None = Field(default=None, gt=0)
     selected_rows: list[int] | None = None
     models: list[ModelTargetInput] = Field(min_length=1, max_length=50)
     strategies: list[StrategyCode] = Field(min_length=1, max_length=5)
-    repeats: int = Field(default=1, ge=1, le=1000)
+    repeats: int = Field(default=1, ge=1, le=MAX_PLANNED_RUNS)
     parameters: GenerationParameters = Field(default_factory=GenerationParameters)
+
+    @property
+    def input_mode(self) -> ExperimentInputMode:
+        return derive_experiment_input_mode(self.source_id, self.dataset_id)
+
+    @model_validator(mode="after")
+    def _check_source(self) -> ExperimentConfigInput:
+        if (self.source_id is None) != (self.source_revision is None):
+            raise ValueError("Source ID and revision must be provided together")
+        if self.input_mode == ExperimentInputMode.CSV_ONLY and self.dataset_revision is None:
+            raise ValueError("CSV_ONLY requires a dataset revision")
+        return self
 
 
 class ExperimentCreateInput(BaseModel):
@@ -80,6 +94,8 @@ class ExperimentStatus(StrEnum):
     READY = "READY"  # frozen, no generation job started
     QUEUED = "QUEUED"
     RUNNING = "RUNNING"
+    PAUSED = "PAUSED"
+    CANCELLING = "CANCELLING"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
@@ -105,6 +121,7 @@ class SnapshotRunOutput(BaseModel):
     id: uuid.UUID
     ordinal: int
     function_name: str
+    target_source_sha256: str | None = Field(default=None, pattern=r"^[0-9a-fA-F]{64}$")
     function_line: int
     provider: ProviderId
     model: str
@@ -123,9 +140,9 @@ class SnapshotSummaryOutput(BaseModel):
     experiment_id: uuid.UUID
     project_id: uuid.UUID
     snapshot_number: int
-    source_id: uuid.UUID
-    source_revision: int
-    source_sha256: str
+    source_id: uuid.UUID | None = None
+    source_revision: int | None = None
+    source_sha256: str | None = None
     dataset_id: uuid.UUID | None
     dataset_revision: int | None
     dataset_sha256: str | None
@@ -134,9 +151,14 @@ class SnapshotSummaryOutput(BaseModel):
     snapshot_sha256: str
     created_at: datetime
 
+    @computed_field
+    @property
+    def input_mode(self) -> ExperimentInputMode:
+        return derive_experiment_input_mode(self.source_id, self.dataset_id)
+
 
 class SnapshotDetailOutput(SnapshotSummaryOutput):
-    frozen_code: str
+    frozen_code: str | None = None
     frozen_functions: list[dict[str, Any]]
     frozen_rows: list[dict[str, Any]] | None
     frozen_selected_rows: list[int] | None

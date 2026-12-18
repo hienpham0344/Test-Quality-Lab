@@ -60,6 +60,7 @@ class ExecutionOutput(BaseModel):
     duration_ms: int | None
     # Metrics are computed by evaluation (FR-EVL) from a completed run; never filled here.
     metrics: dict[str, Any] | None = None
+    measurement_evidence: dict[str, Any] | None = None
     cases: list[dict[str, Any]] = Field(default_factory=list)
     logs: list[dict[str, Any]] = Field(default_factory=list)
     oracle: dict[str, Any] | None = None
