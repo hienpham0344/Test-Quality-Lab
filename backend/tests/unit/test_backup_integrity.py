@@ -15,8 +15,10 @@ from pydantic import SecretStr
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.core.exceptions import AppError, ErrorCode
 from app.core.security import CredentialVault
+from app.core.srs_contracts import DispatchState, PromptOrigin, SourceOrigin
 from app.infrastructure.llm import GenerationParameters, ProviderId
 from app.modules.ai_config.schemas import ProviderCredentialInput
 from app.modules.ai_config.service import AIConfigService
@@ -24,20 +26,34 @@ from app.modules.audit.backup import BackupService
 from app.modules.audit.cleanup import ArtifactCleanupWorker
 from app.modules.audit.integrity import IntegrityService
 from app.modules.audit.models import ArtifactCleanupOutbox, ArtifactCleanupStatus, AuditEvent
+from app.modules.datasets.models import Dataset, DatasetVersion
 from app.modules.datasets.service import DatasetService
+from app.modules.datasets.service import _snapshot_hash as compute_dataset_sha256
+from app.modules.evaluation.models import AssertionReview, MetricRecord
+from app.modules.execution.models import Execution
+from app.modules.experiments.frozen import compute_snapshot_hash, target_key_from_row
+from app.modules.experiments.models import Experiment, ExperimentSnapshot, ExperimentSnapshotRun
 from app.modules.experiments.schemas import (
     ExperimentConfigInput,
     ExperimentCreateInput,
     ModelTargetInput,
 )
 from app.modules.experiments.service import ExperimentService
+from app.modules.generation.models import GenerationAttempt, GenerationJob, GenerationRun
 from app.modules.projects.service import ProjectService
-from app.modules.prompts.models import StrategyCode
-from app.modules.prompts.schemas import PromptVersionInput
+from app.modules.prompts.models import PromptStatus, PromptTemplate, PromptVersion, StrategyCode
+from app.modules.prompts.renderer import compute_template_sha256, extract_template_variables
 from app.modules.prompts.service import PromptRegistryService
 from app.modules.reporting.schemas import ReportRunCreateInput
 from app.modules.reporting.service import ReportingService
 from app.modules.sources.service import SourceService
+
+_TEST_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"test_module": {"type": "string"}},
+    "required": ["test_module"],
+}
+_TEST_SCHEMA_VERSION = "pytest-module/v1"
 
 
 def _make_vault() -> CredentialVault:
@@ -100,17 +116,40 @@ def _seed_full_project(db: Session, owner_id: uuid.UUID, artifact_dir: Path) -> 
     assert ds_selected is not None
 
     prompt_svc = PromptRegistryService(db)
-    pv = prompt_svc.create_version(
-        owner_id,
-        project.id,
-        StrategyCode.L1,
-        PromptVersionInput(
-            system_template="Test template note (non-official TBD-04 example).",
-            user_template="Write unit tests for {function_name}:\n{function_code}",
-            notes="Reviewer note sk-abcdefghijklmnop123456",
-        ),
+    prompt_svc.ensure_default_strategies(project.id)
+    tpl = db.scalar(
+        select(PromptTemplate).where(
+            PromptTemplate.project_id == project.id,
+            PromptTemplate.strategy == StrategyCode.L1.value,
+        )
     )
-    prompt_svc.approve_version(owner_id, project.id, StrategyCode.L1, pv.version)
+    assert tpl is not None
+    now = utcnow()
+    sys_tpl = "Test template note (non-official TBD-04 example)."
+    usr_tpl = "Write unit tests for {function_name}:\n{function_code}"
+    pv = PromptVersion(
+        id=uuid.uuid4(),
+        template_id=tpl.id,
+        strategy=StrategyCode.L1.value,
+        version=1,
+        status=PromptStatus.APPROVED.value,
+        origin=PromptOrigin.USER_CUSTOM.value,
+        output_schema=copy.deepcopy(_TEST_OUTPUT_SCHEMA),
+        schema_version=_TEST_SCHEMA_VERSION,
+        system_template=sys_tpl,
+        user_template=usr_tpl,
+        required_variables=extract_template_variables(sys_tpl, usr_tpl),
+        sha256=compute_template_sha256(StrategyCode.L1.value, sys_tpl, usr_tpl),
+        notes="Reviewer note sk-abcdefghijklmnop123456",
+        created_by=owner_id,
+        approved_at=now,
+        created_at=now,
+    )
+    tpl.current_version = 1
+    tpl.approved_version = 1
+    tpl.updated_at = now
+    db.add(pv)
+    db.commit()
 
     exp_svc = ExperimentService(db)
     exp = exp_svc.create(
@@ -396,3 +435,464 @@ class TestBackupService:
         ]
         assert "system.backup_exported" in actions
         assert "system.backup_restored" in actions
+
+    def test_csv_only_project_export_verify_tamper_reject_and_restore_roundtrip(
+        self, db: Session, auth: Any, tmp_path: Path
+    ) -> None:
+        user = auth.register_verified("csv-only-owner@example.com")
+        artifact_dir = tmp_path / "artifacts"
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        now = utcnow()
+
+        project = ProjectService(db).create(user.id, "CSV-Only Lab", "No standalone Source")
+
+        raw_csv_bytes = b"task_id;function_name;python_source\nT1;add;def add(a, b): return a + b\n"
+        orig_csv_sha = hashlib.sha256(raw_csv_bytes).hexdigest()
+        py_src_1 = "def add(a: int, b: int) -> int:\n    return a + b\n"
+        py_src_2 = "def mul(a: int, b: int) -> int:\n    return a * b\n"
+        sha_1 = hashlib.sha256(py_src_1.encode("utf-8")).hexdigest()
+        sha_2 = hashlib.sha256(py_src_2.encode("utf-8")).hexdigest()
+
+        input_rows = [
+            {
+                "row_number": 2,
+                "task_id": "T-1",
+                "function_name": "add",
+                "python_source": py_src_1,
+                "input_data": '{"a": 2, "b": 3}',
+                "expected_output": "5",
+            },
+            {
+                "row_number": 3,
+                "task_id": "T-2",
+                "function_name": "mul",
+                "python_source": py_src_2,
+                "input_data": '{"a": 4, "b": 5}',
+                "expected_output": "20",
+            },
+        ]
+        frozen_rows = [
+            {
+                **input_rows[0],
+                "status": "valid",
+                "source_sha256": sha_1,
+            },
+            {
+                **input_rows[1],
+                "status": "valid",
+                "source_sha256": sha_2,
+            },
+        ]
+        selected_rows = [2, 3]
+        ds_sha = compute_dataset_sha256(input_rows, selected_rows, None, None)
+
+        dataset = Dataset(
+            id=uuid.uuid4(),
+            project_id=project.id,
+            original_csv=raw_csv_bytes,
+            original_sha256=orig_csv_sha,
+            current_revision=1,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(dataset)
+        db.flush()
+
+        dataset_ver = DatasetVersion(
+            id=uuid.uuid4(),
+            dataset_id=dataset.id,
+            revision=1,
+            sha256=ds_sha,
+            mapping={"task_id": "task_id", "function_name": "function_name", "python_source": "python_source"},
+            delimiter=";",
+            schema_version="csv-import/v1.2",
+            input_rows=input_rows,
+            rows=frozen_rows,
+            selected_rows=selected_rows,
+            reference_source_id=None,
+            reference_revision=None,
+            created_at=now,
+        )
+        db.add(dataset_ver)
+
+        PromptRegistryService(db).ensure_default_strategies(project.id)
+        tpl = db.scalar(
+            select(PromptTemplate).where(
+                PromptTemplate.project_id == project.id,
+                PromptTemplate.strategy == StrategyCode.L1.value,
+            )
+        )
+        assert tpl is not None
+        usr_tpl = "Generate pytest tests for {function_name}:\n{function_code}"
+        pv = PromptVersion(
+            id=uuid.uuid4(),
+            template_id=tpl.id,
+            strategy=StrategyCode.L1.value,
+            version=1,
+            status=PromptStatus.APPROVED.value,
+            origin=PromptOrigin.USER_CUSTOM.value,
+            output_schema=copy.deepcopy(_TEST_OUTPUT_SCHEMA),
+            schema_version=_TEST_SCHEMA_VERSION,
+            system_template=None,
+            user_template=usr_tpl,
+            required_variables=extract_template_variables(None, usr_tpl),
+            sha256=compute_template_sha256(StrategyCode.L1.value, None, usr_tpl),
+            notes="CSV_ONLY prompt",
+            created_by=user.id,
+            approved_at=now,
+            created_at=now,
+        )
+        tpl.current_version = 1
+        tpl.approved_version = 1
+        tpl.updated_at = now
+        db.add(pv)
+
+        draft_cfg = ExperimentConfigInput(
+            source_id=None,
+            source_revision=None,
+            function_names=["add", "mul"],
+            dataset_id=dataset.id,
+            dataset_revision=1,
+            selected_rows=[2, 3],
+            models=[ModelTargetInput(provider=ProviderId.GROQ, model="llama-3.3-70b-versatile")],
+            strategies=[StrategyCode.L1],
+            repeats=1,
+        ).model_dump(mode="json")
+        exp = Experiment(
+            id=uuid.uuid4(),
+            project_id=project.id,
+            name="CSV_ONLY Experiment",
+            description="Independent CSV mode",
+            draft_config=draft_cfg,
+            latest_snapshot_number=1,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(exp)
+        db.flush()
+
+        snap_id = uuid.uuid4()
+        s_runs: list[ExperimentSnapshotRun] = []
+        for idx, row in enumerate(frozen_rows, 1):
+            t_key = target_key_from_row(row)
+            r_sha = hashlib.sha256(f"rendered-{idx}".encode("utf-8")).hexdigest()
+            run_hash = hashlib.sha256(f"run-hash-{idx}".encode("utf-8")).hexdigest()
+            s_runs.append(
+                ExperimentSnapshotRun(
+                    id=uuid.uuid4(),
+                    snapshot_id=snap_id,
+                    ordinal=idx,
+                    target_source_sha256=t_key.target_source_sha256,
+                    function_name=t_key.function_name,
+                    function_line=1,
+                    provider="groq",
+                    model="llama-3.3-70b-versatile",
+                    strategy="L1",
+                    prompt_version=1,
+                    prompt_sha256=pv.sha256,
+                    rendered_prompt_sha256=r_sha,
+                    repeat_index=1,
+                    run_hash=run_hash,
+                )
+            )
+
+        snap = ExperimentSnapshot(
+            id=snap_id,
+            experiment_id=exp.id,
+            project_id=project.id,
+            snapshot_number=1,
+            source_id=None,
+            source_revision=None,
+            source_sha256=None,
+            frozen_code=None,
+            frozen_functions=[],
+            dataset_id=dataset.id,
+            dataset_revision=1,
+            dataset_sha256=ds_sha,
+            frozen_rows=frozen_rows,
+            frozen_selected_rows=[2, 3],
+            frozen_models=[{"provider": "groq", "model": "llama-3.3-70b-versatile"}],
+            frozen_parameters=GenerationParameters().model_dump(mode="json"),
+            frozen_prompts={"L1": {"template_id": str(tpl.id), "version": 1, "sha256": pv.sha256}},
+            repeats=1,
+            run_count=len(s_runs),
+            snapshot_sha256="0" * 64,
+            created_at=now,
+        )
+        snap.snapshot_sha256 = compute_snapshot_hash(snap, s_runs)
+        db.add(snap)
+        db.flush()
+        db.add_all(s_runs)
+        db.flush()
+
+        # Add GenerationJob -> GenerationRun -> GenerationAttempt -> Execution -> MetricRecords -> AssertionReview
+        gen_job = GenerationJob(
+            id=uuid.uuid4(),
+            project_id=project.id,
+            snapshot_id=snap.id,
+            request_id="req-csv-only-1",
+            status="COMPLETED",
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(gen_job)
+        db.flush()
+
+        parsed_code = "def test_add():\n    assert add(2, 3) == 5\n"
+        parsed_sha = hashlib.sha256(parsed_code.encode("utf-8")).hexdigest()
+        gen_run = GenerationRun(
+            id=uuid.uuid4(),
+            job_id=gen_job.id,
+            project_id=project.id,
+            snapshot_id=snap.id,
+            snapshot_run_id=s_runs[0].id,
+            ordinal=1,
+            function_name="add",
+            provider="groq",
+            model="llama-3.3-70b-versatile",
+            strategy="L1",
+            repeat_index=1,
+            status="COMPLETED",
+            attempt_count=1,
+            generated_code=parsed_code,
+            parsed_code=parsed_code,
+            artifact_relpath=None,
+            artifact_sha256=parsed_sha,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(gen_run)
+        db.flush()
+
+        gen_attempt = GenerationAttempt(
+            id=uuid.uuid4(),
+            run_id=gen_run.id,
+            attempt_no=1,
+            dispatch_state=DispatchState.SENT.value,
+            created_at=now,
+            dispatched_at=now,
+            response_received_at=now,
+            finished_at=now,
+            rendered_prompt_redacted={"user": "Generate pytest tests for add"},
+            rendered_prompt_sha256=s_runs[0].rendered_prompt_sha256,
+            artifact_sha256=parsed_sha,
+        )
+        db.add(gen_attempt)
+
+        execution = Execution(
+            id=uuid.uuid4(),
+            project_id=project.id,
+            generation_run_id=gen_run.id,
+            suite_name="CSV-Only Suite",
+            source_id=None,
+            source_revision=None,
+            source_sha256=sha_1,
+            dataset_id=dataset.id,
+            dataset_revision=1,
+            dataset_sha256=ds_sha,
+            artifact_sha256=parsed_sha,
+            status="BLOCKED",
+            total_cases=1,
+            passed_cases=0,
+            failed_cases=0,
+            error_cases=0,
+            skipped_cases=0,
+            timeout_cases=0,
+            cases=[],
+            logs=[{"stream": "system", "level": "SECURITY", "message": "Sandbox disabled"}],
+            oracle={"mode": "csv"},
+            sandbox_policy={"network": "none"},
+            completed_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(execution)
+        db.flush()
+
+        metric_zero = MetricRecord(
+            id=uuid.uuid4(),
+            project_id=project.id,
+            snapshot_id=snap.id,
+            run_id=gen_run.id,
+            execution_id=execution.id,
+            evaluation_key="eval-batch-csv-1",
+            metric_name="line_coverage",
+            state="MEASURED",
+            numeric_value=0.0,
+            numerator=0,
+            denominator=4,
+            source_sha256=sha_1,
+            details={"unit": "percent"},
+            provenance={"tool": "coverage.py"},
+            evaluated_at=now,
+        )
+        metric_na = MetricRecord(
+            id=uuid.uuid4(),
+            project_id=project.id,
+            snapshot_id=snap.id,
+            run_id=gen_run.id,
+            execution_id=None,
+            evaluation_key="eval-batch-csv-1",
+            metric_name="mutation_score",
+            state="N/A",
+            numeric_value=None,
+            reason="Sandbox execution disabled",
+            source_sha256=None,
+            details={"unit": "percent"},
+            provenance=None,
+            evaluated_at=now,
+        )
+        review = AssertionReview(
+            id=uuid.uuid4(),
+            project_id=project.id,
+            run_id=gen_run.id,
+            assertion_id="assert-1",
+            rubric_label="EFFECTIVE",
+            notes="Exact equality check",
+            reviewer_id=user.id,
+            created_at=now,
+            updated_at=now,
+        )
+        db.add_all([metric_zero, metric_na, review])
+        db.commit()
+
+        # 1. IntegrityService passes cleanly on CSV_ONLY project
+        integrity = IntegrityService(db)
+        report = integrity.verify_project_integrity(user.id, project.id, str(artifact_dir))
+        assert report.ok is True
+        assert report.violations == []
+
+        # 2. Export CSV_ONLY project backup
+        backup_svc = BackupService(db)
+        bundle = backup_svc.export_project_backup(user.id, project.id, str(artifact_dir))
+
+        assert bundle["sources"] == []
+        assert bundle["datasets"][0]["original_sha256"] == orig_csv_sha
+        assert bundle["datasets"][0]["versions"][0]["reference_source_id"] is None
+        assert bundle["datasets"][0]["versions"][0]["delimiter"] == ";"
+        assert bundle["datasets"][0]["versions"][0]["schema_version"] == "csv-import/v1.2"
+        assert bundle["experiments"][0]["input_mode"] == "CSV_ONLY"
+        assert bundle["experiments"][0]["draft_config"]["source_id"] is None
+        exported_snap = bundle["snapshots"][0]
+        assert exported_snap["input_mode"] == "CSV_ONLY"
+        assert exported_snap["source_id"] is None
+        assert exported_snap["source_revision"] is None
+        assert exported_snap["source_sha256"] is None
+        assert exported_snap["frozen_code"] is None
+        assert [r["target_source_sha256"] for r in exported_snap["runs"]] == [sha_1, sha_2]
+        assert len(bundle["generation_jobs"]) == 1
+        assert len(bundle["generation_jobs"][0]["runs"][0]["attempts"]) == 1
+        assert len(bundle["executions"]) == 1
+        assert bundle["executions"][0]["source_id"] is None
+        assert len(bundle["metric_records"]) == 2
+
+        def _rehash(candidate: dict[str, Any]) -> dict[str, Any]:
+            no_sha = {k: v for k, v in candidate.items() if k != "bundle_sha256"}
+            candidate["bundle_sha256"] = hashlib.sha256(
+                json.dumps(no_sha, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(
+                    "utf-8"
+                )
+            ).hexdigest()
+            return candidate
+
+        # 3a. Tamper CSV_ONLY frozen_rows python_source -> 422 INPUT_INVALID
+        tampered_row = copy.deepcopy(bundle)
+        tampered_row["snapshots"][0]["frozen_rows"][0]["python_source"] = (
+            "def add(a: int, b: int) -> int:\n    return a - b\n"
+        )
+        with pytest.raises(AppError) as exc_row:
+            backup_svc.restore_project_backup(user.id, _rehash(tampered_row))
+        assert exc_row.value.code == ErrorCode.INPUT_INVALID
+
+        # 3b. Tamper snapshot run target_source_sha256 -> 422 INPUT_INVALID
+        tampered_target = copy.deepcopy(bundle)
+        tampered_target["snapshots"][0]["runs"][0]["target_source_sha256"] = sha_2
+        with pytest.raises(AppError) as exc_target:
+            backup_svc.restore_project_backup(user.id, _rehash(tampered_target))
+        assert exc_target.value.code == ErrorCode.INPUT_INVALID
+
+        # 3c. Malformed string "None" in nullable UUID field -> 422 INPUT_INVALID (never ValueError)
+        bad_uuid_str = copy.deepcopy(bundle)
+        bad_uuid_str["snapshots"][0]["source_id"] = "None"
+        with pytest.raises(AppError) as exc_uuid:
+            backup_svc.restore_project_backup(user.id, _rehash(bad_uuid_str))
+        assert exc_uuid.value.code == ErrorCode.INPUT_INVALID
+
+        # 3d. Strip output_schema from APPROVED USER_CUSTOM PromptVersion -> 422 INPUT_INVALID
+        bad_approved_prompt = copy.deepcopy(bundle)
+        for p_tpl in bad_approved_prompt["prompts"]:
+            for p_ver in p_tpl["versions"]:
+                if p_ver["status"] == "APPROVED":
+                    p_ver["output_schema"] = None
+        with pytest.raises(AppError) as exc_prompt:
+            backup_svc.restore_project_backup(user.id, _rehash(bad_approved_prompt))
+        assert exc_prompt.value.code == ErrorCode.INPUT_INVALID
+
+        # 4. Full restore round-trip into new owned project
+        restored = backup_svc.restore_project_backup(user.id, bundle)
+        assert restored.project_id != project.id
+        assert restored.restored_sources == 0
+        assert restored.restored_datasets == 1
+        assert restored.restored_experiments == 1
+        assert restored.restored_snapshots == 1
+
+        restored_check = integrity.verify_project_integrity(
+            user.id, restored.project_id, str(artifact_dir)
+        )
+        assert restored_check.ok is True
+        assert restored_check.violations == []
+
+        restored_snap = db.scalar(
+            select(ExperimentSnapshot).where(ExperimentSnapshot.project_id == restored.project_id)
+        )
+        assert restored_snap is not None
+        assert restored_snap.input_mode == "CSV_ONLY"
+        assert restored_snap.source_id is None
+        assert restored_snap.source_revision is None
+        assert restored_snap.source_sha256 is None
+        assert restored_snap.frozen_code is None
+
+        restored_exp = db.scalar(
+            select(Experiment).where(Experiment.project_id == restored.project_id)
+        )
+        assert restored_exp is not None
+        assert ExperimentConfigInput.model_validate(restored_exp.draft_config).input_mode == "CSV_ONLY"
+
+        restored_metrics = list(
+            db.scalars(
+                select(MetricRecord)
+                .where(MetricRecord.project_id == restored.project_id)
+                .order_by(MetricRecord.metric_name.asc())
+            )
+        )
+        assert len(restored_metrics) == 2
+        by_name = {m.metric_name: m for m in restored_metrics}
+        assert by_name["line_coverage"].state == "MEASURED"
+        assert by_name["line_coverage"].numeric_value == 0.0
+        assert by_name["line_coverage"].execution_id is not None
+        assert by_name["line_coverage"].details.get("unit") == "percent"
+        assert by_name["mutation_score"].state == "N/A"
+        assert by_name["mutation_score"].numeric_value is None
+
+        restored_exec = db.scalar(
+            select(Execution).where(Execution.project_id == restored.project_id)
+        )
+        assert restored_exec is not None
+        assert restored_exec.source_id is None
+        assert restored_exec.id == by_name["line_coverage"].execution_id
+
+        # 5. Direct SQL tamper on CSV_ONLY frozen_rows is caught by IntegrityService
+        tampered_rows_sql = copy.deepcopy(frozen_rows)
+        tampered_rows_sql[0]["python_source"] = "def add(a, b): return 999\n"
+        db.execute(
+            text("UPDATE experiment_snapshots SET frozen_rows = :rows WHERE id = :id"),
+            {"rows": json.dumps(tampered_rows_sql), "id": restored_snap.id.hex},
+        )
+        db.commit()
+        db.expire_all()
+        tampered_report = integrity.verify_project_integrity(
+            user.id, restored.project_id, str(artifact_dir)
+        )
+        assert tampered_report.ok is False
+        assert any(v["entity"] == "experiment_snapshot" for v in tampered_report.violations)
+        assert SourceOrigin.UNKNOWN.value == "UNKNOWN"

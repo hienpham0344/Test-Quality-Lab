@@ -20,6 +20,9 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
       ARTIFACT_DIR: ${ARTIFACT_DIR:-/app/artifacts}
+      BACKUP_STORAGE_DIR: ${BACKUP_STORAGE_DIR:-}
+      LOG_AUDIT_RETENTION_DAYS: ${LOG_AUDIT_RETENTION_DAYS:-90}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
       SMTP_HOST: ${SMTP_HOST:-mailpit}
       SMTP_PORT: ${SMTP_PORT:-1025}
       SMTP_SECURITY: ${SMTP_SECURITY:-none}
@@ -53,6 +56,9 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://tql_dev:change-me-local-only@postgres:5432/test_quality_lab}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       ARTIFACT_DIR: ${ARTIFACT_DIR:-/app/artifacts}
+      BACKUP_STORAGE_DIR: ${BACKUP_STORAGE_DIR:-}
+      LOG_AUDIT_RETENTION_DAYS: ${LOG_AUDIT_RETENTION_DAYS:-90}
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
       SMTP_HOST: ${SMTP_HOST:-mailpit}
       SMTP_PORT: ${SMTP_PORT:-1025}
       SMTP_SECURITY: ${SMTP_SECURITY:-none}

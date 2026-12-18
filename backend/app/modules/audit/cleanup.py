@@ -16,9 +16,9 @@ from app.core.clock import utcnow
 from app.core.exceptions import AppError, ErrorCode
 from app.core.logging import redact_secrets
 from app.modules.audit.models import ArtifactCleanupOutbox, ArtifactCleanupStatus
+from app.modules.generation.models import GenerationRun
 from app.modules.reporting.csv_export import resolve_safe_artifact_path
 from app.modules.reporting.models import ReportRunRecord
-from app.modules.reporting.repository import load_optional_table
 
 STALE_LOCK_TTL = timedelta(minutes=5)
 _ACTIVE_STATUSES = (
@@ -195,6 +195,28 @@ class ArtifactCleanupRepository:
         )
         return reclaimed, due_ids
 
+    def is_relpath_referenced(self, project_id: uuid.UUID, relpath: str) -> bool:
+        report_hit = self.db.scalar(
+            select(ReportRunRecord.id)
+            .where(
+                ReportRunRecord.project_id == project_id,
+                ReportRunRecord.artifact_relpath == relpath,
+            )
+            .limit(1)
+        )
+        if report_hit is not None:
+            return True
+
+        gen_hit = self.db.scalar(
+            select(GenerationRun.id)
+            .where(
+                GenerationRun.project_id == project_id,
+                GenerationRun.artifact_relpath == relpath,
+            )
+            .limit(1)
+        )
+        return gen_hit is not None
+
 
 class ArtifactCleanupWorker:
     def __init__(self, db: Session, *, artifact_dir: str | Path) -> None:
@@ -220,30 +242,7 @@ class ArtifactCleanupWorker:
         return resolved
 
     def _is_relpath_referenced(self, project_id: uuid.UUID, relpath: str) -> bool:
-        report_hit = self.db.scalar(
-            select(ReportRunRecord.id)
-            .where(
-                ReportRunRecord.project_id == project_id,
-                ReportRunRecord.artifact_relpath == relpath,
-            )
-            .limit(1)
-        )
-        if report_hit is not None:
-            return True
-
-        gen_tbl = load_optional_table(self.db, "generation_runs")
-        if gen_tbl is not None:
-            gen_hit = self.db.execute(
-                select(gen_tbl.c.id)
-                .where(
-                    gen_tbl.c.project_id == project_id,
-                    gen_tbl.c.artifact_relpath == relpath,
-                )
-                .limit(1)
-            ).first()
-            if gen_hit is not None:
-                return True
-        return False
+        return self.repo.is_relpath_referenced(project_id, relpath)
 
     def process_item(self, outbox_id: uuid.UUID) -> CleanupItemOutcome:
         now = utcnow()
