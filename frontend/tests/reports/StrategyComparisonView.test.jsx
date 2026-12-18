@@ -166,4 +166,55 @@ describe('StrategyComparisonView (FR-EVL-006, FR-RPT-004, FE-03, BR-11)', () => 
     expect(get('[data-testid="strategy-filter-empty"]')).not.toBeNull()
     expect(get('[data-testid="export-comparison-csv-btn"]').disabled).toBe(true)
   })
+
+  it('renders all 10 SRS v1.2 Appendix D metrics in matrix and charts including execution_duration in seconds (s)', async () => {
+    const tenMetricCells = (offset = 0) => [
+      cell('structural_validity', 100),
+      cell('syntax_validity', 0 + offset),
+      cell('pytest_collection', 80),
+      cell('runtime_pass_rate', 75),
+      cell('line_coverage', 60),
+      cell('branch_coverage', 50),
+      cell('mutation_score', 40),
+      cell('assertion_quality', null),
+      cell('execution_duration', 1.25 + offset, { unit: 'seconds' }),
+      cell('generation_success_rate', 90),
+    ]
+    const tenMetricSummary = {
+      project_id: 'p1',
+      snapshot_id: null,
+      methodology: 'Pooled only under identical conditions.',
+      total_runs: 4,
+      groups: [{
+        provider: 'groq',
+        model: 'model-10',
+        function_name: 'solve',
+        status: 'COMPARABLE',
+        reasons: [],
+        condition_keys: ['k1'],
+        strategies_with_valid_samples: ['L1', 'L2'],
+        strategies: [
+          { strategy: 'L1', runs: 2, completed_runs: 2, metrics: tenMetricCells(0) },
+          { strategy: 'L2', runs: 2, completed_runs: 2, metrics: tenMetricCells(0.5) },
+        ],
+      }],
+    }
+
+    await render({ summary: tenMetricSummary })
+    const matrix = get('[data-testid="strategy-comparison-matrix"]')
+    expect(matrix.textContent).toContain('Structural Validity (%)')
+    expect(matrix.textContent).toContain('Syntax Validity (%)')
+    expect(matrix.textContent).toContain('Pytest Collection (%)')
+    expect(matrix.textContent).toContain('Runtime Pass Rate (%)')
+    expect(matrix.textContent).toContain('Statement Coverage (%)')
+    expect(matrix.textContent).toContain('Branch Coverage (%)')
+    expect(matrix.textContent).toContain('Mutation Score (%)')
+    expect(matrix.textContent).toContain('Assertion Quality (%)')
+    expect(matrix.textContent).toContain('Execution Duration (s)')
+    expect(matrix.textContent).toContain('Generation Success Rate (%)')
+    expect(matrix.textContent).toContain('1.25 s')
+    expect(get('[data-testid="chart-value-execution_duration-L1"]').textContent).toContain('1.25 s')
+    expect(get('[data-testid="chart-value-syntax_validity-L1"]').textContent).toContain('0.0%')
+    expect(get('[data-testid="chart-value-assertion_quality-L1"]').textContent).toContain('N/A')
+  })
 })

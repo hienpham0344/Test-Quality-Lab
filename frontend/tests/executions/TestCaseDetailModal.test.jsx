@@ -168,7 +168,8 @@ describe('TestCaseDetailModal component (UC-09)', () => {
       verifyEqBtn.click()
     })
 
-    expect(container.textContent).toContain('Coverage = (Lines Exercised by Test / Total Executable Lines) × 100')
+    expect(container.textContent).toContain('Statement Coverage = (Executed Statements / Total Executable Statements) × 100')
+    expect(container.textContent).toContain('Mutation Score = [Killed / (Killed + Survived)] × 100')
     expect(container.textContent).toContain('Provenance verified without synthetic values')
   })
 
@@ -242,7 +243,66 @@ describe('TestCaseDetailModal component (UC-09)', () => {
     await act(async () => {
       verifyEqBtn.click()
     })
-    expect(container.textContent).toContain('Assertion Quality = (Effective Assertions / Total Assertions) × 100')
+    expect(container.textContent).toContain('Assertion Quality = (Meaningful Reviewed Assertions / Reviewed Assertions) × 100')
+  })
+
+  it('never fabricates placeholder coverage lines ["L1-L12", "L15"] or expected/actual outputs when runner evidence is missing (P0-3)', async () => {
+    const missingEvidenceCase = {
+      id: 'case-missing-evidence',
+      name: 'test_unrecorded_runner_evidence',
+      status: 'PASSED',
+      duration_ms: 8,
+      coverage: 75.0,
+      mutation_score: 50.0,
+    }
+
+    await act(async () => {
+      root.render(<TestCaseDetailModal testCase={missingEvidenceCase} executionStatus="COMPLETED" onClose={vi.fn()} />)
+    })
+
+    expect(container.textContent).not.toContain('L1-L12')
+    expect(container.textContent).not.toContain('L15')
+    expect(container.textContent).not.toContain('Standard arguments')
+    expect(container.textContent).not.toContain('Assertion True / Exit Code 0')
+    expect(container.textContent).not.toContain('Completed without error')
+    expect(container.textContent).toContain('Line trace not recorded')
+    expect(container.querySelector('[data-testid="missing-input"]').textContent).toBe('Not recorded')
+    expect(container.querySelector('[data-testid="missing-expected_output"]').textContent).toBe('Not recorded')
+    expect(container.querySelector('[data-testid="missing-actual_output"]').textContent).toBe('Not recorded')
+  })
+
+  it('renders Unavailable (execution not run) when execution was BLOCKED and distinguishes valid JSON null from missing fields (P0-3)', async () => {
+    const blockedCase = {
+      id: 'case-blocked',
+      name: 'test_blocked',
+      status: 'SKIPPED',
+    }
+
+    await act(async () => {
+      root.render(<TestCaseDetailModal testCase={blockedCase} executionStatus="BLOCKED" onClose={vi.fn()} />)
+    })
+
+    expect(container.querySelector('[data-testid="missing-input"]').textContent).toBe('Unavailable (execution not run)')
+    expect(container.querySelector('[data-testid="missing-expected_output"]').textContent).toBe('Unavailable (execution not run)')
+    expect(container.querySelector('[data-testid="missing-actual_output"]').textContent).toBe('Unavailable (execution not run)')
+
+    const jsonNullCase = {
+      id: 'case-json-null',
+      name: 'test_returns_none',
+      status: 'PASSED',
+      input: null,
+      expected_output: null,
+      actual_output: null,
+    }
+
+    await act(async () => {
+      root.render(<TestCaseDetailModal testCase={jsonNullCase} executionStatus="COMPLETED" onClose={vi.fn()} />)
+    })
+
+    expect(container.querySelector('[data-testid="json-null-input"]').textContent).toBe('null')
+    expect(container.querySelector('[data-testid="json-null-expected_output"]').textContent).toBe('null')
+    expect(container.querySelector('[data-testid="json-null-actual_output"]').textContent).toBe('null')
+    expect(container.querySelector('[data-testid="missing-actual_output"]')).toBeNull()
   })
 
   it('detects and displays assertion-less test case warning', async () => {

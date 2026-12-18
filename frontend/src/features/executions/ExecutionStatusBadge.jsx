@@ -6,7 +6,7 @@ export function ExecutionStatusBadge({ status, size = 'md', showPulse = true }) 
   const config = STATUS_DEFINITIONS[normalized] || {
     label: status,
     description: '',
-    badgeClass: 'bg-zinc-800 text-zinc-300 border-zinc-700',
+    badgeClass: 'bg-carbon-800 text-zinc-300 border-carbon-600',
     dotClass: 'bg-zinc-400',
   }
 
@@ -17,7 +17,7 @@ export function ExecutionStatusBadge({ status, size = 'md', showPulse = true }) 
       case 'PENDING':
         return <Clock size={iconSize} className="text-amber-400 shrink-0" aria-hidden="true" />
       case 'RUNNING':
-        return <Loader2 size={iconSize} className="text-indigo-400 animate-spin shrink-0" aria-hidden="true" />
+        return <Loader2 size={iconSize} className="text-sky-400 animate-spin shrink-0" aria-hidden="true" />
       case 'CANCELLING':
         return <RotateCcw size={iconSize} className="text-orange-400 animate-spin shrink-0" aria-hidden="true" />
       case 'CANCELLED':
@@ -29,7 +29,7 @@ export function ExecutionStatusBadge({ status, size = 'md', showPulse = true }) 
       case 'TIMEOUT':
         return <TimerOff size={iconSize} className="text-red-400 shrink-0" aria-hidden="true" />
       case 'BLOCKED':
-        return <ShieldOff size={iconSize} className="text-slate-300 shrink-0" aria-hidden="true" />
+        return <ShieldOff size={iconSize} className="text-zinc-300 shrink-0" aria-hidden="true" />
       default:
         return null
     }
@@ -40,7 +40,7 @@ export function ExecutionStatusBadge({ status, size = 'md', showPulse = true }) 
   return (
     <span
       data-testid={`status-badge-${normalized.toLowerCase()}`}
-      className={`inline-flex items-center gap-1.5 rounded-full border font-medium ${config.badgeClass} ${paddingClass}`}
+      className={`inline-flex items-center gap-1.5 rounded border font-medium tabular-nums ${config.badgeClass} ${paddingClass}`}
       title={config.description}
     >
       {renderIcon()}
@@ -48,8 +48,8 @@ export function ExecutionStatusBadge({ status, size = 'md', showPulse = true }) 
       {normalized === 'BLOCKED' && <span className="sr-only">: {config.description}</span>}
       {normalized === 'RUNNING' && showPulse && (
         <span className="relative flex h-2 w-2 ml-0.5">
-          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75" />
-          <span className="relative inline-flex rounded-full h-2 w-2 bg-indigo-500" />
+          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-sky-400 opacity-75" />
+          <span className="relative inline-flex rounded-full h-2 w-2 bg-sky-500" />
         </span>
       )}
     </span>

@@ -165,9 +165,30 @@ describe('AssertionQualityCard component (UC-10 DoD)', () => {
     const drawer = container.querySelector('[data-testid="assertion-equation-drawer"]')
     expect(drawer).not.toBeNull()
     expect(drawer.textContent).toContain('Assertion Quality Score (%)')
+    expect(drawer.textContent).toContain('Meaningful Reviewed Assertions / Reviewed Assertions')
     expect(drawer.textContent).toContain('Assertion Pass Rate (%)')
     expect(drawer.textContent).toContain('Assertion Density')
     expect(drawer.textContent).toContain('INEFFECTIVE')
+  })
+
+  it('returns N/A rather than fabricating 0.0% when a suite has 0 assertions or is unreviewed (SRS v1.2 Appendix D)', async () => {
+    await act(async () => {
+      root.render(
+        <AssertionQualityCard
+          assertionScore={0}
+          assertionDetails={{
+            score: 0,
+            summary: { total: 0, reviewed: 0, assertion_less_cases: 1 },
+            assertions: [],
+          }}
+          testCases={[{ id: 'c1', name: 'test_empty', assertions_count: 0, assertions: [] }]}
+        />,
+      )
+    })
+
+    const pill = container.querySelector('[data-testid="assertion-status-pill"]')
+    expect(pill.textContent).toBe('N/A')
+    expect(container.textContent).toContain('Suite contains 0 assertions; per SRS v1.2 Appendix D, Assertion Quality is N/A rather than 0.0%.')
   })
 
   it('explicitly handles numeric zero (0.0% distinct from N/A) without fabricating values', async () => {

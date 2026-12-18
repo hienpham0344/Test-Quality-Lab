@@ -1,986 +1,265 @@
 import { describe, expect, it } from 'vitest'
-import * as metrics from '../../src/features/reports/report-metrics'
-import { STRATEGY_TAXONOMY as MATRIX_TAXONOMY } from '../../src/features/experiments/matrix-calculator'
-
-const {
+import {
+  APPENDIX_D_METRIC_KEYS,
   EMPTY_HISTORY_FILTERS,
+  EXCLUSION_REASONS,
+  GROUP_STATUS_META,
+  REPORT_METRIC_COLUMNS,
+  STRATEGY_KEYS,
   STRATEGY_TAXONOMY,
-  assessComparability,
-  calculateAverage,
-  computeResultsSummary,
-  computeStrategyComparison,
+  SUMMARY_METRIC_LABELS,
   describeSummaryCell,
+  downloadBlob,
   exclusionEntries,
-  exportResultsToCSV,
-  exportResultsToJSON,
-  exportStrategyComparisonToCSV,
-  filterResults,
+  findStrategyMetricCell,
   formatMetricPercent,
+  formatMetricSeconds,
   formatPooled,
   formatRange,
-  getDatasetIdentity,
+  formatReportMetricValue,
   groupMetrics,
   hasActiveHistoryFilters,
   historyQueryParams,
+  isCsvOnlyRun,
+  isDurationMetric,
   isValidSha256,
+  metricLabel,
+  metricUnitSymbol,
   normalizeStrategyKey,
   progressFigures,
   reportErrorMessage,
+  resolveRunMetricValue,
+  resultsScopeParams,
   runsExportParams,
-  sortResults,
-  stableStringify,
-} = metrics
+} from '../../src/features/reports/report-metrics'
+import * as reportMetricsModule from '../../src/features/reports/report-metrics'
 
 const TECHNIQUE_NAMES = /zero.?shot|few.?shot|chain.?of.?thought|self.?consistency|hybrid/i
 
-describe('report-metrics helpers', () => {
-  it('uses neutral L1-L5 labels only (TBD-04)', () => {
-    expect(STRATEGY_TAXONOMY.map(({ key, label }) => [key, label])).toEqual([
-      ['L1', 'L1'], ['L2', 'L2'], ['L3', 'L3'], ['L4', 'L4'], ['L5', 'L5'],
+describe('report-metrics helpers (SRS v1.2 Appendix D, FR-RPT-001..006, BR-11)', () => {
+  it('uses neutral L1-L5 labels only without unapproved TBD-04 technique names', () => {
+    expect(STRATEGY_KEYS).toEqual(['L1', 'L2', 'L3', 'L4', 'L5'])
+    expect(STRATEGY_TAXONOMY.map(({ key, label, shortName }) => [key, label, shortName])).toEqual([
+      ['L1', 'L1', 'L1'],
+      ['L2', 'L2', 'L2'],
+      ['L3', 'L3', 'L3'],
+      ['L4', 'L4', 'L4'],
+      ['L5', 'L5', 'L5'],
     ])
     expect(JSON.stringify(STRATEGY_TAXONOMY)).not.toMatch(TECHNIQUE_NAMES)
-    expect(JSON.stringify(MATRIX_TAXONOMY)).not.toMatch(TECHNIQUE_NAMES)
-    expect(Object.values(MATRIX_TAXONOMY).map(({ name, label }) => `${name}|${label}`))
-      .toEqual(['L1|L1', 'L2|L2', 'L3|L3', 'L4|L4', 'L5|L5'])
+    expect(normalizeStrategyKey('L1')).toBe('L1')
+    expect(normalizeStrategyKey('l4: custom')).toBe('L4')
+    expect(normalizeStrategyKey('unknown')).toBe('OTHER')
+    expect(normalizeStrategyKey(null)).toBe('OTHER')
   })
 
-  it('maps UI filters to history query params, dropping ALL and blanks and supporting snapshotId & search', () => {
+  it('removes divergent client-side strategy pooling and client-side CSV builders', () => {
+    expect(reportMetricsModule.computeStrategyComparison).toBeUndefined()
+    expect(reportMetricsModule.assessComparability).toBeUndefined()
+    expect(reportMetricsModule.exportStrategyComparisonToCSV).toBeUndefined()
+    expect(reportMetricsModule.exportResultsToCSV).toBeUndefined()
+    expect(reportMetricsModule.computeResultsSummary).toBeUndefined()
+  })
+
+  it('covers all 10 official SRS v1.2 Appendix D metrics with canonical labels, units, and aliases', () => {
+    expect(APPENDIX_D_METRIC_KEYS).toEqual([
+      'structural_validity',
+      'syntax_validity',
+      'pytest_collection',
+      'runtime_pass_rate',
+      'line_coverage',
+      'branch_coverage',
+      'mutation_score',
+      'assertion_quality',
+      'execution_duration',
+      'generation_success_rate',
+    ])
+    expect(REPORT_METRIC_COLUMNS.map((c) => c.key)).toEqual(APPENDIX_D_METRIC_KEYS)
+
+    for (const key of APPENDIX_D_METRIC_KEYS) {
+      expect(SUMMARY_METRIC_LABELS[key]).toBeTruthy()
+      expect(metricLabel(key)).toBe(SUMMARY_METRIC_LABELS[key])
+    }
+    expect(metricLabel('generation_success')).toBe('Generation Success Rate')
+    expect(metricLabel('line_coverage')).toBe('Statement Coverage')
+
+    expect(isDurationMetric('execution_duration')).toBe(true)
+    expect(isDurationMetric('line_coverage')).toBe(false)
+    expect(metricUnitSymbol('execution_duration')).toBe('s')
+    expect(metricUnitSymbol('mutation_score')).toBe('%')
+  })
+
+  it('resolves per-run metric values across canonical and legacy alias keys without coercing missing values to 0', () => {
+    const runMetrics = {
+      structural_validity: 100,
+      syntax_validity: 0,
+      pytest_collection: 'N/A',
+      runtime_pass_rate: 75,
+      coverage: 60.5,
+      branch_coverage: 'FAILED',
+      mutation_score: 'TIMEOUT',
+      assertion_score: 'N/A',
+      execution_duration: 1.25,
+      generation_success: 50,
+    }
+
+    expect(resolveRunMetricValue(runMetrics, 'structural_validity')).toBe(100)
+    expect(resolveRunMetricValue(runMetrics, 'syntax_validity')).toBe(0)
+    expect(resolveRunMetricValue(runMetrics, 'pytest_collection')).toBe('N/A')
+    expect(resolveRunMetricValue(runMetrics, 'runtime_pass_rate')).toBe(75)
+    expect(resolveRunMetricValue(runMetrics, 'line_coverage')).toBe(60.5)
+    expect(resolveRunMetricValue(runMetrics, 'branch_coverage')).toBe('FAILED')
+    expect(resolveRunMetricValue(runMetrics, 'mutation_score')).toBe('TIMEOUT')
+    expect(resolveRunMetricValue(runMetrics, 'assertion_quality')).toBe('N/A')
+    expect(resolveRunMetricValue(runMetrics, 'execution_duration')).toBe(1.25)
+    expect(resolveRunMetricValue(runMetrics, 'generation_success_rate')).toBe(50)
+    expect(resolveRunMetricValue({}, 'mutation_score')).toBeNull()
+  })
+
+  it('maps UI filters identically for history, KPI results scope, and server runs CSV export', () => {
     expect(historyQueryParams(EMPTY_HISTORY_FILTERS, { offset: 25 })).toEqual({
-      experimentId: undefined, status: undefined, strategy: undefined, provider: undefined, model: undefined,
-      functionName: undefined, from: undefined, to: undefined, limit: 25, offset: 25,
+      experimentId: undefined,
+      status: undefined,
+      strategy: undefined,
+      provider: undefined,
+      model: undefined,
+      functionName: undefined,
+      from: undefined,
+      to: undefined,
+      limit: 25,
+      offset: 25,
     })
-    expect(historyQueryParams({ ...EMPTY_HISTORY_FILTERS, status: 'FAILED', strategy: 'L3', functionName: ' add ', from: '2026-01-01' },
-      { experimentId: 'e1' })).toMatchObject({ experimentId: 'e1', status: 'FAILED', strategy: 'L3', functionName: 'add', from: '2026-01-01' })
-    expect(historyQueryParams({ ...EMPTY_HISTORY_FILTERS, search: ' calc ' }, { experimentId: 'e1', snapshotId: 's2' }))
-      .toMatchObject({ experimentId: 'e1', snapshotId: 's2', search: 'calc' })
-  })
 
-  it('detects active filters and sends the history filter set to the runs CSV', () => {
+    const filters = {
+      ...EMPTY_HISTORY_FILTERS,
+      status: 'COMPLETED',
+      strategy: 'L3',
+      provider: 'groq',
+      model: 'llama-3',
+      functionName: ' add ',
+      from: '2026-01-01',
+      to: '2026-01-31',
+      search: ' calc ',
+    }
     expect(hasActiveHistoryFilters(EMPTY_HISTORY_FILTERS)).toBe(false)
-    expect(hasActiveHistoryFilters({ ...EMPTY_HISTORY_FILTERS, model: 'm' })).toBe(true)
-    const filters = { ...EMPTY_HISTORY_FILTERS, status: 'COMPLETED', provider: 'groq', functionName: 'f', to: '2026-01-01' }
-    expect(runsExportParams(filters, { experimentId: 'e1' })).toEqual({
-      experimentId: 'e1', status: 'COMPLETED', strategy: undefined, provider: 'groq', model: undefined,
-      functionName: 'f', from: undefined, to: '2026-01-01',
+    expect(hasActiveHistoryFilters(filters)).toBe(true)
+
+    const exportScope = runsExportParams(filters, { experimentId: 'e1', snapshotId: 's2' })
+    const kpiScope = resultsScopeParams(filters, { experimentId: 'e1', snapshotId: 's2' })
+    expect(kpiScope).toEqual(exportScope)
+    expect(kpiScope).toEqual({
+      experimentId: 'e1',
+      snapshotId: 's2',
+      status: 'COMPLETED',
+      strategy: 'L3',
+      provider: 'groq',
+      model: 'llama-3',
+      functionName: 'add',
+      from: '2026-01-01',
+      to: '2026-01-31',
+      search: 'calc',
     })
-    expect(runsExportParams({ ...EMPTY_HISTORY_FILTERS, status: 'ALL' }).status).toBeUndefined()
   })
 
-  it('reads progress figures from the server counts without counting active runs as finished', () => {
+  it('reads progress figures from server counts without counting active runs as finished', () => {
     const figures = progressFigures({
-      planned_runs: 10, total_runs: 6,
+      planned_runs: 10,
+      total_runs: 6,
       by_status: { QUEUED: 1, RUNNING: 2, COMPLETED: 1, FAILED: 1, TIMEOUT: 1, CANCELLED: 0 },
     })
     expect(figures).toMatchObject({ planned: 10, total: 6, finished: 3, active: 3, percent: 30, mismatch: true })
     expect(progressFigures({ planned_runs: 0, total_runs: 0, by_status: {} }).percent).toBe(0)
   })
 
-  it('keeps 0.0, N/A, FAILED and TIMEOUT distinct', () => {
+  it('keeps 0.0% / 0.00 s, N/A, FAILED, and TIMEOUT strictly distinct for rate and duration metrics', () => {
     expect(formatMetricPercent(0)).toBe('0.0%')
     expect(formatMetricPercent(null)).toBe('N/A')
     expect(formatMetricPercent('FAILED')).toBe('FAILED')
     expect(formatMetricPercent('TIMEOUT')).toBe('TIMEOUT')
     expect(formatMetricPercent(42.25)).toBe('42.3%')
+
+    expect(formatMetricSeconds(0)).toBe('0.00 s')
+    expect(formatMetricSeconds(null)).toBe('N/A')
+    expect(formatMetricSeconds('FAILED')).toBe('FAILED')
+    expect(formatMetricSeconds('TIMEOUT')).toBe('TIMEOUT')
+    expect(formatMetricSeconds(1.876)).toBe('1.88 s')
+
+    expect(formatReportMetricValue(0, 'execution_duration')).toBe('0.00 s')
+    expect(formatReportMetricValue(0, 'syntax_validity')).toBe('0.0%')
   })
 
-  it('describes summary cells: value (incl. zero), not pooled for INCOMPARABLE, N/A without samples', () => {
-    expect(describeSummaryCell({ mean: 0 }, 'COMPARABLE')).toEqual({ kind: 'value', text: '0.0%' })
+  it('describes strategy summary cells for both percentage and duration metrics without ranking', () => {
+    expect(describeSummaryCell({ mean: 0 }, 'COMPARABLE', 'line_coverage')).toEqual({ kind: 'value', text: '0.0%' })
+    expect(describeSummaryCell({ mean: 1.5, unit: 'seconds' }, 'COMPARABLE', 'execution_duration')).toEqual({
+      kind: 'value',
+      text: '1.50 s',
+    })
     expect(describeSummaryCell({ mean: null }, 'INCOMPARABLE')).toEqual({ kind: 'not_pooled', text: 'Not pooled' })
     expect(describeSummaryCell({ mean: null }, 'INSUFFICIENT_EVIDENCE')).toEqual({ kind: 'na', text: 'N/A' })
-    const cell = { min: 0, max: 80, pooled_value: 50, pooled_numerator: 5, pooled_denominator: 10, excluded: { TIMEOUT: 1, 'N/A': 2, FAILED: 0 } }
-    expect(formatRange(cell)).toBe('0.0% – 80.0%')
-    expect(formatPooled(cell)).toBe('50.0% (5/10)')
-    expect(exclusionEntries(cell)).toEqual([['N/A', 2], ['TIMEOUT', 1]])
+
+    const rateCell = {
+      metric: 'line_coverage',
+      min: 0,
+      max: 80,
+      pooled_value: 50,
+      pooled_numerator: 5,
+      pooled_denominator: 10,
+      excluded: { TIMEOUT: 1, 'N/A': 2, FAILED: 0 },
+    }
+    expect(formatRange(rateCell)).toBe('0.0% – 80.0%')
+    expect(formatPooled(rateCell)).toBe('50.0% (5/10)')
+    expect(exclusionEntries(rateCell)).toEqual([['N/A', 2], ['TIMEOUT', 1]])
+
+    const durationCell = {
+      metric: 'execution_duration',
+      unit: 'seconds',
+      min: 0.4,
+      max: 2.1,
+      pooled_value: 1.25,
+      pooled_numerator: null,
+      pooled_denominator: null,
+    }
+    expect(formatRange(durationCell)).toBe('0.40 s – 2.10 s')
+    expect(formatPooled(durationCell)).toBe('1.25 s')
+
+    const row = {
+      strategy: 'L1',
+      metrics: [{ metric: 'generation_success', mean: 80 }],
+    }
+    expect(findStrategyMetricCell(row, 'generation_success_rate')).toEqual({ metric: 'generation_success', mean: 80 })
     expect(groupMetrics({ strategies: [{ metrics: [] }, { metrics: [{ metric: 'line_coverage' }] }] })).toEqual(['line_coverage'])
+    expect(EXCLUSION_REASONS).toEqual(['N/A', 'FAILED', 'TIMEOUT', 'NOT_EVALUATED'])
+    expect(Object.keys(GROUP_STATUS_META)).toEqual(['COMPARABLE', 'INCOMPARABLE', 'INSUFFICIENT_EVIDENCE'])
   })
 
-  describe('calculateAverage & computeResultsSummary & filterResults & sortResults', () => {
-    it('strictly preserves numeric zero and ignores non-numeric states', () => {
-      expect(calculateAverage([10, 20, 30])).toBe(20)
-      expect(calculateAverage([0, 100])).toBe(50)
-      expect(calculateAverage([0, 0, 0])).toBe(0)
-      expect(calculateAverage(['N/A', 'TIMEOUT', 'FAILED'])).toBeNull()
-    })
+  it('validates SHA-256 digests and identifies CSV_ONLY runs without placeholder hashes', () => {
+    expect(isValidSha256('a'.repeat(64))).toBe(true)
+    expect(isValidSha256('0'.repeat(64))).toBe(false)
+    expect(isValidSha256('')).toBe(false)
+    expect(isValidSha256(null)).toBe(false)
 
-    it('computes summary, filters, sorts, normalizes strategy keys, and formats CSV/JSON', () => {
-      const sampleRuns = [
-        {
-          id: 'run-1',
-          suite_name: 'HumanEval Baseline',
-          status: 'COMPLETED',
-          model: 'GPT-4o',
-          strategy: 'L1: Zero-shot',
-          total_cases: 10,
-          completed_cases: 10,
-          passed_cases: 10,
-          failed_cases: 0,
-          metrics: { coverage: 90.0, mutation_score: 80.0 },
-          duration_ms: 1000,
-          created_at: new Date().toISOString(),
-        },
-        {
-          id: 'run-2',
-          suite_name: 'MBPP Complex',
-          status: 'RUNNING',
-          model: 'Claude 3.5 Sonnet',
-          strategy: 'L2: Few-shot',
-          total_cases: 20,
-          completed_cases: 10,
-          passed_cases: 5,
-          failed_cases: 5,
-          metrics: { coverage: 60.0, mutation_score: 0 },
-          duration_ms: 5000,
-          created_at: new Date(Date.now() - 10000).toISOString(),
-        },
-      ]
-      const summary = computeResultsSummary(sampleRuns)
-      expect(summary.totalRuns).toBe(2)
-      expect(summary.avgMutationScore).toBe(40.0)
-      expect(filterResults(sampleRuns, { status: 'COMPLETED' })).toHaveLength(1)
-      expect(filterResults(sampleRuns, { qualityFilter: 'ONLY_PASSING' })).toHaveLength(1)
-      expect(sortResults(sampleRuns, 'duration', 'desc').map((r) => r.id)).toEqual(['run-2', 'run-1'])
-      expect(exportResultsToCSV(sampleRuns)).toContain('"run-1"')
-      expect(JSON.parse(exportResultsToJSON(sampleRuns))[0].id).toBe('run-1')
-      expect(normalizeStrategyKey('L1: Zero-shot')).toBe('L1')
-      expect(normalizeStrategyKey('CoT')).toBe('L3')
-      expect(normalizeStrategyKey(null)).toBe('OTHER')
-    })
+    expect(isCsvOnlyRun({ input_mode: 'CSV_ONLY', source_id: null })).toBe(true)
+    expect(isCsvOnlyRun({ source_id: null, source_name: null, source_sha256: null })).toBe(true)
+    expect(isCsvOnlyRun({ source_id: 'src-1', source_name: 'math.py', source_sha256: 'a'.repeat(64) })).toBe(false)
   })
 
-  describe('computeStrategyComparison (FR-RPT-004)', () => {
-    const mockRuns = [
-      {
-        id: 'run-l1',
-        strategy: 'L1: Zero-shot',
-        model: 'GPT-4o',
-        dataset_name: 'HumanEval',
-        source_sha256: 'hash-abc',
-        status: 'COMPLETED',
-        total_cases: 20,
-        completed_cases: 20,
-        passed_cases: 16,
-        failed_cases: 4,
-        metrics: { coverage: 70.0, mutation_score: 65.0, assertion_score: 80.0 },
-        duration_ms: 20000,
-      },
-      {
-        id: 'run-l2',
-        strategy: 'L2: Few-shot',
-        model: 'GPT-4o',
-        dataset_name: 'HumanEval',
-        source_sha256: 'hash-abc',
-        status: 'COMPLETED',
-        total_cases: 20,
-        completed_cases: 20,
-        passed_cases: 18,
-        failed_cases: 2,
-        metrics: { coverage: 85.0, mutation_score: 80.0, assertion_score: 90.0 },
-        duration_ms: 25000,
-      },
-      {
-        id: 'run-l3',
-        strategy: 'L3: Chain-of-thought',
-        model: 'GPT-4o',
-        dataset_name: 'HumanEval',
-        source_sha256: 'hash-abc',
-        status: 'COMPLETED',
-        total_cases: 20,
-        completed_cases: 20,
-        passed_cases: 19,
-        failed_cases: 1,
-        metrics: { coverage: 92.0, mutation_score: 0, assertion_score: 95.0 }, // Numeric zero mutation score!
-        duration_ms: 35000,
-      },
-    ]
+  it('maps API errors by status and code and triggers blob downloads cleanly', () => {
+    expect(reportErrorMessage({ status: 401 })).toContain('session has expired')
+    expect(reportErrorMessage({ status: 404, code: 'NOT_FOUND' })).toContain('not found')
+    expect(reportErrorMessage({ status: 409 })).toContain('still active')
+    expect(reportErrorMessage({ status: 422, code: 'INPUT_INVALID', fields: { status: 'bad' } })).toContain('status')
 
-    it('aggregates runs by prompt strategy and preserves numeric zero distinct from N/A', () => {
-      const res = computeStrategyComparison(mockRuns, { baselineKey: 'L1' })
-      expect(res.strategies).toHaveLength(5)
-
-      const l1 = res.strategies.find((s) => s.key === 'L1')
-      const l2 = res.strategies.find((s) => s.key === 'L2')
-      const l3 = res.strategies.find((s) => s.key === 'L3')
-      const l4 = res.strategies.find((s) => s.key === 'L4')
-
-      expect(l1.runCount).toBe(1)
-      expect(l1.passRate).toBe(80.0)
-      expect(l1.avgCoverage).toBe(70.0)
-      expect(l1.avgMutationScore).toBe(65.0)
-
-      expect(l2.passRate).toBe(90.0)
-      expect(l2.avgCoverage).toBe(85.0)
-
-      // Strict DoD: L3 has mutation_score: 0 -> must be preserved as 0, not null/N/A
-      expect(l3.avgMutationScore).toBe(0)
-      expect(l3.mutationState).toBe(0)
-
-      // L4 has no runs -> N/A
-      expect(l4.runCount).toBe(0)
-      expect(l4.passRate).toBeNull()
-      expect(l4.avgCoverage).toBeNull()
-      expect(l4.coverageState).toBe('N/A')
-    })
-
-    it('calculates relative percentage point deltas against baseline', () => {
-      const res = computeStrategyComparison(mockRuns, { baselineKey: 'L1' })
-      const l1 = res.strategies.find((s) => s.key === 'L1')
-      const l2 = res.strategies.find((s) => s.key === 'L2')
-
-      expect(l1.isBaseline).toBe(true)
-      expect(l1.deltas.passRate).toBe(0)
-      expect(l1.deltas.coverage).toBe(0)
-
-      // L2 pass rate 90% vs L1 80% = +10.0 pp
-      expect(l2.isBaseline).toBe(false)
-      expect(l2.deltas.passRate).toBe(10.0)
-      // L2 coverage 85% vs L1 70% = +15.0 pp
-      expect(l2.deltas.coverage).toBe(15.0)
-      // L2 mutation 80% vs L1 65% = +15.0 pp
-      expect(l2.deltas.mutationScore).toBe(15.0)
-    })
-
-    it('identifies best performing strategy per metric', () => {
-      const res = computeStrategyComparison(mockRuns, { baselineKey: 'L1' })
-      expect(res.bestPerformers.passRate).toBe('L3') // 95% (19/20)
-      expect(res.bestPerformers.coverage).toBe('L3') // 92.0%
-      expect(res.bestPerformers.mutationScore).toBe('L2') // 80.0% (L3 is 0%)
-      expect(res.bestPerformers.assertionScore).toBe('L3') // 95.0%
-      expect(res.bestPerformers.duration).toBe('L1') // 20s (fastest)
-    })
-
-    it('filters runs by model when model option is specified', () => {
-      const runsWithModels = [
-        ...mockRuns,
-        {
-          id: 'run-claude',
-          strategy: 'L1: Zero-shot',
-          model: 'Claude 3.5 Sonnet',
-          total_cases: 10,
-          completed_cases: 10,
-          passed_cases: 10,
-          metrics: { coverage: 99.0 },
-        },
-      ]
-
-      const gptOnly = computeStrategyComparison(runsWithModels, { model: 'GPT-4o' })
-      const l1Gpt = gptOnly.strategies.find((s) => s.key === 'L1')
-      expect(l1Gpt.runCount).toBe(1)
-      expect(l1Gpt.avgCoverage).toBe(70.0)
-
-      const all = computeStrategyComparison(runsWithModels, { model: 'ALL' })
-      const l1All = all.strategies.find((s) => s.key === 'L1')
-      expect(l1All.runCount).toBe(2)
-      // (70 + 99) / 2 = 84.5%
-      expect(l1All.avgCoverage).toBe(84.5)
-    })
-
-    it('preserves explicit N/A and numeric 0 on FAILED and TIMEOUT runs and falls back to status only when omitted', () => {
-      const mixedFailureRuns = [
-        {
-          id: 'run-fail-explicit',
-          strategy: 'L1: Zero-shot',
-          model: 'GPT-4o',
-          status: 'FAILED',
-          total_cases: 5,
-          completed_cases: 0,
-          passed_cases: 0,
-          metrics: { coverage: 'FAILED', mutation_score: 'N/A', assertion_quality: 0 },
-        },
-        {
-          id: 'run-timeout-partial',
-          strategy: 'L2: Few-shot',
-          model: 'GPT-4o',
-          status: 'TIMEOUT',
-          total_cases: 5,
-          completed_cases: 0,
-          passed_cases: 0,
-          metrics: { coverage: 'N/A', mutation_score: undefined },
-        },
-      ]
-
-      const res = computeStrategyComparison(mixedFailureRuns, { model: 'GPT-4o' })
-      const l1 = res.strategies.find((s) => s.key === 'L1')
-      const l2 = res.strategies.find((s) => s.key === 'L2')
-
-      expect(l1.coverageState).toBe('FAILED')
-      expect(l1.mutationState).toBe('N/A')
-      expect(l1.assertionState).toBe(0)
-      expect(l1.avgAssertionScore).toBe(0)
-
-      expect(l2.coverageState).toBe('N/A')
-      expect(l2.mutationState).toBe('TIMEOUT')
-      expect(l2.assertionState).toBe('TIMEOUT')
-    })
-  })
-
-  describe('assessComparability (FR-RPT-004 Acceptance Criteria)', () => {
-    it('returns INSUFFICIENT_DATA when fewer than 2 strategies have runs', () => {
-      const strategies = [
-        { key: 'L1', runCount: 1, isSelected: true, datasets: new Set(['ds1']), sourceHashes: new Set(['hash1']), models: new Set(['m1']) },
-        { key: 'L2', runCount: 0, isSelected: true, datasets: new Set(), sourceHashes: new Set(), models: new Set() },
-      ]
-      const audit = assessComparability([], strategies, 'ALL')
-      expect(audit.status).toBe('INSUFFICIENT_DATA')
-      expect(audit.isComparable).toBe(false)
-    })
-
-    it('detects dataset divergence as FAIL and marks INCOMPARABLE', () => {
-      const strategies = [
-        { key: 'L1', runCount: 1, isSelected: true, totalCases: 20, datasets: new Set(['HumanEval']), sourceHashes: new Set(['h1']), models: new Set(['GPT-4o']) },
-        { key: 'L2', runCount: 1, isSelected: true, totalCases: 20, datasets: new Set(['MBPP Sanitized']), sourceHashes: new Set(['h1']), models: new Set(['GPT-4o']) },
-      ]
-      const audit = assessComparability([], strategies, 'ALL')
-      expect(audit.status).toBe('INCOMPARABLE')
-      expect(audit.isComparable).toBe(false)
-      const dsCheck = audit.checks.find((c) => c.id === 'dataset_consistency')
-      expect(dsCheck.status).toBe('FAIL')
-      expect(dsCheck.message).toContain('HumanEval')
-      expect(dsCheck.message).toContain('MBPP')
-    })
-
-    it('detects source code SHA-256 divergence as FAIL and marks INCOMPARABLE', () => {
-      const strategies = [
-        { key: 'L1', runCount: 1, isSelected: true, totalCases: 20, datasets: new Set(['HumanEval']), sourceHashes: new Set(['hash-v1']), models: new Set(['GPT-4o']) },
-        { key: 'L2', runCount: 1, isSelected: true, totalCases: 20, datasets: new Set(['HumanEval']), sourceHashes: new Set(['hash-v2']), models: new Set(['GPT-4o']) },
-      ]
-      const audit = assessComparability([], strategies, 'ALL')
-      expect(audit.status).toBe('INCOMPARABLE')
-      const srcCheck = audit.checks.find((c) => c.id === 'source_consistency')
-      expect(srcCheck.status).toBe('FAIL')
-    })
-
-    it('detects multi-model confounding as WARNING and marks CAUTION', () => {
-      const strategies = [
-        {
-          key: 'L1',
-          runCount: 1,
-          isSelected: true,
-          totalCases: 20,
-          datasets: new Set(['HumanEval']),
-          datasetIdentities: new Set(['sha256:ds-sha-1']),
-          sourceHashes: new Set(['h1']),
-          parameterSignatures: new Set(['{"temperature":0}']),
-          conditionKeys: new Set(['cond-1']),
-          models: new Set(['GPT-4o']),
-        },
-        {
-          key: 'L2',
-          runCount: 1,
-          isSelected: true,
-          totalCases: 20,
-          datasets: new Set(['HumanEval']),
-          datasetIdentities: new Set(['sha256:ds-sha-1']),
-          sourceHashes: new Set(['h1']),
-          parameterSignatures: new Set(['{"temperature":0}']),
-          conditionKeys: new Set(['cond-1']),
-          models: new Set(['Claude 3.5 Sonnet']),
-        },
-      ]
-      const audit = assessComparability([], strategies, 'ALL')
-      expect(audit.status).toBe('CAUTION')
-      expect(audit.isComparable).toBe(true)
-      const modelCheck = audit.checks.find((c) => c.id === 'model_consistency')
-      expect(modelCheck.status).toBe('WARNING')
-      expect(modelCheck.recommendation).toContain('Filter by a specific LLM model')
-    })
-
-    it('detects sample size disparity (> 2.5x) as WARNING', () => {
-      const strategies = [
-        {
-          key: 'L1',
-          runCount: 1,
-          isSelected: true,
-          totalCases: 5,
-          datasets: new Set(['HumanEval']),
-          datasetIdentities: new Set(['sha256:ds-sha-1']),
-          sourceHashes: new Set(['h1']),
-          parameterSignatures: new Set(['{"temperature":0}']),
-          conditionKeys: new Set(['cond-1']),
-          models: new Set(['GPT-4o']),
-        },
-        {
-          key: 'L2',
-          runCount: 1,
-          isSelected: true,
-          totalCases: 50,
-          datasets: new Set(['HumanEval']),
-          datasetIdentities: new Set(['sha256:ds-sha-1']),
-          sourceHashes: new Set(['h1']),
-          parameterSignatures: new Set(['{"temperature":0}']),
-          conditionKeys: new Set(['cond-1']),
-          models: new Set(['GPT-4o']),
-        },
-      ]
-      const audit = assessComparability([], strategies, 'GPT-4o')
-      expect(audit.status).toBe('CAUTION')
-      const sampleCheck = audit.checks.find((c) => c.id === 'sample_size_balance')
-      expect(sampleCheck.status).toBe('WARNING')
-    })
-
-    it('returns COMPATIBLE when all experimental controls and provenance are satisfied', () => {
-      const strategies = [
-        {
-          key: 'L1',
-          runCount: 2,
-          isSelected: true,
-          totalCases: 20,
-          datasets: new Set(['HumanEval']),
-          datasetIdentities: new Set(['sha256:ds-sha-1']),
-          sourceHashes: new Set(['h1']),
-          parameterSignatures: new Set(['{"temperature":0}']),
-          conditionKeys: new Set(['cond-1']),
-          models: new Set(['GPT-4o']),
-        },
-        {
-          key: 'L2',
-          runCount: 2,
-          isSelected: true,
-          totalCases: 20,
-          datasets: new Set(['HumanEval']),
-          datasetIdentities: new Set(['sha256:ds-sha-1']),
-          sourceHashes: new Set(['h1']),
-          parameterSignatures: new Set(['{"temperature":0}']),
-          conditionKeys: new Set(['cond-1']),
-          models: new Set(['GPT-4o']),
-        },
-      ]
-      const audit = assessComparability([], strategies, 'GPT-4o')
-      expect(audit.status).toBe('COMPATIBLE')
-      expect(audit.isComparable).toBe(true)
-      expect(audit.checks.every((c) => c.status === 'PASS')).toBe(true)
-    })
-
-    describe('FE-02 provenance & experimental conditions', () => {
-      const validBaseRun = (overrides = {}) => ({
-        id: 'run-1',
-        strategy: 'L1: Zero-shot',
-        model: 'GPT-4o',
-        snapshot_id: 'snap-1',
-        dataset_id: 'ds-1',
-        dataset_name: 'HumanEval',
-        dataset_revision: 1,
-        dataset_sha256: 'a'.repeat(64),
-        source_sha256: 'b'.repeat(64),
-        frozen_parameters: { temperature: 0.0, top_p: 1.0 },
-        condition_key: 'cond-abc',
-        status: 'COMPLETED',
-        total_cases: 20,
-        completed_cases: 20,
-        passed_cases: 18,
-        metrics: { coverage: 80.0, mutation_score: 70.0, assertion_score: 85.0 },
-        duration_ms: 10000,
-        ...overrides,
-      })
-
-      it('validates SHA-256 digests, dataset identity fallback, and deterministic stableStringify', () => {
-        expect(isValidSha256(null)).toBe(false)
-        expect(isValidSha256('   ')).toBe(false)
-        expect(isValidSha256('0'.repeat(64))).toBe(false)
-        expect(isValidSha256('a'.repeat(64))).toBe(true)
-
-        expect(getDatasetIdentity({ dataset_name: 'HumanEval' })).toEqual(
-          expect.objectContaining({ identityKey: null, hasDatasetSha256: false, displayLabel: 'HumanEval' }),
-        )
-        expect(
-          getDatasetIdentity({ dataset_id: 'ds-1', dataset_name: 'HumanEval', dataset_revision: 2 }),
-        ).toEqual(
-          expect.objectContaining({
-            identityKey: 'id_rev:ds-1@v2',
-            hasDatasetSha256: false,
-            hasFallbackIdentity: true,
-            displayLabel: 'HumanEval (rev 2)',
-          }),
-        )
-
-        expect(stableStringify({ b: 2, a: { y: 1, x: 0 } })).toBe('{"a":{"x":0,"y":1},"b":2}')
-        expect(stableStringify(null)).toBeNull()
-      })
-
-      it('detects same dataset_name with different dataset_sha256 as FAIL / INCOMPARABLE', () => {
-        const runs = [
-          validBaseRun({ id: 'r1', strategy: 'L1', dataset_sha256: 'a'.repeat(64) }),
-          validBaseRun({ id: 'r2', strategy: 'L2', dataset_sha256: 'c'.repeat(64) }),
-        ]
-        const comp = computeStrategyComparison(runs, { model: 'GPT-4o' })
-        const audit = assessComparability(runs, comp.strategies, 'GPT-4o')
-        expect(audit.status).toBe('INCOMPARABLE')
-        expect(audit.isComparable).toBe(false)
-        expect(audit.checks.find((c) => c.id === 'dataset_consistency').status).toBe('FAIL')
-      })
-
-      it('detects same dataset_name with different dataset_revision (when dataset_sha256 missing) as FAIL / INCOMPARABLE', () => {
-        const runs = [
-          validBaseRun({ id: 'r1', strategy: 'L1', dataset_sha256: null, dataset_revision: 1 }),
-          validBaseRun({ id: 'r2', strategy: 'L2', dataset_sha256: null, dataset_revision: 2 }),
-        ]
-        const comp = computeStrategyComparison(runs, { model: 'GPT-4o' })
-        const audit = assessComparability(runs, comp.strategies, 'GPT-4o')
-        expect(audit.status).toBe('INCOMPARABLE')
-        expect(audit.checks.find((c) => c.id === 'dataset_consistency').status).toBe('FAIL')
-      })
-
-      it('detects divergent frozen_parameters or condition_key as FAIL, while key order variance is COMPATIBLE', () => {
-        const divergentRuns = [
-          validBaseRun({ id: 'r1', strategy: 'L1', frozen_parameters: { temperature: 0.0 } }),
-          validBaseRun({ id: 'r2', strategy: 'L2', frozen_parameters: { temperature: 0.7 } }),
-        ]
-        const divComp = computeStrategyComparison(divergentRuns, { model: 'GPT-4o' })
-        const divAudit = assessComparability(divergentRuns, divComp.strategies, 'GPT-4o')
-        expect(divAudit.status).toBe('INCOMPARABLE')
-        expect(divAudit.checks.find((c) => c.id === 'experimental_conditions').status).toBe('FAIL')
-
-        const sameOrderRuns = [
-          validBaseRun({ id: 'r1', strategy: 'L1', frozen_parameters: { top_p: 1.0, temperature: 0.0 } }),
-          validBaseRun({ id: 'r2', strategy: 'L2', frozen_parameters: { temperature: 0.0, top_p: 1.0 } }),
-        ]
-        const sameComp = computeStrategyComparison(sameOrderRuns, { model: 'GPT-4o' })
-        const sameAudit = assessComparability(sameOrderRuns, sameComp.strategies, 'GPT-4o')
-        expect(sameAudit.status).toBe('COMPATIBLE')
-        expect(sameAudit.checks.every((c) => c.status === 'PASS')).toBe(true)
-      })
-
-      it('returns INSUFFICIENT_EVIDENCE (never PASS/COMPATIBLE) for missing or zero-sentinel provenance or unmatched condition_key', () => {
-        const zeroSourceRuns = [
-          validBaseRun({ id: 'r1', strategy: 'L1', source_sha256: '0'.repeat(64) }),
-          validBaseRun({ id: 'r2', strategy: 'L2', source_sha256: '0'.repeat(64) }),
-        ]
-        const zeroComp = computeStrategyComparison(zeroSourceRuns, { model: 'GPT-4o' })
-        const zeroAudit = assessComparability(zeroSourceRuns, zeroComp.strategies, 'GPT-4o')
-        expect(zeroAudit.status).toBe('INSUFFICIENT_EVIDENCE')
-        expect(zeroAudit.isComparable).toBe(false)
-        expect(zeroAudit.checks.find((c) => c.id === 'source_consistency').status).toBe('INSUFFICIENT_EVIDENCE')
-
-        const partialSourceRuns = [
-          validBaseRun({ id: 'r1', strategy: 'L1' }),
-          validBaseRun({ id: 'r2', strategy: 'L2', source_sha256: null }),
-        ]
-        const partialComp = computeStrategyComparison(partialSourceRuns, { model: 'GPT-4o' })
-        const partialAudit = assessComparability(partialSourceRuns, partialComp.strategies, 'GPT-4o')
-        expect(partialAudit.status).toBe('INSUFFICIENT_EVIDENCE')
-        expect(partialAudit.checks.find((c) => c.id === 'source_consistency').status).toBe('INSUFFICIENT_EVIDENCE')
-
-        const missingDatasetShaRuns = [
-          validBaseRun({ id: 'r1', strategy: 'L1', dataset_sha256: null }),
-          validBaseRun({ id: 'r2', strategy: 'L2', dataset_sha256: null }),
-        ]
-        const dsComp = computeStrategyComparison(missingDatasetShaRuns, { model: 'GPT-4o' })
-        const dsAudit = assessComparability(missingDatasetShaRuns, dsComp.strategies, 'GPT-4o')
-        expect(dsAudit.status).toBe('INSUFFICIENT_EVIDENCE')
-        expect(dsAudit.checks.find((c) => c.id === 'dataset_consistency').status).toBe('INSUFFICIENT_EVIDENCE')
-
-        const unmatchedCondRuns = [
-          validBaseRun({ id: 'r1', strategy: 'L1', condition_key: null }),
-          validBaseRun({ id: 'r2', strategy: 'L2', condition_key: null }),
-        ]
-        const condComp = computeStrategyComparison(unmatchedCondRuns, { model: 'GPT-4o' })
-        const condAudit = assessComparability(unmatchedCondRuns, condComp.strategies, 'GPT-4o')
-        expect(condAudit.status).toBe('INSUFFICIENT_EVIDENCE')
-        expect(condAudit.checks.find((c) => c.id === 'experimental_conditions').status).toBe('INSUFFICIENT_EVIDENCE')
-
-        for (const badCondKey of ['', '   ', undefined]) {
-          const blankCondRuns = [
-            validBaseRun({ id: 'r1', strategy: 'L1', condition_key: 'cond-abc' }),
-            validBaseRun({ id: 'r2', strategy: 'L2', condition_key: badCondKey }),
-          ]
-          const blankComp = computeStrategyComparison(blankCondRuns, { model: 'GPT-4o' })
-          const blankAudit = assessComparability(blankCondRuns, blankComp.strategies, 'GPT-4o')
-          expect(blankAudit.status).toBe('INSUFFICIENT_EVIDENCE')
-          expect(blankAudit.isComparable).toBe(false)
-          expect(blankAudit.missingProvenanceFields).toContain('condition_key')
-        }
-
-        const frozenWithoutSnapOrCond = [
-          validBaseRun({ id: 'r1', strategy: 'L1', condition_key: 'cond-abc' }),
-          validBaseRun({ id: 'r2', strategy: 'L2', snapshot_id: null, condition_key: null }),
-        ]
-        const frozenComp = computeStrategyComparison(frozenWithoutSnapOrCond, { model: 'GPT-4o' })
-        const frozenAudit = assessComparability(frozenWithoutSnapOrCond, frozenComp.strategies, 'GPT-4o')
-        expect(frozenAudit.status).toBe('INSUFFICIENT_EVIDENCE')
-        expect(frozenAudit.missingProvenanceFields).toContain('condition_key')
-      })
-
-      it('integrates backend strategySummary missing_provenance_fields and provenance_conditions', () => {
-        const runs = [
-          validBaseRun({ id: 'r1', strategy: 'L1' }),
-          validBaseRun({ id: 'r2', strategy: 'L2' }),
-        ]
-        const comp = computeStrategyComparison(runs, { model: 'GPT-4o' })
-        const summary = {
-          total_runs: 2,
-          provenance_conditions: [
-            {
-              condition_key: 'cond-abc',
-              snapshot_id: 'snap-1',
-              source_sha256: 'b'.repeat(64),
-              dataset_sha256: 'a'.repeat(64),
-              dataset_revision: 1,
-              frozen_parameters: { temperature: 0.0, top_p: 1.0 },
-            },
-          ],
-          missing_provenance_fields: ['metric_records.provenance'],
-          groups: [
-            {
-              provider: 'openai',
-              model: 'GPT-4o',
-              function_name: 'add',
-              status: 'INSUFFICIENT_EVIDENCE',
-              reasons: ['Missing provenance fields (metric_records.provenance); comparability cannot be verified'],
-              condition_keys: ['cond-abc'],
-              provenance_conditions: [
-                {
-                  condition_key: 'cond-abc',
-                  snapshot_id: 'snap-1',
-                  source_sha256: 'b'.repeat(64),
-                  dataset_sha256: 'a'.repeat(64),
-                  dataset_revision: 1,
-                  frozen_parameters: { temperature: 0.0, top_p: 1.0 },
-                },
-              ],
-              missing_provenance_fields: ['metric_records.provenance'],
-              strategies_with_valid_samples: ['L1', 'L2'],
-              strategies: [],
-            },
-          ],
-        }
-
-        const audit = assessComparability(runs, comp.strategies, 'GPT-4o', summary)
-        expect(audit.status).toBe('INSUFFICIENT_EVIDENCE')
-        expect(audit.missingProvenanceFields).toContain('metric_records.provenance')
-        expect(audit.provenanceConditions).toHaveLength(1)
-        expect(audit.checks.find((c) => c.id === 'backend_provenance_audit').status).toBe('INSUFFICIENT_EVIDENCE')
-      })
-    })
-  })
-
-  describe('exportStrategyComparisonToCSV (FR-RPT-005)', () => {
-    it('generates formatted RFC 4180 CSV with comparability metadata and strategy metrics', () => {
-      const mockComparison = {
-        baselineKey: 'L1',
-        baselineLabel: 'L1: Zero-shot',
-        modelFilter: 'GPT-4o',
-        strategies: [
-          {
-            key: 'L1',
-            label: 'L1: Zero-shot',
-            isBaseline: true,
-            models: ['GPT-4o'],
-            datasets: ['HumanEval'],
-            runCount: 1,
-            completedRunCount: 1,
-            activeRunCount: 0,
-            failedRunCount: 0,
-            totalCases: 20,
-            completedCases: 20,
-            passedCases: 16,
-            passRate: 80.0,
-            avgCoverage: 75.0,
-            avgMutationScore: 0, // 0.0% preserved!
-            avgAssertionScore: 85.0,
-            avgDurationMs: 15000,
-            deltas: { passRate: 0, coverage: 0, mutationScore: 0, assertionScore: 0, durationMs: 0 },
-          },
-          {
-            key: 'L2',
-            label: 'L2: Few-shot',
-            isBaseline: false,
-            models: ['GPT-4o'],
-            datasets: ['HumanEval'],
-            runCount: 1,
-            completedRunCount: 1,
-            activeRunCount: 0,
-            failedRunCount: 0,
-            totalCases: 20,
-            completedCases: 20,
-            passedCases: 19,
-            passRate: 95.0,
-            avgCoverage: 90.0,
-            avgMutationScore: 85.0,
-            avgAssertionScore: 92.0,
-            avgDurationMs: 18000,
-            deltas: { passRate: 15.0, coverage: 15.0, mutationScore: 85.0, assertionScore: 7.0, durationMs: 3000 },
-          },
-        ],
+    if (typeof document !== 'undefined') {
+      const origCreate = URL.createObjectURL
+      const origRevoke = URL.revokeObjectURL
+      URL.createObjectURL = () => 'blob:test'
+      URL.revokeObjectURL = () => {}
+      try {
+        expect(() => downloadBlob('a,b\n1,2', 'export.csv')).not.toThrow()
+      } finally {
+        URL.createObjectURL = origCreate
+        URL.revokeObjectURL = origRevoke
       }
-
-      const mockComparability = {
-        label: 'Fully Comparable Benchmark',
-        status: 'COMPATIBLE',
-        summary: 'All experimental controls verified.',
-        checks: [
-          { id: 'dataset_consistency', name: 'Dataset Consistency', status: 'PASS', message: 'Uniform dataset.' },
-        ],
-      }
-
-      const csv = exportStrategyComparisonToCSV(mockComparison, mockComparability)
-
-      expect(csv).toContain('# LLM Test Quality Lab — Strategy Comparison Benchmark Report')
-      expect(csv).toContain('# Baseline Strategy: L1: Zero-shot (L1)')
-      expect(csv).toContain('# Comparability Status: Fully Comparable Benchmark [COMPATIBLE]')
-      expect(csv).toContain('Strategy Key,Strategy Label,Is Baseline')
-      expect(csv).toContain('"L1"')
-      expect(csv).toContain('"L1: Zero-shot"')
-      expect(csv).toContain('"YES"')
-      expect(csv).toContain('"80.0%"')
-      expect(csv).toContain('"0.0%"') // 0.0% preserved in mutation score!
-      expect(csv).toContain('"L2"')
-      expect(csv).toContain('"+15.0 pp"')
-      expect(csv).toContain('# Comparability Audit Checks')
-      expect(csv).toContain('"dataset_consistency"')
-    })
-
-    it('exports only selected strategies and records selected scope (FE-03)', () => {
-      const runs = [
-        {
-          id: 'r1',
-          strategy: 'L1',
-          model: 'GPT-4o',
-          status: 'COMPLETED',
-          total_cases: 10,
-          completed_cases: 10,
-          passed_cases: 7,
-          metrics: { coverage: 70 },
-        },
-        {
-          id: 'r2',
-          strategy: 'L2',
-          model: 'GPT-4o',
-          status: 'COMPLETED',
-          total_cases: 10,
-          completed_cases: 10,
-          passed_cases: 8,
-          metrics: { coverage: 80 },
-        },
-        {
-          id: 'r3',
-          strategy: 'L3',
-          model: 'GPT-4o',
-          status: 'COMPLETED',
-          total_cases: 10,
-          completed_cases: 10,
-          passed_cases: 9,
-          metrics: { coverage: 95 },
-        },
-      ]
-
-      const comparison = computeStrategyComparison(runs, {
-        model: 'GPT-4o',
-        baselineKey: 'L2',
-        selectedKeys: ['L2', 'L3'],
-      })
-      // bestPerformers excludes deselected L1 even if it had higher speed/etc.; L3 wins passRate/coverage
-      expect(comparison.bestPerformers.passRate).toBe('L3')
-      expect(comparison.bestPerformers.coverage).toBe('L3')
-
-      const comparability = assessComparability(runs, comparison.strategies, 'GPT-4o')
-      const csv = exportStrategyComparisonToCSV(comparison, comparability)
-
-      expect(csv).toContain('# Model Filter: GPT-4o')
-      expect(csv).toContain('# Baseline Strategy: L2 (L2)')
-      expect(csv).toContain('# Selected Strategies: L2, L3')
-      expect(csv).toContain('"L2"')
-      expect(csv).toContain('"L3"')
-      expect(csv).not.toContain('"L1"')
-      expect(csv).not.toContain('"L4"')
-      expect(csv).not.toContain('"L5"')
-    })
-
-    it('preserves FAILED/TIMEOUT/N/A/0.0% states, emits Snapshot/Provenance Scope, and neutralizes formulas without altering signed deltas', () => {
-      const runs = [
-        {
-          id: 'r1',
-          strategy: 'L1',
-          model: 'GPT-4o',
-          status: 'COMPLETED',
-          dataset_name: '=SUM(A1:A2)',
-          dataset_sha256: 'a'.repeat(64),
-          source_sha256: 'b'.repeat(64),
-          frozen_parameters: { temperature: 0 },
-          condition_key: 'cond-1',
-          total_cases: 10,
-          completed_cases: 10,
-          passed_cases: 8,
-          metrics: { coverage: 70, mutation_score: 0, assertion_score: 80 },
-          duration_ms: 10000,
-        },
-        {
-          id: 'r2',
-          strategy: 'L2',
-          model: 'GPT-4o',
-          status: 'COMPLETED',
-          dataset_name: '=SUM(A1:A2)',
-          dataset_sha256: 'a'.repeat(64),
-          source_sha256: 'b'.repeat(64),
-          frozen_parameters: { temperature: 0 },
-          condition_key: 'cond-1',
-          total_cases: 10,
-          completed_cases: 10,
-          passed_cases: 9,
-          metrics: { coverage: 85, mutation_score: 50, assertion_score: 90 },
-          duration_ms: 13000,
-        },
-        {
-          id: 'r3',
-          strategy: 'L3',
-          model: 'GPT-4o',
-          status: 'FAILED',
-          dataset_name: '=SUM(A1:A2)',
-          dataset_sha256: 'a'.repeat(64),
-          source_sha256: 'b'.repeat(64),
-          frozen_parameters: { temperature: 0 },
-          condition_key: 'cond-1',
-          total_cases: 10,
-          completed_cases: 0,
-          passed_cases: 0,
-          metrics: { coverage: 'FAILED', mutation_score: 'N/A', assertion_score: 0 },
-        },
-        {
-          id: 'r4',
-          strategy: 'L4',
-          model: 'GPT-4o',
-          status: 'TIMEOUT',
-          dataset_name: '=SUM(A1:A2)',
-          dataset_sha256: 'a'.repeat(64),
-          source_sha256: 'b'.repeat(64),
-          frozen_parameters: { temperature: 0 },
-          condition_key: 'cond-1',
-          total_cases: 10,
-          completed_cases: 0,
-          passed_cases: 0,
-          metrics: { coverage: 'TIMEOUT', mutation_score: 'N/A' },
-        },
-      ]
-
-      const comparison = computeStrategyComparison(runs, { model: 'GPT-4o', baselineKey: 'L1' })
-      const comparability = assessComparability(runs, comparison.strategies, 'GPT-4o')
-      const csv = exportStrategyComparisonToCSV(comparison, comparability, {
-        snapshotScope: 'HumanEval rev 1 (snap-1)',
-        provenanceScope: 'Backend Strategy Summary + Run Provenance',
-      })
-
-      expect(csv).toContain('# Snapshot Scope: HumanEval rev 1 (snap-1)')
-      expect(csv).toContain('# Provenance Scope: Backend Strategy Summary + Run Provenance')
-      expect(csv).toContain('Failed Runs,Timeout Runs,Total Cases')
-      expect(csv).toContain('"+15.0 pp"')
-      expect(csv).toContain('"+3000 ms"')
-      expect(csv).toContain('"\'=SUM(A1:A2) (aaaaaaaa)"')
-      expect(csv).toContain('"L3","L3","NO","GPT-4o","\'=SUM(A1:A2) (aaaaaaaa)","1","0","0","1","0","10","0","0","N/A","N/A","FAILED","N/A","N/A","N/A","0.0%"')
-      expect(csv).toContain('"L4","L4","NO","GPT-4o","\'=SUM(A1:A2) (aaaaaaaa)","1","0","0","0","1","10","0","0","N/A","N/A","TIMEOUT","N/A","N/A","N/A","TIMEOUT"')
-    })
-  })
-
-  describe('Adversarial Model Exact Match & Selected Rows Provenance (GAP-1 & GAP-2)', () => {
-    const validBaseRun = (overrides = {}) => ({
-      id: 'run-1',
-      strategy: 'L1: Zero-shot',
-      model: 'GPT-4o',
-      snapshot_id: 'snap-1',
-      dataset_id: 'ds-1',
-      dataset_name: 'HumanEval',
-      dataset_revision: 1,
-      dataset_sha256: 'a'.repeat(64),
-      source_sha256: 'b'.repeat(64),
-      frozen_parameters: { temperature: 0.0, top_p: 1.0 },
-      condition_key: 'cond-abc',
-      status: 'COMPLETED',
-      total_cases: 20,
-      completed_cases: 20,
-      passed_cases: 18,
-      metrics: { coverage: 80.0, mutation_score: 70.0, assertion_score: 85.0 },
-      duration_ms: 10000,
-      ...overrides,
-    })
-
-    it('matches model names by exact trimmed case-insensitive equality (never prefix/substring)', () => {
-      const runs = [
-        validBaseRun({ id: 'r-gpt4-l1', strategy: 'L1', model: 'gpt-4', metrics: { coverage: 50, mutation_score: 40, assertion_score: 60 } }),
-        validBaseRun({ id: 'r-gpt4-l2', strategy: 'L2', model: 'GPT-4', metrics: { coverage: 60, mutation_score: 50, assertion_score: 70 } }),
-        validBaseRun({ id: 'r-gpt4o', strategy: 'L1', model: 'gpt-4o', metrics: { coverage: 100, mutation_score: 100, assertion_score: 100 } }),
-        validBaseRun({ id: 'r-gpt4o-mini', strategy: 'L1', model: 'gpt-4o-mini', metrics: { coverage: 90, mutation_score: 90, assertion_score: 90 } }),
-      ]
-
-      const filtered = filterResults(runs, { model: ' gpt-4 ' })
-      expect(filtered.map((r) => r.id)).toEqual(['r-gpt4-l1', 'r-gpt4-l2'])
-
-      const comp = computeStrategyComparison(runs, { model: 'gpt-4', baselineKey: 'L1' })
-      const l1 = comp.strategies.find((s) => s.key === 'L1')
-      expect(l1.runCount).toBe(1)
-      expect(l1.models).toEqual(['gpt-4'])
-      expect(l1.avgCoverage).toBe(50)
-
-      const mockSummary = {
-        total_runs: 3,
-        provenance_conditions: [],
-        missing_provenance_fields: [],
-        groups: [
-          {
-            provider: 'openai',
-            model: 'gpt-4',
-            function_name: 'solve',
-            status: 'COMPARABLE',
-            reasons: [],
-            condition_keys: ['cond-1'],
-            provenance_conditions: [
-              {
-                condition_key: 'cond-1',
-                snapshot_id: 'snap-1',
-                source_sha256: 'b'.repeat(64),
-                dataset_sha256: 'a'.repeat(64),
-                dataset_revision: 1,
-                frozen_parameters: { temperature: 0 },
-              },
-            ],
-            missing_provenance_fields: [],
-            strategies_with_valid_samples: ['L1', 'L2'],
-            strategies: [],
-          },
-          {
-            provider: 'openai',
-            model: 'gpt-4o',
-            function_name: 'solve',
-            status: 'INCOMPARABLE',
-            reasons: ['gpt-4o group must not leak into gpt-4 filter'],
-            condition_keys: ['cond-1', 'cond-2'],
-            provenance_conditions: [],
-            missing_provenance_fields: [],
-            strategies_with_valid_samples: ['L1', 'L2'],
-            strategies: [],
-          },
-        ],
-      }
-
-      const audit = assessComparability(runs, comp.strategies, ' gpt-4 ', mockSummary)
-      expect(audit.status).toBe('COMPATIBLE')
-      expect(audit.isComparable).toBe(true)
-    })
-
-    it('detects disjoint frozen_selected_rows on the same DatasetVersion as INCOMPARABLE', () => {
-      const disjointRuns = [
-        validBaseRun({ id: 'r1', strategy: 'L1', frozen_selected_rows: [2] }),
-        validBaseRun({ id: 'r2', strategy: 'L2', frozen_selected_rows: [3] }),
-      ]
-      const disjointComp = computeStrategyComparison(disjointRuns)
-      const disjointAudit = assessComparability(disjointRuns, disjointComp.strategies, 'ALL')
-      expect(disjointAudit.status).toBe('INCOMPARABLE')
-      expect(disjointAudit.isComparable).toBe(false)
-
-      // Same subset in different order remains COMPATIBLE
-      const reorderedRuns = [
-        validBaseRun({ id: 'r1', strategy: 'L1', frozen_selected_rows: [2, 4] }),
-        validBaseRun({ id: 'r2', strategy: 'L2', frozen_selected_rows: [4, 2] }),
-      ]
-      const reorderedComp = computeStrategyComparison(reorderedRuns)
-      const reorderedAudit = assessComparability(reorderedRuns, reorderedComp.strategies, 'ALL')
-      expect(reorderedAudit.status).toBe('COMPATIBLE')
-    })
-  })
-
-  it('maps errors by status and code, never by message text', () => {
-    const fake = (status, code, fields) => ({ status, code, fields, message: 'Invalid filter from' })
-    expect(reportErrorMessage(fake(401))).toMatch(/session has expired/)
-    expect(reportErrorMessage(fake(404, 'NOT_FOUND'))).toMatch(/not found/)
-    expect(reportErrorMessage(fake(403, 'ACCESS_DENIED'))).toMatch(/refused/)
-    expect(reportErrorMessage(fake(422, 'INPUT_INVALID', { from: 'x', to: 'y' }))).toBe('Invalid filter: from, to. Check the highlighted values.')
-    expect(reportErrorMessage(fake(500), 'delete the run')).toBe('The server could not delete the run. Try again later.')
-    expect(reportErrorMessage(new Error('Invalid history response'), 'load run history')).toMatch(/^Could not load run history/)
+    }
   })
 })

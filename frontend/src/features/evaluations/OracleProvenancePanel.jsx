@@ -33,31 +33,31 @@ export function OracleProvenancePanel({ projectId, runId, requestAuthed }) {
   const summary = oracle?.summary ?? {}
 
   return (
-    <section aria-labelledby={`oracle-${runId}`} className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 space-y-3">
-      <h3 id={`oracle-${runId}`} className="text-sm font-semibold text-white">Oracle provenance (expected outputs)</h3>
-      {query.isPending && <p role="status" className="text-xs text-slate-400">Loading oracle provenance…</p>}
-      {query.isError && <p role="alert" className="text-xs text-rose-300">Could not load the execution linked to this run.</p>}
+    <section aria-labelledby={`oracle-${runId}`} className="space-y-3 rounded-lg border border-carbon-700 bg-carbon-850 p-4 sm:p-5">
+      <h3 id={`oracle-${runId}`} className="text-sm font-semibold text-zinc-100">Oracle provenance (expected outputs)</h3>
+      {query.isPending && <p role="status" className="text-xs text-zinc-400">Loading oracle provenance…</p>}
+      {query.isError && <p role="alert" className="text-xs text-red-300">Could not load the execution linked to this run.</p>}
       {query.isSuccess && !execution && (
-        <p className="text-xs text-slate-400">No test execution is linked to this run, so no oracle was resolved. Oracle provenance: N/A.</p>
+        <p className="text-xs text-zinc-400">No test execution is linked to this run, so no oracle was resolved. Oracle provenance: N/A.</p>
       )}
       {query.isSuccess && execution && !oracle && (
-        <p className="text-xs text-slate-400">
+        <p className="text-xs text-zinc-400">
           The linked execution ({execution.status}) has no resolved oracle. This is expected while test execution is disabled. Oracle provenance: N/A.
         </p>
       )}
       {oracle && (
         <>
-          <dl className="grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-5">
+          <dl className="grid gap-2 text-xs tabular-nums sm:grid-cols-2 lg:grid-cols-5">
             {ORACLE_SOURCES.map(([key, label]) => (
-              <div key={key} className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
-                <dt className="text-slate-400">{label}</dt>
-                <dd className="pt-0.5 font-mono text-white">{Number.isInteger(summary[key]) ? summary[key] : 'N/A'}</dd>
+              <div key={key} className="rounded-lg border border-carbon-700 bg-carbon-900 p-3">
+                <dt className="text-zinc-400">{label}</dt>
+                <dd className="pt-0.5 font-mono text-zinc-100 tabular-nums">{Number.isInteger(summary[key]) ? summary[key] : 'N/A'}</dd>
               </div>
             ))}
           </dl>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-zinc-400">
             Reference function run: {oracle.reference_run ? 'yes' : 'no'}
-            {execution.dataset_sha256 && <> · Dataset SHA-256 <span className="font-mono text-slate-300 [overflow-wrap:anywhere]">{execution.dataset_sha256}</span></>}
+            {execution.dataset_sha256 && <> · Dataset SHA-256 <span className="font-mono text-zinc-300 [overflow-wrap:anywhere]">{execution.dataset_sha256}</span></>}
           </p>
         </>
       )}

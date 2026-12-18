@@ -7,13 +7,14 @@ This feature implements the Execution status, test case inspection, safe logs, p
 - **Coverage & Mutation Result Visualization (UC-10, #58)**:
   - **Line Coverage Visualizer**: Visual coverage gauge, executable statement counts (covered vs missed), exercised line ranges (e.g. `L1-L15`, only when the coverage report includes them; a percentage alone shows "line details not available"), and verified mathematical formula:
     $$\text{Line Coverage} = \frac{\text{Covered Executable Lines}}{\text{Total Executable Lines}} \times 100\%$$
-  - **Mutation Testing Visualizer**: Fault injection score gauge, segmented progress bar (Killed: Emerald, Survived: Amber, Timeout: Red, Incompetent: Slate), operator classification (AOR, ROR, LCR, SDL, UOI), and interactive filterable mutants table with search and operator filters:
-    $$\text{Mutation Score} = \frac{\text{Killed Mutants}}{\text{Total Mutants} - \text{Equivalent Mutants}} \times 100\%$$
-  - **Per-Test Coverage & Mutant Impact**: Individual test case inspection displaying exercised statements, exact mutants killed by each test case, and verified absence of fabricated runtime numbers.
+  - **Mutation Testing Visualizer (SRS v1.2 Appendix D & BR-10)**: Fault injection score gauge, viable pool count (`Killed + Survived`, strictly excluding `Timeout`, `Error`, `Invalid`, and `Equivalent`), operator classification (AOR, ROR, LCR, SDL, UOI), and interactive filterable mutants table:
+    $$\text{Mutation Score} = \frac{\text{Killed}}{\text{Killed} + \text{Survived}} \times 100\%$$
+  - **Per-Test Coverage & Mutant Impact**: Individual test case inspection displaying only runner-recorded line traces and killed mutants; never fabricates placeholder line ranges or expected/actual outputs (`"Not recorded"` / `"Unavailable (execution not run)"`, strictly distinguishing JSON `null` from missing fields).
   - **Source Provenance & Audit Card**: Immutable SHA-256 source hash verification, dataset snapshot tracking, and sandbox isolation audit ensuring Definition of Done (DoD) compliance.
-- **Assertion Quality View and Metric Explanations (UC-10, #59)**:
-  - **Composite Assertion Quality Score**:
-    $$\text{Assertion Quality Score} = \frac{\text{Effective Non-Trivial Assertions}}{\text{Total Assertions}} \times \text{Assertion Coverage Factor} \times 100\%$$
+- **Assertion Quality View and Metric Explanations (UC-10, SRS v1.2 Appendix D)**:
+  - **Assertion Quality Score**:
+    $$\text{Assertion Quality} = \frac{\text{Meaningful Reviewed Assertions}}{\text{Reviewed Assertions}} \times 100\%$$
+    Returns `N/A` when a test suite has `0` assertions or has not been reviewed yet (never fabricating `0.0%`), while preserving AST assertion breakdown as supporting evidence.
   - **Assertion Pass Rate & Density**:
     $$\text{Assertion Pass Rate} = \frac{\text{Verified Assertions}}{\text{Total Evaluated Assertions}} \times 100\%$$
     $$\text{Assertion Density} = \frac{\text{Total Assertions}}{\text{Total Test Cases}}$$

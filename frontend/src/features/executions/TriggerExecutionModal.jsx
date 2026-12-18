@@ -86,26 +86,26 @@ export function TriggerExecutionModal({
   }
 
   return (
-    <Modal labelledBy="trigger-modal-title" onClose={onClose} dismissible={!isSubmitting} className="max-w-lg border-indigo-900/60 relative p-6">
+    <Modal labelledBy="trigger-modal-title" onClose={onClose} dismissible={!isSubmitting} className="max-w-lg border-carbon-700 bg-carbon-850 relative p-5">
       <button
         type="button"
         onClick={onClose}
         disabled={isSubmitting}
         aria-label="Close dialog"
-        className="absolute top-4 right-4 text-slate-400 hover:text-white transition disabled:opacity-50"
+        className="absolute top-4 right-4 text-zinc-400 hover:text-white transition disabled:opacity-50"
       >
         <X size={18} />
       </button>
 
       <div className="flex items-start gap-3">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-indigo-950/80 text-indigo-400 border border-indigo-800">
-          <Play size={18} />
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-carbon-800 text-zinc-100 border border-carbon-600">
+          <Play size={16} />
         </div>
         <div>
-          <h3 id="trigger-modal-title" className="text-base font-semibold text-white">
+          <h3 id="trigger-modal-title" className="text-base font-semibold text-zinc-100">
             Launch Execution Run
           </h3>
-          <p className="mt-1 text-xs text-slate-400">
+          <p className="mt-1 text-xs text-zinc-400">
             Submit an isolated test execution job for a validated generation artifact.
           </p>
         </div>
@@ -135,7 +135,7 @@ export function TriggerExecutionModal({
             placeholder="e.g. Prompt L1 Evaluation"
             maxLength={120}
             required
-            className="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            className="mt-1 w-full rounded-md border border-carbon-600 bg-carbon-950 px-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:border-zinc-400 focus:outline-none"
           />
         </div>
 
@@ -176,7 +176,7 @@ export function TriggerExecutionModal({
                 id="generation-run-select"
                 value={generationRunId}
                 onChange={(e) => setGenerationRunId(e.target.value)}
-                className="w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                className="w-full rounded-md border border-carbon-600 bg-carbon-950 px-3 py-1.5 text-xs text-zinc-100 focus:border-zinc-400 focus:outline-none"
               >
                 {eligibleRuns.map((r) => {
                   const snapName = snapshotById.get(r.snapshot_id)?.name
@@ -199,8 +199,8 @@ export function TriggerExecutionModal({
                     <span className="text-white">{selectedRun.id}</span>
                   </div>
                   <div className="flex flex-wrap justify-between gap-2">
-                    <span className="text-slate-400">Snapshot:</span>
-                    <span className="text-indigo-300">{selectedSnapshot?.name ?? selectedRun.snapshot_id ?? 'N/A'}</span>
+                    <span className="text-zinc-400">Snapshot:</span>
+                    <span className="text-zinc-200">{selectedSnapshot?.name ?? selectedRun.snapshot_id ?? 'N/A'}</span>
                   </div>
                   <div className="flex flex-wrap justify-between gap-2">
                     <span className="text-slate-400">Target / Model / Strategy:</span>
@@ -234,7 +234,7 @@ export function TriggerExecutionModal({
               type="checkbox"
               checked={overrideSnapshot}
               onChange={(e) => handleOverrideToggle(e.target.checked)}
-              className="accent-indigo-500"
+              className="accent-zinc-200"
             />
             <span>Override frozen snapshot inputs with current revision</span>
           </label>
@@ -259,7 +259,7 @@ export function TriggerExecutionModal({
                   id="dataset-select"
                   value={datasetId}
                   onChange={(e) => setDatasetId(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                  className="mt-1 w-full rounded-md border border-carbon-600 bg-carbon-950 px-3 py-1.5 text-xs text-zinc-100 focus:border-zinc-400 focus:outline-none"
                 >
                   <option value="">Use frozen snapshot dataset</option>
                   {datasets.map((d) => (
@@ -278,7 +278,7 @@ export function TriggerExecutionModal({
                   id="source-select"
                   value={sourceId}
                   onChange={(e) => setSourceId(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                  className="mt-1 w-full rounded-md border border-carbon-600 bg-carbon-950 px-3 py-1.5 text-xs text-zinc-100 focus:border-zinc-400 focus:outline-none"
                 >
                   <option value="">Use frozen snapshot source</option>
                   {sources.map((s) => (
@@ -312,14 +312,14 @@ export function TriggerExecutionModal({
             type="button"
             onClick={onClose}
             disabled={isSubmitting}
-            className="px-3.5 py-1.5 rounded-lg border border-slate-700 bg-slate-800 text-xs font-medium text-slate-300 hover:bg-slate-700 hover:text-white transition cursor-pointer"
+            className="px-3.5 py-1.5 rounded-md border border-carbon-600 bg-carbon-800 text-xs font-medium text-zinc-200 hover:bg-carbon-700 hover:text-white transition cursor-pointer"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={isSubmitting || !generationRunId}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 text-xs font-medium text-white hover:bg-indigo-500 transition cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-zinc-100 text-xs font-medium text-zinc-950 hover:bg-white transition cursor-pointer disabled:opacity-50"
           >
             <Play size={13} />
             <span>{isSubmitting ? 'Submitting…' : 'Start Execution'}</span>

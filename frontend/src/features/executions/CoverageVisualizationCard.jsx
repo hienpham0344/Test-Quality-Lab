@@ -20,30 +20,30 @@ export function CoverageVisualizationCard({ coverage, lineDetails, sourceName })
   return (
     <div
       data-testid="coverage-visualization-card"
-      className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 shadow-sm space-y-4"
+      className="rounded-lg border border-carbon-700 bg-carbon-850 p-5 space-y-4"
     >
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-carbon-700 pb-3">
         <div className="flex items-center gap-2.5">
-          <FileCode size={18} className="text-cyan-400" />
-          <h4 className="text-sm font-semibold text-white tracking-tight">
-            Line coverage
+          <FileCode size={17} className="text-sky-400" />
+          <h4 className="text-sm font-semibold text-zinc-100 tracking-tight">
+            Statement coverage (Line coverage)
           </h4>
           <span
             data-testid="coverage-status-pill"
-            className={`px-2 py-0.5 rounded text-xs border ${metric.badgeClass}`}
+            className={`px-2 py-0.5 rounded text-xs border tabular-nums ${metric.badgeClass}`}
           >
             {metric.text}
           </span>
           {metric.state === 'zero' && (
-            <span className="text-[11px] text-slate-400 font-mono">(zero distinct from N/A)</span>
+            <span className="text-[11px] text-zinc-400 font-mono">(zero distinct from N/A)</span>
           )}
         </div>
 
         <button
           type="button"
           onClick={() => setShowEquationInfo((v) => !v)}
-          className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-cyan-300 transition cursor-pointer"
+          className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-100 transition cursor-pointer"
           title="Verify coverage metric equation and calculation semantics"
         >
           <Info size={13} />
@@ -53,15 +53,15 @@ export function CoverageVisualizationCard({ coverage, lineDetails, sourceName })
 
       {/* Metric Equation Explanation Drawer */}
       {showEquationInfo && (
-        <div className="rounded-lg border border-cyan-900/50 bg-cyan-950/20 p-3.5 text-xs text-cyan-200/90 space-y-2">
-          <div className="flex items-center gap-1.5 font-semibold text-cyan-300">
+        <div className="rounded-lg border border-carbon-700 bg-carbon-900 p-3.5 text-xs text-zinc-200 space-y-2">
+          <div className="flex items-center gap-1.5 font-semibold text-zinc-100">
             <Info size={14} />
-            <span>Coverage Metric Formulation & Provenance Guarantee</span>
+            <span>Coverage Metric Formulation &amp; Provenance Guarantee</span>
           </div>
-          <div className="p-2 rounded bg-slate-950/70 border border-slate-800 font-mono text-[11px] text-white">
+          <div className="p-2 rounded bg-carbon-950 border border-carbon-700 font-mono text-[11px] text-zinc-100">
             Line Coverage (%) = (Covered Executable Lines / Total Executable Lines) &times; 100
           </div>
-          <p className="text-[11px] text-slate-300 leading-relaxed">
+          <p className="text-[11px] text-zinc-300 leading-relaxed">
             Values are extracted directly from sandbox line tracer reports without fabricated or interpolated values.
             Zero coverage indicates code was executed but 0 instrumented statements were reached, strictly separated from N/A (unevaluated) or TIMEOUT states.
           </p>
@@ -112,28 +112,28 @@ export function CoverageVisualizationCard({ coverage, lineDetails, sourceName })
       )}
 
       {/* Breakdown Metrics Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
-          <span className="text-slate-400 text-[11px]">Target Source</span>
-          <p className="font-mono text-white truncate font-medium pt-0.5">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
+        <div className="rounded-lg border border-carbon-700 bg-carbon-900 p-3">
+          <span className="text-zinc-400 text-[11px]">Target Source</span>
+          <p className="font-mono text-zinc-100 truncate font-medium pt-0.5">
             {sourceName || 'Not recorded'}
           </p>
         </div>
-        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
-          <span className="text-slate-400 text-[11px]">Covered Lines</span>
-          <p className="font-mono text-emerald-400 font-semibold pt-0.5">
+        <div className="rounded-lg border border-carbon-700 bg-carbon-900 p-3">
+          <span className="text-zinc-400 text-[11px]">Covered Lines</span>
+          <p className="font-mono text-emerald-400 font-semibold pt-0.5 tabular-nums">
             {isNumeric && hasLineDetails ? `${coveredLines} lines` : 'N/A'}
           </p>
         </div>
-        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
-          <span className="text-slate-400 text-[11px]">Missed Lines</span>
-          <p className="font-mono text-rose-400 font-semibold pt-0.5">
+        <div className="rounded-lg border border-carbon-700 bg-carbon-900 p-3">
+          <span className="text-zinc-400 text-[11px]">Missed Lines</span>
+          <p className="font-mono text-red-400 font-semibold pt-0.5 tabular-nums">
             {isNumeric && hasLineDetails ? `${missedLines} lines` : 'N/A'}
           </p>
         </div>
-        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
-          <span className="text-slate-400 text-[11px]">Tracing Engine</span>
-          <p className="font-mono text-slate-300 pt-0.5 flex items-center gap-1">
+        <div className="rounded-lg border border-carbon-700 bg-carbon-900 p-3">
+          <span className="text-zinc-400 text-[11px]">Tracing Engine</span>
+          <p className="font-mono text-zinc-300 pt-0.5 flex items-center gap-1">
             <ShieldCheck size={12} className="text-emerald-400 shrink-0" />
             <span>Coverage.py (Sandbox)</span>
           </p>

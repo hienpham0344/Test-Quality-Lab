@@ -133,6 +133,8 @@ describe('AuditLogPage', () => {
   it('verifies a project integrity and announces the result', async () => {
     await renderPage()
     await vi.waitFor(() => expect(get('#integrity-project option[value="p1"]')).not.toBeNull())
+    expect(get('[data-tour="audit-filters"]').className).toContain('bg-carbon-850')
+    expect(get('[data-tour="audit-filters"]').className).not.toContain('indigo')
     await change('#integrity-project', 'p1')
     await act(async () => button('Verify integrity').click())
     await vi.waitFor(() => expect(get('[data-testid="integrity-result"]')?.textContent).toContain('Integrity verified'))
@@ -145,6 +147,8 @@ describe('AuditLogPage', () => {
     ] })
     await renderPage()
     await vi.waitFor(() => expect(get('#integrity-project option[value="p1"]')).not.toBeNull())
+    expect(get('[data-tour="audit-filters"]').className).toContain('bg-carbon-850')
+    expect(get('[data-tour="audit-filters"]').className).not.toContain('indigo')
     await change('#integrity-project', 'p1')
     await act(async () => button('Verify integrity').click())
     await vi.waitFor(() => expect(get('[data-testid="integrity-result"]')?.textContent).toContain('found 1 problem'))

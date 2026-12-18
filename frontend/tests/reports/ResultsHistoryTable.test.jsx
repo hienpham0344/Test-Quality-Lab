@@ -99,4 +99,46 @@ describe('ResultsHistoryTable (FR-RPT-003, FR-RPT-006)', () => {
     await act(async () => get('[data-testid="delete-run-btn-r1"]').click())
     expect(onDeleteRun).toHaveBeenCalledWith(expect.objectContaining({ run_id: 'r1' }))
   })
+
+  it('renders all 10 SRS v1.2 Appendix D metrics (including execution_duration in s and generation_success alias) and handles CSV_ONLY runs cleanly', async () => {
+    const resultsById = new Map([
+      ['r-csv', {
+        id: 'r-csv',
+        source_id: null,
+        input_mode: 'CSV_ONLY',
+        source_sha256: '0'.repeat(64),
+        metrics: {
+          structural_validity: 100,
+          syntax_validity: 0,
+          pytest_collection: 'N/A',
+          runtime_pass_rate: 50,
+          line_coverage: 75,
+          branch_coverage: 'FAILED',
+          mutation_score: 'TIMEOUT',
+          assertion_quality: 'N/A',
+          execution_duration: 1.5,
+          generation_success: 80,
+        },
+      }],
+    ])
+    await render({
+      items: [item('r-csv', 'COMPLETED', { source_id: null, input_mode: 'CSV_ONLY', source_sha256: '0'.repeat(64) })],
+      total: 1,
+      resultsById,
+    })
+
+    const row = get('[data-testid="result-row-r-csv"]')
+    expect(get('[data-testid="csv-only-badge-r-csv"]').textContent).toBe('CSV_ONLY')
+    expect(row.textContent).not.toContain('00000000')
+    expect(row.querySelector('[data-testid="history-metric-structural_validity"]').textContent).toBe('100.0%')
+    expect(row.querySelector('[data-testid="history-metric-syntax_validity"]').textContent).toBe('0.0%')
+    expect(row.querySelector('[data-testid="history-metric-pytest_collection"]').textContent).toBe('N/A')
+    expect(row.querySelector('[data-testid="history-metric-runtime_pass_rate"]').textContent).toBe('50.0%')
+    expect(row.querySelector('[data-testid="history-metric-line_coverage"]').textContent).toBe('75.0%')
+    expect(row.querySelector('[data-testid="history-metric-branch_coverage"]').textContent).toBe('FAILED')
+    expect(row.querySelector('[data-testid="history-metric-mutation_score"]').textContent).toBe('TIMEOUT')
+    expect(row.querySelector('[data-testid="history-metric-assertion_quality"]').textContent).toBe('N/A')
+    expect(row.querySelector('[data-testid="history-metric-execution_duration"]').textContent).toBe('1.50 s')
+    expect(row.querySelector('[data-testid="history-metric-generation_success_rate"]').textContent).toBe('80.0%')
+  })
 })

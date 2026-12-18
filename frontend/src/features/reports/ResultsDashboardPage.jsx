@@ -22,7 +22,10 @@ import {
   downloadBlob,
   hasActiveHistoryFilters,
   historyQueryParams,
+  isCsvOnlyRun,
+  isValidSha256,
   reportErrorMessage,
+  resultsScopeParams,
   runsExportParams,
 } from './report-metrics'
 import { ResultsProgressOverview } from './ResultsProgressOverview'
@@ -47,15 +50,15 @@ function useDebouncedValue(value, delay) {
 const tabClass = (active) =>
   `flex items-center gap-2 border-b-2 px-4 py-2.5 text-xs font-medium transition cursor-pointer ${
     active
-      ? 'border-indigo-500 bg-indigo-950/20 font-semibold text-indigo-400'
-      : 'border-transparent text-slate-400 hover:border-slate-700 hover:text-slate-200'
+      ? 'border-zinc-100 bg-carbon-850 font-semibold text-zinc-100'
+      : 'border-transparent text-zinc-400 hover:border-carbon-600 hover:text-zinc-200'
   }`
 
 /**
  * UC-11 / UC-13 Results & Reports. Data sources (all server-side, owner-scoped):
  * progress `GET /reports/progress` (FR-RPT-001), history `GET /reports/history` (FR-RPT-003),
  * strategy summary `GET /reports/strategy-summary` (FR-EVL-006 / FR-RPT-004), server CSV exports (FR-RPT-005),
- * delete `DELETE /reports/runs/{id}` (FR-RPT-006) and `GET /reports/results` for per-run metrics + KPI summary.
+ * delete `DELETE /reports/runs/{id}` (FR-RPT-006) and `GET /reports/results` for per-run metrics + filtered KPI summary (M21).
  */
 export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
   const { projectId } = useParams()
@@ -228,13 +231,25 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
     refetchOnReconnect: !expired,
   })
 
-  // Per-run metric states and the server KPI summary (FR-RPT-001/002); also feeds the Inspect drilldown.
+  // M21: forward active history filters to GET /reports/results so summary KPI cards match the filtered scope.
+  const resultsParams = useMemo(
+    () => resultsScopeParams(debouncedFilters, { experimentId, snapshotId: activeSnapshotId }),
+    [debouncedFilters, experimentId, activeSnapshotId],
+  )
+  const hasResultsScope = useMemo(
+    () => Object.values(resultsParams).some((v) => v !== undefined),
+    [resultsParams],
+  )
   const resultsQuery = useQuery({
-    queryKey: ['private', 'report-results', projectId],
-    queryFn: ({ signal }) => requestAuthed((token) => getProjectResults(token, projectId, signal)),
+    queryKey: ['private', 'report-results', projectId, resultsParams],
+    queryFn: ({ signal }) =>
+      requestAuthed((token) =>
+        hasResultsScope ? getProjectResults(token, projectId, resultsParams, signal) : getProjectResults(token, projectId, signal),
+      ),
     enabled: enabled && activeTab === 'history',
     retry: false,
     gcTime: 0,
+    placeholderData: keepPreviousData,
     refetchInterval: ({ state }) => (expired || [401, 403, 404, 501].includes(state.error?.status) ? false : POLL_MS),
     refetchOnWindowFocus: !expired,
     refetchOnReconnect: !expired,
@@ -284,11 +299,37 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
 
   const runs = useMemo(() => resultsQuery.data?.runs ?? [], [resultsQuery.data])
   const resultsById = useMemo(() => new Map(runs.map((run) => [run.id, run])), [runs])
-  const availableModels = useMemo(() => [...new Set(runs.map((run) => run.model).filter(Boolean))].sort(), [runs])
-  const availableProviders = useMemo(
-    () => [...new Set(runs.map((run) => run.provider).filter(Boolean))].sort(),
-    [runs],
-  )
+
+  const knownModelsRef = useRef(new Set())
+  const knownProvidersRef = useRef(new Set())
+  useEffect(() => {
+    knownModelsRef.current = new Set()
+    knownProvidersRef.current = new Set()
+  }, [projectId])
+
+  const availableModels = useMemo(() => {
+    const next = new Set(knownModelsRef.current)
+    for (const run of runs) {
+      if (run?.model) next.add(run.model)
+    }
+    for (const item of historyQuery.data?.items ?? []) {
+      if (item?.model) next.add(item.model)
+    }
+    knownModelsRef.current = next
+    return [...next].sort()
+  }, [runs, historyQuery.data?.items])
+
+  const availableProviders = useMemo(() => {
+    const next = new Set(knownProvidersRef.current)
+    for (const run of runs) {
+      if (run?.provider) next.add(run.provider)
+    }
+    for (const item of historyQuery.data?.items ?? []) {
+      if (item?.provider) next.add(item.provider)
+    }
+    knownProvidersRef.current = next
+    return [...next].sort()
+  }, [runs, historyQuery.data?.items])
 
   const availableSnapshots = useMemo(() => {
     const byId = new Map()
@@ -306,7 +347,6 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
   }, [snapshotsQuery.data, experimentId, historyQuery.data?.items])
 
   const historyTotal = historyQuery.data?.total ?? null
-  // A page emptied by a delete moves back to the last page that still has runs.
   useEffect(() => {
     if (historyTotal !== null && historyTotal > 0 && offset >= historyTotal) {
       setOffset(Math.max(0, Math.floor((historyTotal - 1) / HISTORY_PAGE_SIZE) * HISTORY_PAGE_SIZE))
@@ -358,22 +398,26 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
 
   const inspectedExecution = useMemo(() => {
     if (!inspectRun) return null
+    const csvOnly = isCsvOnlyRun(inspectRun)
     return {
       ...inspectRun,
       generation_run_id: inspectRun.generation_run_id ?? inspectRun.run_id ?? inspectRun.id ?? null,
+      source_id: csvOnly ? null : (inspectRun.source_id ?? null),
+      source_name: csvOnly ? 'CSV-only inline target (no separate Python source)' : inspectRun.source_name,
+      source_sha256: isValidSha256(inspectRun.source_sha256) ? inspectRun.source_sha256 : null,
     }
   }, [inspectRun])
 
   return (
-    <div className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9" data-testid="results-dashboard-page">
+    <div className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-8" data-testid="results-dashboard-page">
       <ProjectPageHeader
         projectId={projectId}
         projectName={projectQuery.data?.name}
         title="Results & Reports"
         description={
           experimentId
-            ? 'Run history and quality metrics for the selected experiment.'
-            : 'Run progress, history and quality metrics.'
+            ? 'Run history and 10-metric SRS v1.2 quality summaries for the selected experiment.'
+            : 'Run progress, history and 10-metric SRS v1.2 quality summaries.'
         }
         actions={
           <div className="flex items-center gap-2">
@@ -382,17 +426,17 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
               data-testid="refresh-results-btn"
               disabled={refreshing}
               onClick={() => (activeTab === 'history' ? retryHistoryTab() : void strategyQuery.refetch())}
-              className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-slate-800/90 px-3.5 py-2 text-xs font-medium text-slate-200 transition hover:bg-slate-700 hover:text-white disabled:opacity-50"
+              className="inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-md border border-carbon-600 bg-carbon-800 px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-carbon-700 hover:text-white disabled:opacity-50"
             >
-              <RefreshCw size={14} className={refreshing ? 'animate-spin' : ''} aria-hidden="true" />
+              <RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} aria-hidden="true" />
               <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
             </button>
             {experimentId && (
               <Link
                 to={{ pathname: `/projects/${encodeURIComponent(projectId)}/experiments`, search: experimentFilters }}
-                className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white"
+                className="inline-flex min-h-9 items-center gap-2 rounded-md border border-carbon-600 bg-carbon-900 px-3 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-carbon-800 hover:text-white"
               >
-                <Folder size={14} aria-hidden="true" />
+                <Folder size={13} aria-hidden="true" />
                 <span>Back to experiments</span>
               </Link>
             )}
@@ -400,7 +444,7 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
         }
       />
 
-      <div className="flex gap-1 border-b border-slate-800" role="tablist" data-testid="dashboard-view-tabs">
+      <div className="flex gap-1 border-b border-carbon-700" role="tablist" data-testid="dashboard-view-tabs">
         <button
           type="button"
           role="tab"
@@ -410,9 +454,11 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
           className={tabClass(activeTab === 'history')}
         >
           <History size={15} aria-hidden="true" />
-          <span>Progress & history</span>
+          <span>Progress &amp; history</span>
           {historyTotal !== null && (
-            <span className="rounded-full bg-slate-800 px-1.5 font-mono text-[10px] text-slate-300">{historyTotal}</span>
+            <span className="rounded border border-carbon-600 bg-carbon-800 px-1.5 font-mono text-[10px] text-zinc-200 tabular-nums">
+              {historyTotal}
+            </span>
           )}
         </button>
         <button
@@ -432,24 +478,24 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
         <div
           role="status"
           data-testid="dashboard-feedback"
-          className={`flex items-center justify-between rounded-xl border p-3.5 text-xs font-medium ${
+          className={`flex items-center justify-between rounded-lg border p-3.5 text-xs font-medium ${
             feedback.type === 'success'
-              ? 'border-emerald-800/80 bg-emerald-950/60 text-emerald-200'
-              : 'border-rose-800/80 bg-rose-950/60 text-rose-200'
+              ? 'border-emerald-800 bg-emerald-950/60 text-emerald-200'
+              : 'border-red-800 bg-red-950/60 text-red-200'
           }`}
         >
           <div className="flex items-center gap-2">
             {feedback.type === 'success' ? (
               <CheckCircle2 size={16} className="shrink-0 text-emerald-400" aria-hidden="true" />
             ) : (
-              <AlertCircle size={16} className="shrink-0 text-rose-400" aria-hidden="true" />
+              <AlertCircle size={16} className="shrink-0 text-red-400" aria-hidden="true" />
             )}
             <span>{feedback.message}</span>
           </div>
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="rounded p-1 text-slate-400 hover:text-white"
+            className="rounded p-1 text-zinc-400 hover:text-white"
             aria-label="Dismiss message"
           >
             <X size={14} aria-hidden="true" />
@@ -475,6 +521,7 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
           <ResultsProgressOverview
             progress={progressQuery.data}
             summary={resultsQuery.data?.summary}
+            isFilteredScope={hasActiveHistoryFilters(filters) || Boolean(activeSnapshotId) || Boolean(experimentId)}
             isLoading={progressQuery.isLoading}
             error={progressQuery.error}
             errorMessage={reportErrorMessage(progressQuery.error, 'load run progress')}
@@ -489,7 +536,7 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
             <p
               role="status"
               data-testid="results-metrics-error"
-              className="rounded-lg border border-amber-800/70 bg-amber-950/30 p-2.5 text-xs text-amber-200"
+              className="rounded-lg border border-amber-800 bg-amber-950/30 p-2.5 text-xs text-amber-200"
             >
               Per-run metrics are unavailable ({reportErrorMessage(resultsQuery.error, 'load run metrics')}). Metric
               columns show N/A until they load.

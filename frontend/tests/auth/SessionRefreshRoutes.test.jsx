@@ -123,8 +123,9 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
           ? makeHistoryResponse('Suite A')
           : new Response(null, { status: 401 })
       }
-      if (url.endsWith('/projects/p-1/reports/results')) {
+      if (url.includes('/projects/p-1/reports/results')) {
         calls.results += 1
+        expect(new URL(url).searchParams.get('experiment_id')).toBe('e-1')
         return request.headers?.Authorization === 'Bearer access-2'
           ? Response.json({
             project_id: 'p-1',
@@ -298,7 +299,8 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
         }
         return new Response(null, { status: 401 })
       }
-      if (url.endsWith('/projects/p-1/reports/results')) {
+      if (url.includes('/projects/p-1/reports/results')) {
+        expect(new URL(url).searchParams.get('experiment_id')).toBe('e-1')
         if (request.headers?.Authorization === 'Bearer access-3') {
           resultsAttemptsAfterSecondLogin += 1
           return Response.json({
@@ -465,8 +467,9 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
           ? makeHistoryResponse('Suite A')
           : new Response(null, { status: 401 })
       }
-      if (url.endsWith('/projects/p-1/reports/results')) {
+      if (url.includes('/projects/p-1/reports/results')) {
         calls.results += 1
+        expect(new URL(url).searchParams.get('experiment_id')).toBe('e-1')
         return request.headers?.Authorization === 'Bearer access-2'
           ? Response.json({
             project_id: 'p-1',

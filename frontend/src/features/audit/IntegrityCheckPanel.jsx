@@ -4,24 +4,28 @@ import { ShieldCheck, ShieldX } from 'lucide-react'
 import { listAllProjects, verifyProjectIntegrity } from '../../services/api'
 import { auditErrorMessage } from './audit-errors'
 
-const inputClass = 'min-h-11 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100 focus-visible:outline-2 focus-visible:outline-indigo-300'
-const buttonClass = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 text-sm font-medium text-white hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-50'
+const inputClass = 'min-h-9 w-full rounded-md border border-carbon-600 bg-carbon-950 px-3 text-xs text-zinc-100 focus:border-zinc-400 focus:outline-none'
+const buttonClass = 'inline-flex min-h-9 items-center justify-center gap-2 rounded-md bg-zinc-100 px-3.5 text-xs font-medium text-zinc-950 hover:bg-white focus-visible:outline-2 focus-visible:outline-[#e4e4e7] disabled:opacity-50 cursor-pointer'
 
 function IntegrityResult({ result }) {
   const Icon = result.ok ? ShieldCheck : ShieldX
   return (
-    <div data-testid="integrity-result" className={`space-y-2 rounded-lg border p-4 text-sm ${result.ok ? 'border-emerald-800/70 bg-emerald-950/30 text-emerald-100' : 'border-rose-800/70 bg-rose-950/30 text-rose-100'}`}>
-      <p className="flex items-center gap-2 font-medium">
+    <div data-testid="integrity-result" className={`space-y-2 rounded-lg border p-4 text-xs tabular-nums ${
+      result.ok
+        ? 'border-emerald-800 bg-emerald-950/30 text-emerald-100'
+        : 'border-red-800 bg-red-950/30 text-red-100'
+    }`}>
+      <p className="flex items-center gap-2 text-sm font-medium">
         <Icon size={17} aria-hidden="true" />
         {result.ok ? 'Integrity verified: all SHA-256 digests match.' : `Integrity check found ${result.violations.length} problem${result.violations.length === 1 ? '' : 's'}.`}
       </p>
-      <p className="text-xs opacity-80">{result.checked_records} records and {result.checked_artifacts} artifacts checked.</p>
+      <p className="font-mono text-xs opacity-80 tabular-nums">{result.checked_records} records and {result.checked_artifacts} artifacts checked.</p>
       {result.violations.length > 0 && (
         <ul className="space-y-1 text-xs">
           {result.violations.map((violation, index) => (
             <li key={`${violation.entity}-${violation.id}-${index}`} className="[overflow-wrap:anywhere]">
-              <span className="font-medium">{String(violation.entity ?? 'record')}</span>
-              {' · '}{String(violation.kind ?? 'problem')}
+              <span className="font-mono font-medium">{String(violation.entity ?? 'record')}</span>
+              {' · '}<span className="font-mono">{String(violation.kind ?? 'problem')}</span>
               {violation.id && <> · <span className="font-mono">{String(violation.id)}</span></>}
             </li>
           ))}
@@ -58,14 +62,14 @@ export function IntegrityCheckPanel({ requestAuthed, enabled = true, expired = f
   }
 
   return (
-    <section aria-labelledby="integrity-title" className="space-y-3 rounded-xl border border-slate-800 bg-slate-900 p-4 sm:p-5">
+    <section aria-labelledby="integrity-title" className="space-y-3 rounded-lg border border-carbon-700 bg-carbon-850 p-4 sm:p-5">
       <div>
-        <h2 id="integrity-title" className="text-sm font-semibold text-white">Verify project integrity</h2>
-        <p className="mt-1 text-xs text-slate-400">Recomputes the SHA-256 digests of sources, datasets, prompts, snapshots and artifacts. Read-only.</p>
+        <h2 id="integrity-title" className="text-sm font-semibold text-zinc-100">Verify project integrity</h2>
+        <p className="mt-1 text-xs text-zinc-400">Recomputes the SHA-256 digests of sources, datasets, prompts, snapshots and artifacts. Read-only.</p>
       </div>
       <form onSubmit={verify} className="flex flex-wrap items-end gap-3">
         <div className="min-w-60 flex-1 space-y-1">
-          <label htmlFor="integrity-project" className="text-xs font-medium text-slate-300">Project</label>
+          <label htmlFor="integrity-project" className="text-xs font-medium text-zinc-400">Project</label>
           <select id="integrity-project" value={projectId} onChange={(event) => { setProjectId(event.target.value); setState({ status: 'idle' }) }}
             disabled={!projects.isSuccess} className={inputClass}>
             <option value="">{projects.isPending ? 'Loading projects…' : 'Select a project'}</option>
@@ -76,10 +80,10 @@ export function IntegrityCheckPanel({ requestAuthed, enabled = true, expired = f
           {state.status === 'running' ? 'Verifying…' : 'Verify integrity'}
         </button>
       </form>
-      {projects.isError && <p role="alert" className="text-xs text-rose-300">{auditErrorMessage(projects.error, 'projects')}</p>}
+      {projects.isError && <p role="alert" className="text-xs text-red-300">{auditErrorMessage(projects.error, 'projects')}</p>}
       <div aria-live="polite">
-        {state.status === 'running' && <p role="status" className="text-xs text-slate-400">Verifying integrity…</p>}
-        {state.status === 'error' && <p role="alert" className="text-sm text-rose-300">{state.message}</p>}
+        {state.status === 'running' && <p role="status" className="text-xs text-zinc-400">Verifying integrity…</p>}
+        {state.status === 'error' && <p role="alert" className="text-xs text-red-300">{state.message}</p>}
         {state.status === 'done' && <IntegrityResult result={state.result} />}
       </div>
     </section>

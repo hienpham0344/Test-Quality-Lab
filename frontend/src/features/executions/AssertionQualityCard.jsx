@@ -285,14 +285,21 @@ export function AssertionQualityCard({
     }
   }
 
-  const metric = formatMetricState(assertionScore, { isRate: true })
-
-  const assertions = assertionDetails?.assertions || []
+  const assertions = useMemo(() => assertionDetails?.assertions || [], [assertionDetails?.assertions])
   const summary = assertionDetails?.summary || {}
   const unavailableReason = assertionDetails?.unavailable_reason
 
-  // Calculate or fallback summary metrics
   const totalAssertions = summary.total ?? assertions.length
+  const reviewedAssertions = Object.hasOwn(summary, 'reviewed') ? summary.reviewed : null
+  const isAssertionLessSuite =
+    (Object.hasOwn(summary, 'total') && summary.total === 0 && assertions.length === 0) ||
+    (summary.total === undefined && assertions.length === 0 && testCases.length > 0)
+  const isUnreviewedSuite = reviewedAssertions !== null && reviewedAssertions <= 0
+  const effectiveAssertionScore =
+    typeof assertionScore === 'number' && (isAssertionLessSuite || isUnreviewedSuite)
+      ? 'N/A'
+      : assertionScore
+  const metric = formatMetricState(effectiveAssertionScore, { isRate: true })
   const verifiedCount = summary.verified ?? assertions.filter((a) => a.status === 'VERIFIED').length
   const failedCount = summary.failed ?? assertions.filter((a) => a.status === 'FAILED').length
   const ineffectiveCount =
@@ -344,30 +351,30 @@ export function AssertionQualityCard({
   return (
     <div
       data-testid="assertion-quality-card"
-      className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 shadow-sm space-y-4"
+      className="rounded-lg border border-carbon-700 bg-carbon-850 p-5 space-y-4"
     >
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-carbon-700 pb-3">
         <div className="flex items-center gap-2.5">
           <FileCheck size={18} className="text-emerald-400" />
-          <h4 className="text-sm font-semibold text-white tracking-tight">
-            Assertion quality & invariant checks
+          <h4 className="text-sm font-semibold text-zinc-100 tracking-tight">
+            Assertion quality &amp; invariant checks
           </h4>
           <span
             data-testid="assertion-status-pill"
-            className={`px-2 py-0.5 rounded text-xs border ${metric.badgeClass}`}
+            className={`px-2 py-0.5 rounded text-xs border tabular-nums ${metric.badgeClass}`}
           >
             {metric.text}
           </span>
           {metric.state === 'zero' && (
-            <span className="text-[11px] text-slate-400 font-mono">(zero distinct from N/A)</span>
+            <span className="text-[11px] text-zinc-400 font-mono">(zero distinct from N/A)</span>
           )}
         </div>
 
         <button
           type="button"
           onClick={() => setShowEquationInfo((v) => !v)}
-          className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-emerald-300 transition cursor-pointer"
+          className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-100 transition cursor-pointer"
           title="Verify assertion metric equations and calculation semantics"
         >
           <Info size={13} />
@@ -379,33 +386,37 @@ export function AssertionQualityCard({
       {showEquationInfo && (
         <div
           data-testid="assertion-equation-drawer"
-          className="rounded-lg border border-emerald-900/50 bg-emerald-950/20 p-3.5 text-xs text-emerald-200/90 space-y-2.5"
+          className="rounded-lg border border-carbon-700 bg-carbon-900 p-3.5 text-xs text-zinc-200 space-y-2.5"
         >
-          <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
+          <div className="flex items-center gap-1.5 font-semibold text-zinc-100">
             <Info size={14} />
-            <span>Assertion quality formulas & sources</span>
+            <span>Assertion quality formulas &amp; sources (SRS v1.2 Appendix D)</span>
           </div>
-          <div className="space-y-1.5 font-mono text-[11px] text-white">
-            <div className="p-2 rounded bg-slate-950/70 border border-slate-800">
-              <span className="text-emerald-400">Assertion Quality Score (%)</span> = [Effective
-              Non-Trivial Assertions / Total Assertions] &times; Coverage Factor &times; 100
+          <div className="space-y-1.5 font-mono text-[11px] text-zinc-100">
+            <div className="p-2 rounded bg-carbon-950 border border-carbon-700">
+              <span className="text-emerald-400">Assertion Quality Score (%)</span> = (Meaningful
+              Reviewed Assertions / Reviewed Assertions) &times; 100
             </div>
-            <div className="p-2 rounded bg-slate-950/70 border border-slate-800">
-              <span className="text-cyan-400">Assertion Pass Rate (%)</span> = [Verified Assertions /
-              Total Evaluated Assertions] &times; 100
+            <div className="p-2 rounded bg-carbon-950 border border-carbon-700">
+              <span className="text-sky-400">Assertion Pass Rate (%)</span> = (Verified Assertions /
+              Total Evaluated Assertions) &times; 100
             </div>
-            <div className="p-2 rounded bg-slate-950/70 border border-slate-800">
-              <span className="text-indigo-400">Assertion Density</span> = Total Assertions / Total
+            <div className="p-2 rounded bg-carbon-950 border border-carbon-700">
+              <span className="text-zinc-300">Assertion Density</span> = Total Assertions / Total
               Test Cases
             </div>
           </div>
-          <p className="text-[11px] text-slate-300 leading-relaxed">
-            All assertion nodes are extracted through AST (Abstract Syntax Tree) static parsing and
-            correlated with sandbox dynamic execution traces. Non-checking or tautological assertions
-            (e.g.{' '}
-            <code className="px-1 py-0.5 rounded bg-slate-900 text-amber-300">assert True</code> or
-            vacuous truthiness) are classified as <strong>INEFFECTIVE</strong> and penalized to prevent
-            false confidence.
+          <p className="text-[11px] text-zinc-300 leading-relaxed">
+            Per SRS v1.2 Appendix D, Assertion Quality equals{' '}
+            <code className="px-1 py-0.5 rounded bg-carbon-950 text-zinc-100">
+              Meaningful reviewed assertions / Reviewed assertions &times; 100
+            </code>
+            . When a test suite contains <code className="font-mono">0</code> assertions or has not been
+            reviewed yet, Assertion Quality is strictly <code className="font-mono">N/A</code> (never a
+            fabricated <code className="font-mono">0.0%</code>). AST assertion extraction and dynamic trace
+            classifications (including{' '}
+            <code className="px-1 py-0.5 rounded bg-carbon-950 text-amber-300">assert True</code> marked{' '}
+            <strong>INEFFECTIVE</strong>) are preserved below as supporting evidence for review.
           </p>
         </div>
       )}
@@ -414,13 +425,13 @@ export function AssertionQualityCard({
       {!isNumeric ? (
         <div
           data-testid="assertion-unavailable-banner"
-          className="rounded-lg border border-slate-800 bg-slate-950/50 p-4 text-xs text-slate-400 space-y-1.5"
+          className="rounded-lg border border-carbon-700 bg-carbon-900 p-4 text-xs text-zinc-400 space-y-1.5"
         >
-          <div className="flex items-center gap-2 text-slate-300 font-medium">
+          <div className="flex items-center gap-2 text-zinc-200 font-medium">
             {metric.state === 'timeout' ? (
-              <Timer size={15} className="text-red-400 shrink-0" />
+              <Timer size={15} className="text-amber-400 shrink-0" />
             ) : metric.state === 'failed' ? (
-              <XCircle size={15} className="text-rose-400 shrink-0" />
+              <XCircle size={15} className="text-red-400 shrink-0" />
             ) : (
               <HelpCircle size={15} className="text-zinc-400 shrink-0" />
             )}
@@ -432,7 +443,11 @@ export function AssertionQualityCard({
                 ? 'Execution exceeded the 60s sandbox hard timeout boundary before assertion verification completed. No fabricated metrics are computed.'
                 : metric.state === 'failed'
                   ? 'Assertion analysis failed due to a syntax error or execution exception during AST profiling.'
-                  : 'Assertion analysis has not been executed yet (run is queued or pending sandbox initialization).')}
+                  : isAssertionLessSuite
+                    ? 'Suite contains 0 assertions; per SRS v1.2 Appendix D, Assertion Quality is N/A rather than 0.0%.'
+                    : isUnreviewedSuite
+                      ? 'Assertions have not been reviewed yet; per SRS v1.2 Appendix D, Assertion Quality remains N/A until reviewed.'
+                      : 'Assertion quality is N/A (run has 0 assertions, has not been reviewed yet, or is pending evaluation).')}
           </p>
         </div>
       ) : (
@@ -546,30 +561,30 @@ export function AssertionQualityCard({
       )}
 
       {/* Breakdown Metrics Grid */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
-          <span className="text-slate-400 text-[11px]">Pass / Verified Rate</span>
-          <p className="font-mono text-emerald-400 font-semibold pt-0.5">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
+        <div className="rounded-lg border border-carbon-700 bg-carbon-900 p-3">
+          <span className="text-zinc-400 text-[11px]">Pass / Verified Rate</span>
+          <p className="font-mono text-emerald-400 font-semibold pt-0.5 tabular-nums">
             {typeof passRate === 'number' ? `${passRate.toFixed(1)}%` : passRate}
           </p>
         </div>
-        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
-          <span className="text-slate-400 text-[11px]">Assertion Density</span>
-          <p className="font-mono text-cyan-400 font-semibold pt-0.5">
+        <div className="rounded-lg border border-carbon-700 bg-carbon-900 p-3">
+          <span className="text-zinc-400 text-[11px]">Assertion Density</span>
+          <p className="font-mono text-sky-300 font-semibold pt-0.5 tabular-nums">
             {typeof density === 'number' ? `${density.toFixed(1)} / test` : density}
           </p>
         </div>
-        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
-          <span className="text-slate-400 text-[11px]">Total Assertions</span>
-          <p className="font-mono text-white font-semibold pt-0.5">
-            {isNumeric ? `${totalAssertions} checks` : 'N/A'}
+        <div className="rounded-lg border border-carbon-700 bg-carbon-900 p-3">
+          <span className="text-zinc-400 text-[11px]">Total Assertions</span>
+          <p className="font-mono text-zinc-100 font-semibold pt-0.5 tabular-nums">
+            {isNumeric || assertions.length > 0 ? `${totalAssertions} checks` : 'N/A'}
           </p>
         </div>
-        <div className="rounded-lg border border-slate-800 bg-slate-950/50 p-3">
-          <span className="text-slate-400 text-[11px]">Assertion-less Cases</span>
+        <div className="rounded-lg border border-carbon-700 bg-carbon-900 p-3">
+          <span className="text-zinc-400 text-[11px]">Assertion-less Cases</span>
           <p
-            className={`font-mono font-semibold pt-0.5 ${
-              assertionLessCount > 0 ? 'text-amber-400' : 'text-slate-300'
+            className={`font-mono font-semibold pt-0.5 tabular-nums ${
+              assertionLessCount > 0 ? 'text-amber-400' : 'text-zinc-300'
             }`}
           >
             {assertionLessCount}
@@ -580,15 +595,14 @@ export function AssertionQualityCard({
       {/* Supporting Evidence — Filterable Assertions Table */}
       <div className="space-y-3 pt-2">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <h5 className="text-xs font-semibold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
-            <span>Supporting Evidence & Assertion Traces</span>
-            <span className="text-slate-500 font-mono">({filteredAssertions.length})</span>
+          <h5 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider flex items-center gap-1.5">
+            <span>Supporting Evidence &amp; Assertion Traces</span>
+            <span className="text-zinc-500 font-mono tabular-nums">({filteredAssertions.length})</span>
           </h5>
 
           {/* Quick Filters */}
           <div className="flex flex-wrap items-center gap-2">
-            {/* Status Filter Buttons */}
-            <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
+            <div className="inline-flex rounded-lg border border-carbon-700 bg-carbon-900 p-0.5 text-xs">
               {['all', 'VERIFIED', 'FAILED', 'INEFFECTIVE'].map((st) => (
                 <button
                   key={st}
@@ -596,8 +610,8 @@ export function AssertionQualityCard({
                   onClick={() => setStatusFilter(st)}
                   className={`px-2.5 py-1 rounded text-[11px] font-medium transition cursor-pointer ${
                     statusFilter === st
-                      ? 'bg-slate-800 text-white shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200'
+                      ? 'bg-zinc-100 text-zinc-950'
+                      : 'text-zinc-400 hover:text-zinc-100'
                   }`}
                 >
                   {st === 'all'
@@ -607,12 +621,11 @@ export function AssertionQualityCard({
               ))}
             </div>
 
-            {/* Type Filter Select */}
             <select
               aria-label="Filter assertions by type"
               value={typeFilter}
               onChange={(e) => setTypeFilter(e.target.value)}
-              className="rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-1 text-xs text-slate-300 focus:outline-none focus:border-emerald-500 cursor-pointer"
+              className="rounded-lg border border-carbon-600 bg-carbon-900 px-2.5 py-1 text-xs text-zinc-200 focus:outline-none focus:border-zinc-400 cursor-pointer"
             >
               <option value="all">All Types</option>
               {Object.entries(ALL_ASSERTION_TYPES).map(([k, v]) => (
@@ -642,19 +655,19 @@ export function AssertionQualityCard({
 
         {/* Search Bar */}
         <div className="relative">
-          <Search size={14} className="absolute left-3 top-2.5 text-slate-500" />
+          <Search size={14} className="absolute left-3 top-2.5 text-zinc-500" />
           <input
             type="text"
             placeholder="Search assertions by statement, test case, explanation, or ID..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full rounded-lg border border-slate-800 bg-slate-950/70 pl-9 pr-8 py-2 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500"
+            className="w-full rounded-lg border border-carbon-600 bg-carbon-950 pl-9 pr-8 py-2 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-zinc-400"
           />
           {searchQuery && (
             <button
               type="button"
               onClick={() => setSearchQuery('')}
-              className="absolute right-2.5 top-2.5 text-slate-400 hover:text-white"
+              className="absolute right-2.5 top-2.5 text-zinc-400 hover:text-white"
             >
               <X size={14} />
             </button>
@@ -663,16 +676,16 @@ export function AssertionQualityCard({
 
         {/* Assertions Table */}
         {filteredAssertions.length === 0 ? (
-          <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/40 text-center text-xs text-slate-500 italic font-sans">
+          <div className="p-4 rounded-lg border border-carbon-700 bg-carbon-900 text-center text-xs text-zinc-500 italic font-sans">
             {assertions.length === 0
               ? 'No assertion records available for this execution.'
               : 'No assertions match the active filters or search query.'}
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/40">
+          <div className="overflow-x-auto rounded-lg border border-carbon-700 bg-carbon-900">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
-                <tr className="border-b border-slate-800 bg-slate-950 text-slate-400">
+                <tr className="border-b border-carbon-700 bg-carbon-950 text-zinc-400">
                   <th className="py-2.5 px-3 font-medium">ID & Test Case</th>
                   <th className="py-2.5 px-3 font-medium">Assertion Expression</th>
                   <th className="py-2.5 px-3 font-medium">Type</th>

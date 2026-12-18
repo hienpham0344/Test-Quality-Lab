@@ -19,7 +19,7 @@ import { MetricStateLegend } from './MetricStateLegend'
 
 export const EVALUATION_PAGE_SIZE = 10
 
-const buttonClass = 'inline-flex min-h-9 items-center justify-center gap-2 rounded-lg px-3 text-sm font-medium focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-50'
+const buttonClass = 'inline-flex min-h-8 items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-[#e4e4e7] disabled:opacity-50'
 const evaluationKey = (projectId, runId) => ['private', 'evaluations', projectId, 'run', runId]
 
 /** User-facing message chosen by status + code (never by message text). */
@@ -35,14 +35,15 @@ export function evaluationErrorMessage(error) {
 
 function SandboxNotice() {
   return (
-    <div role="note" className="flex items-start gap-3 rounded-xl border border-amber-800/60 bg-amber-950/30 p-4 text-sm text-amber-100">
-      <ShieldAlert size={18} aria-hidden="true" className="mt-0.5 shrink-0 text-amber-300" />
+    <div role="note" className="flex items-start gap-3 rounded-lg border border-amber-800 bg-amber-950/30 p-4 text-xs text-amber-100">
+      <ShieldAlert size={17} aria-hidden="true" className="mt-0.5 shrink-0 text-amber-300" />
       <div className="space-y-1">
-        <p className="font-medium">Coverage and mutation score need test execution, which is disabled.</p>
-        <p className="text-amber-100/80">
-          Statement coverage, branch coverage and mutation score can only be measured by running the generated tests.
-          Running untrusted Python code stays disabled until the sandbox security review passes, so these metrics are
-          usually N/A. Validity and assertion quality come from static analysis of the generated code (nothing is executed).
+        <p className="font-medium text-amber-200">Coverage and mutation score need test execution, which is disabled.</p>
+        <p className="leading-relaxed text-amber-100/80">
+          Pytest collection, runtime pass rate, statement coverage, branch coverage, mutation score and execution duration
+          can only be measured by running the generated tests. Running untrusted Python code stays disabled until the
+          sandbox security review passes, so runtime metrics remain N/A. Structural validity, syntax validity and
+          reviewed assertion quality come from static inspection without executing untrusted code.
         </p>
       </div>
     </div>
@@ -65,20 +66,20 @@ function EvaluationSummary({ runs, pageEvaluations }) {
     ['TIMEOUT', counts.timeout],
   ]
   return (
-    <section aria-labelledby="evaluation-summary-title" data-tour="evaluations-summary" className="space-y-3">
+    <section aria-labelledby="evaluation-summary-title" data-tour="evaluations-summary" className="space-y-3 tabular-nums">
       <h2 id="evaluation-summary-title" className="sr-only">Evaluation summary</h2>
       <dl className="grid gap-3 sm:grid-cols-3">
         {tiles.map(([label, value]) => (
-          <div key={label} className="rounded-xl border border-slate-800 bg-slate-900 p-4">
-            <dt className="text-xs text-slate-400">{label}</dt>
-            <dd className="pt-1 text-2xl font-semibold text-white">{value}</dd>
+          <div key={label} className="rounded-lg border border-carbon-700 bg-carbon-850 p-4">
+            <dt className="text-xs text-zinc-400">{label}</dt>
+            <dd className="pt-1 font-mono text-2xl font-semibold text-zinc-100 tabular-nums">{value}</dd>
           </div>
         ))}
       </dl>
       {pageEvaluations.length > 0 && (
-        <dl aria-label="Metric states on this page" className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-400">
+        <dl aria-label="Metric states on this page" className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-zinc-400 tabular-nums">
           {states.map(([label, value]) => (
-            <div key={label} className="flex gap-1"><dt>{label}:</dt><dd className="font-mono text-slate-200">{value}</dd></div>
+            <div key={label} className="flex gap-1"><dt>{label}:</dt><dd className="font-mono text-zinc-200 tabular-nums">{value}</dd></div>
           ))}
         </dl>
       )}
@@ -104,27 +105,33 @@ function SnapshotGenerationSuccess({ snapshotIds, projectId, requestAuthed }) {
 
   if (!snapshotIds.length) return null
   return (
-    <section aria-labelledby="generation-success-title" className="space-y-3 rounded-xl border border-slate-800 bg-slate-900 p-4 sm:p-5">
+    <section aria-labelledby="generation-success-title" className="space-y-3 rounded-lg border border-carbon-700 bg-carbon-850 p-4 sm:p-5">
       <div>
-        <h2 id="generation-success-title" className="text-sm font-semibold text-white">Generation success by snapshot</h2>
-        <p className="mt-1 text-xs text-slate-400">Valid runs divided by planned runs (FR-EVL-005). Computed from evaluated runs only.</p>
+        <h2 id="generation-success-title" className="text-sm font-semibold text-zinc-100">Generation success rate by snapshot</h2>
+        <p className="mt-1 text-xs text-zinc-400">
+          Dispatched runs yielding at least one valid artifact divided by dispatched runs (SRS v1.2 Appendix D, FR-EVL-005).
+        </p>
       </div>
-      <ul className="divide-y divide-slate-800">
+      <ul className="divide-y divide-carbon-700">
         {snapshotIds.map((snapshotId) => {
           const result = results[snapshotId]
+          const dispatchedCount = result?.data?.dispatched_runs ?? result?.data?.total_planned_runs
+          const denominatorLabel = result?.data?.dispatched_runs !== undefined ? 'dispatched' : 'planned'
           return (
-            <li key={snapshotId} className="flex flex-wrap items-center justify-between gap-3 py-2 text-sm">
-              <span className="font-mono text-xs text-slate-300 [overflow-wrap:anywhere]">Snapshot {snapshotId}</span>
-              <span className="flex flex-wrap items-center gap-3" aria-live="polite">
+            <li key={snapshotId} className="flex flex-wrap items-center justify-between gap-3 py-2.5 text-sm">
+              <span className="font-mono text-xs text-zinc-300 [overflow-wrap:anywhere]">Snapshot {snapshotId}</span>
+              <span className="flex flex-wrap items-center gap-3 tabular-nums" aria-live="polite">
                 {result?.data && (
                   <>
-                    <MetricStateBadge record={result.data.metric} label="Generation success" showReason />
-                    <span className="text-xs text-slate-400">{result.data.valid_runs} valid of {result.data.total_planned_runs} planned ({result.data.evaluated_runs} evaluated)</span>
+                    <MetricStateBadge record={result.data.metric} label="Generation success rate" metricName="generation_success_rate" showReason />
+                    <span className="font-mono text-xs text-zinc-400 tabular-nums">
+                      {result.data.valid_runs} valid of {dispatchedCount} {denominatorLabel} ({result.data.evaluated_runs} evaluated)
+                    </span>
                   </>
                 )}
-                {result?.error && <span role="alert" className="text-xs text-rose-300">{result.error}</span>}
+                {result?.error && <span role="alert" className="text-xs text-red-300">{result.error}</span>}
                 <button type="button" onClick={() => compute(snapshotId)} disabled={busy !== null}
-                  className={buttonClass + ' border border-slate-700 text-slate-200 hover:bg-slate-800'}>
+                  className={buttonClass + ' cursor-pointer border border-carbon-600 bg-carbon-800 text-zinc-200 hover:bg-carbon-700 hover:text-white'}>
                   {busy === snapshotId ? 'Computing…' : 'Compute'}
                 </button>
               </span>
@@ -138,54 +145,56 @@ function SnapshotGenerationSuccess({ snapshotIds, projectId, requestAuthed }) {
 
 function RunsTable({ runs, evaluationQueries, selectedId, onSelect, onEvaluate, evaluatingId }) {
   return (
-    <div data-tour="evaluations-table" className="overflow-x-auto rounded-xl border border-slate-800">
-      <table className="w-full min-w-[64rem] text-left text-sm">
-        <caption className="sr-only">Per-run evaluation metrics</caption>
-        <thead className="bg-slate-900 text-xs text-slate-400">
+    <div data-tour="evaluations-table" className="overflow-x-auto rounded-lg border border-carbon-700 bg-carbon-850">
+      <table className="w-full min-w-[92rem] text-left text-xs">
+        <caption className="sr-only">Per-run evaluation metrics (10 SRS v1.2 Appendix D metrics)</caption>
+        <thead className="border-b border-carbon-700 bg-carbon-900 text-xs text-zinc-400">
           <tr>
-            <th scope="col" className="px-4 py-3 font-medium">Run</th>
-            <th scope="col" className="px-4 py-3 font-medium">Eligibility</th>
+            <th scope="col" className="px-3.5 py-2.5 font-medium">Run</th>
+            <th scope="col" className="px-3.5 py-2.5 font-medium">Eligibility</th>
             {METRIC_COLUMNS.map(({ name, label, short }) => (
-              <th key={name} scope="col" className="px-4 py-3 font-medium"><span title={short}>{label}</span></th>
+              <th key={name} scope="col" className="px-3 py-2.5 font-medium whitespace-nowrap"><span title={short}>{label}</span></th>
             ))}
-            <th scope="col" className="px-4 py-3 font-medium"><span className="sr-only">Actions</span></th>
+            <th scope="col" className="px-3.5 py-2.5 font-medium"><span className="sr-only">Actions</span></th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-800">
+        <tbody className="divide-y divide-carbon-700">
           {runs.map((run, index) => {
             const query = evaluationQueries[index]
             const eligibility = runEligibility(run.status)
             const metrics = indexMetrics(query?.data)
             const evaluated = Boolean(query?.data)
             return (
-              <tr key={run.id} data-run-id={run.id} className={selectedId === run.id ? 'bg-slate-900/80' : undefined}>
-                <th scope="row" className="px-4 py-3 align-top font-normal">
-                  <span className="block font-medium text-slate-100">{run.function_name}</span>
-                  <span className="block text-xs text-slate-400">{run.strategy} · {run.model} · repeat {run.repeat}</span>
+              <tr key={run.id} data-run-id={run.id} className={selectedId === run.id ? 'bg-carbon-800' : 'hover:bg-carbon-800/50'}>
+                <th scope="row" className="px-3.5 py-2.5 align-top font-normal">
+                  <span className="block font-mono font-medium text-zinc-100">{run.function_name}</span>
+                  <span className="block text-[11px] text-zinc-400">{run.strategy} · {run.model} · repeat <span className="tabular-nums">{run.repeat}</span></span>
                 </th>
-                <td className="px-4 py-3 align-top text-xs">
-                  <span className={eligibility.eligible ? 'text-emerald-300' : 'text-slate-300'}>{eligibility.text}</span>
-                  <span className="block text-slate-500">{eligibility.detail}</span>
+                <td className="px-3.5 py-2.5 align-top text-xs">
+                  <span className={eligibility.eligible ? 'font-medium text-emerald-300' : 'text-zinc-300'}>{eligibility.text}</span>
+                  <span className="block text-[11px] text-zinc-500">{eligibility.detail}</span>
                 </td>
-                {query?.isPending && <td colSpan={METRIC_COLUMNS.length} className="px-4 py-3 text-xs text-slate-400" role="status">Loading evaluation…</td>}
-                {query?.isError && <td colSpan={METRIC_COLUMNS.length} className="px-4 py-3 text-xs text-rose-300">{evaluationErrorMessage(query.error)}</td>}
+                {query?.isPending && <td colSpan={METRIC_COLUMNS.length} className="px-3.5 py-2.5 text-xs text-zinc-400" role="status">Loading evaluation…</td>}
+                {query?.isError && <td colSpan={METRIC_COLUMNS.length} className="px-3.5 py-2.5 text-xs text-red-300">{evaluationErrorMessage(query.error)}</td>}
                 {query?.isSuccess && !evaluated && (
-                  <td colSpan={METRIC_COLUMNS.length} className="px-4 py-3 text-xs text-slate-400">Not evaluated yet. No metric values exist for this run.</td>
+                  <td colSpan={METRIC_COLUMNS.length} className="px-3.5 py-2.5 text-xs text-zinc-400">Not evaluated yet. No metric values exist for this run.</td>
                 )}
                 {evaluated && METRIC_COLUMNS.map(({ name, label }) => (
-                  <td key={name} className="px-4 py-3 align-top"><MetricStateBadge record={metrics[name]} label={label} /></td>
+                  <td key={name} className="px-3 py-2.5 align-top tabular-nums">
+                    <MetricStateBadge record={metrics[name]} label={label} metricName={name} />
+                  </td>
                 ))}
-                <td className="whitespace-nowrap px-4 py-3 align-top">
+                <td className="whitespace-nowrap px-3.5 py-2.5 align-top">
                   {evaluated ? (
                     <button type="button" onClick={() => onSelect(run.id)} aria-expanded={selectedId === run.id}
                       aria-label={`${selectedId === run.id ? 'Hide' : 'View'} evaluation details for ${run.function_name} ${run.strategy} repeat ${run.repeat}`}
-                      className={buttonClass + ' text-indigo-300 hover:bg-slate-800'}>
+                      className={buttonClass + ' cursor-pointer border border-carbon-600 bg-carbon-800 text-zinc-200 hover:bg-carbon-700 hover:text-white'}>
                       {selectedId === run.id ? 'Hide details' : 'View details'}
                     </button>
                   ) : query?.isSuccess && (
                     <button type="button" onClick={() => onEvaluate(run)} disabled={evaluatingId !== null}
                       aria-label={`Evaluate run ${run.function_name} ${run.strategy} repeat ${run.repeat}`}
-                      className={buttonClass + ' border border-slate-700 text-slate-200 hover:bg-slate-800'}>
+                      className={buttonClass + ' cursor-pointer bg-zinc-100 text-zinc-950 hover:bg-white'}>
                       {evaluatingId === run.id ? 'Evaluating…' : 'Evaluate'}
                     </button>
                   )}
@@ -337,24 +346,24 @@ function EvaluationsDashboard({ projectId, session, onExpire, onRefresh }) {
   }
 
   return (
-    <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
+    <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-8">
       <ProjectPageHeader projectId={projectId} title="Evaluations"
-        description="Per-run quality metrics with their state, reason and tool provenance." />
+        description="Per-run quality metrics across all 10 SRS v1.2 Appendix D indicators with state, reason and tool provenance." />
       <SandboxNotice />
       <MetricStateLegend />
 
-      {runsQuery.isPending && <ListSkeleton label="Loading evaluations…" columns={6} className="rounded-xl border border-slate-800 bg-slate-900" />}
+      {runsQuery.isPending && <ListSkeleton label="Loading evaluations…" columns={6} className="rounded-lg border border-carbon-700 bg-carbon-850" />}
       {runsQuery.isError && (
-        <p role="alert" className="flex items-start gap-2 rounded-lg border border-rose-800/70 bg-rose-950/40 p-3 text-sm text-rose-200">
+        <p role="alert" className="flex items-start gap-2 rounded-lg border border-red-800 bg-red-950/40 p-3 text-sm text-red-200">
           <AlertCircle size={17} aria-hidden="true" className="mt-0.5 shrink-0" />
           {evaluationErrorMessage(runsQuery.error)}
         </p>
       )}
       {runsQuery.isSuccess && runs.length === 0 && (
-        <div className="rounded-xl border border-dashed border-slate-700 p-6 text-sm text-slate-300">
-          <p className="font-medium text-white">No generation runs yet.</p>
-          <p className="mt-1 text-slate-400">Evaluations are computed for generated test suites. Start a generation first.</p>
-          <Link to={`/projects/${encodeURIComponent(projectId)}/generation`} className="mt-3 inline-flex min-h-11 items-center text-indigo-300 hover:underline">
+        <div className="rounded-lg border border-dashed border-carbon-600 bg-carbon-850 p-6 text-sm text-zinc-300">
+          <p className="font-medium text-zinc-100">No generation runs yet.</p>
+          <p className="mt-1 text-zinc-400">Evaluations are computed for generated test suites. Start a generation first.</p>
+          <Link to={`/projects/${encodeURIComponent(projectId)}/generation`} className="mt-3 inline-flex min-h-9 items-center rounded-md bg-zinc-100 px-3 text-xs font-medium text-zinc-950 hover:bg-white">
             Go to generation
           </Link>
         </div>
@@ -363,17 +372,17 @@ function EvaluationsDashboard({ projectId, session, onExpire, onRefresh }) {
         <>
           <EvaluationSummary runs={runs} pageEvaluations={pageEvaluations} />
           <p aria-live="polite" role={feedback?.error ? 'alert' : 'status'}
-            className={`text-sm ${feedback?.error ? 'text-rose-300' : 'text-emerald-300'}`}>{feedback?.message ?? ''}</p>
+            className={`text-sm ${feedback?.error ? 'text-red-300' : 'text-emerald-300'}`}>{feedback?.message ?? ''}</p>
           <RunsTable runs={pageRuns} evaluationQueries={evaluationQueries} selectedId={selectedId}
             onSelect={(id) => setSelectedId((current) => (current === id ? null : id))}
             onEvaluate={evaluate} evaluatingId={evaluatingId} />
           {pageCount > 1 && (
-            <nav aria-label="Evaluation pages" className="flex items-center justify-between gap-3 text-sm text-slate-300">
+            <nav aria-label="Evaluation pages" className="flex items-center justify-between gap-3 text-xs text-zinc-300 tabular-nums">
               <button type="button" onClick={() => changePage(currentPage - 1)} disabled={currentPage === 0}
-                className={buttonClass + ' border border-slate-700 hover:bg-slate-800'}>Previous</button>
-              <span>Page {currentPage + 1} of {pageCount}</span>
+                className={buttonClass + ' cursor-pointer border border-carbon-600 bg-carbon-800 hover:bg-carbon-700'}>Previous</button>
+              <span className="font-mono">Page {currentPage + 1} of {pageCount}</span>
               <button type="button" onClick={() => changePage(currentPage + 1)} disabled={currentPage >= pageCount - 1}
-                className={buttonClass + ' border border-slate-700 hover:bg-slate-800'}>Next</button>
+                className={buttonClass + ' cursor-pointer border border-carbon-600 bg-carbon-800 hover:bg-carbon-700'}>Next</button>
             </nav>
           )}
           {selectedEvaluation && (

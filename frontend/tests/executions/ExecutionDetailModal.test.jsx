@@ -109,11 +109,69 @@ describe('ExecutionDetailModal component (UC-08 / UC-09)', () => {
     })
 
     expect(container.textContent).toContain('Pass Rate:')
-    expect(container.textContent).toContain('33.3%')
-    expect(container.textContent).toContain('(1/3)')
+    // SRS v1.2 Appendix D Runtime Pass Rate: Passed / (Passed + Failed + Error) * 100, excluding Skipped and Timeout -> 1 / (1 + 1) = 50.0%
+    expect(container.textContent).toContain('50.0%')
+    expect(container.textContent).toContain('(1/2)')
     expect(container.textContent).toContain('Executed Test Cases (3)')
     expect(container.textContent).toContain('Assertion Quality')
     expect(container.textContent).toContain('75.0%')
+  })
+
+  it('preserves MEASURED 0.0% syntax_validity distinctly from FAILED and includes ERROR cases in pass-rate denominator while excluding SKIPPED/TIMEOUT', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      Response.json({
+        project_id: 'proj-1',
+        run_id: 'run-zero-syntax',
+        execution_id: 'exec-zero-syntax',
+        evaluation_scope: 'execution',
+        snapshot_id: 'snap-z',
+        source_sha256: 'sha-z',
+        evaluated_at: '2026-12-01T12:00:00Z',
+        metric_records: [
+          { metric_name: 'syntax_validity', state: 'MEASURED', numeric_value: 0 },
+          { metric_name: 'line_coverage', state: 'N/A', numeric_value: null },
+        ],
+      }),
+    )
+
+    const mixedExecution = {
+      ...mockExecution,
+      id: 'exec-zero-syntax',
+      generation_run_id: 'run-zero-syntax',
+      status: 'COMPLETED',
+      cases: [
+        { id: 'c1', name: 'test_ok', status: 'PASSED', duration_ms: 5 },
+        { id: 'c2', name: 'test_fail', status: 'FAILED', duration_ms: 5 },
+        { id: 'c3', name: 'test_err', status: 'ERROR', duration_ms: 5, error: 'RuntimeError: boom' },
+        { id: 'c4', name: 'test_skip', status: 'SKIPPED', duration_ms: 0 },
+        { id: 'c5', name: 'test_to', status: 'TIMEOUT', duration_ms: 60000 },
+      ],
+    }
+
+    try {
+      await act(async () => {
+        root.render(
+          <ExecutionDetailModal
+            execution={mixedExecution}
+            projectId="proj-1"
+            session={{ accessToken: 'tok-z' }}
+            onClose={vi.fn()}
+          />,
+        )
+      })
+
+      await vi.waitFor(() => {
+        expect(container.querySelector('[data-testid="metric-syntax-validity"]')?.textContent).toBe('0.0%')
+      })
+      expect(container.querySelector('[data-testid="metric-syntax-validity"]').textContent).not.toBe('FAILED')
+      // Passed=1, Failed=1, Error=1 (Skipped=1, Timeout=1 excluded) -> 1 / 3 = 33.3%
+      expect(container.textContent).toContain('33.3%')
+      expect(container.textContent).toContain('(1/3)')
+      expect(container.textContent).toContain('Error (1)')
+      expect(container.textContent).toContain('Skipped (1)')
+    } finally {
+      fetchSpy.mockRestore()
+    }
   })
 
   it('filters test cases by status pills (Passed, Failed, Timeout)', async () => {

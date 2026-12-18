@@ -12,8 +12,8 @@ import { IntegrityCheckPanel } from './IntegrityCheckPanel'
 export const AUDIT_PAGE_SIZES = [25, 50, 100]
 const emptyFilters = { action: '', from: '', to: '' }
 
-const inputClass = 'min-h-11 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100 focus-visible:outline-2 focus-visible:outline-indigo-300'
-const buttonClass = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-lg px-4 text-sm font-medium focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-50'
+const inputClass = 'min-h-9 w-full rounded-md border border-carbon-600 bg-carbon-950 px-3 text-xs text-zinc-100 focus:border-zinc-400 focus:outline-none'
+const buttonClass = 'inline-flex min-h-9 items-center justify-center gap-2 rounded-md px-3.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-[#e4e4e7] disabled:opacity-50 cursor-pointer'
 
 function utc(value) {
   if (!value) return value
@@ -37,75 +37,79 @@ function AuditFilters({ initial, pageSize, onApply, onPageSize }) {
 
   return (
     <form onSubmit={submit} aria-label="Audit log filters" data-tour="audit-filters"
-      className="grid gap-3 rounded-xl border border-slate-800 bg-slate-900 p-4 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr_auto] lg:items-end">
+      className="grid gap-3 rounded-lg border border-carbon-700 bg-carbon-850 p-4 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr_auto] lg:items-end">
       <div className="space-y-1">
-        <label htmlFor="audit-action" className="text-xs font-medium text-slate-300">Action</label>
+        <label htmlFor="audit-action" className="text-xs font-medium text-zinc-400">Action</label>
         <select id="audit-action" value={draft.action} onChange={set('action')} className={inputClass}>
           <option value="">All actions</option>
           {AUDIT_ACTIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         </select>
       </div>
       <div className="space-y-1">
-        <label htmlFor="audit-from" className="text-xs font-medium text-slate-300">From (UTC date)</label>
+        <label htmlFor="audit-from" className="text-xs font-medium text-zinc-400">From (UTC date)</label>
         <input id="audit-from" type="date" value={draft.from} onChange={set('from')} className={inputClass} />
       </div>
       <div className="space-y-1">
-        <label htmlFor="audit-to" className="text-xs font-medium text-slate-300">To (UTC date)</label>
+        <label htmlFor="audit-to" className="text-xs font-medium text-zinc-400">To (UTC date)</label>
         <input id="audit-to" type="date" value={draft.to} onChange={set('to')} className={inputClass}
           aria-invalid={invalidRange} aria-describedby={invalidRange ? 'audit-range-error' : undefined} />
       </div>
       <div className="space-y-1">
-        <label htmlFor="audit-page-size" className="text-xs font-medium text-slate-300">Rows per page</label>
-        <select id="audit-page-size" value={pageSize} onChange={(event) => onPageSize(Number(event.target.value))} className={inputClass}>
+        <label htmlFor="audit-page-size" className="text-xs font-medium text-zinc-400">Rows per page</label>
+        <select id="audit-page-size" value={pageSize} onChange={(event) => onPageSize(Number(event.target.value))} className={inputClass + ' tabular-nums'}>
           {AUDIT_PAGE_SIZES.map((size) => <option key={size} value={size}>{size}</option>)}
         </select>
       </div>
       <div className="flex gap-2">
-        <button type="submit" disabled={invalidRange} className={buttonClass + ' bg-indigo-600 text-white hover:bg-indigo-500'}>Apply</button>
-        <button type="button" onClick={reset} className={buttonClass + ' border border-slate-700 text-slate-200 hover:bg-slate-800'}>Reset</button>
+        <button type="submit" disabled={invalidRange} className={buttonClass + ' bg-zinc-100 text-zinc-950 hover:bg-white'}>Apply</button>
+        <button type="button" onClick={reset} className={buttonClass + ' border border-carbon-600 bg-carbon-800 text-zinc-200 hover:bg-carbon-700 hover:text-white'}>Reset</button>
       </div>
-      {invalidRange && <p id="audit-range-error" role="alert" className="text-xs text-rose-300 sm:col-span-2 lg:col-span-5">The start date must be on or before the end date.</p>}
+      {invalidRange && <p id="audit-range-error" role="alert" className="text-xs text-red-300 sm:col-span-2 lg:col-span-5">The start date must be on or before the end date.</p>}
     </form>
   )
 }
 
 function AuditTable({ events }) {
   return (
-    <div data-tour="audit-table" className="overflow-x-auto rounded-xl border border-slate-800">
-      <table className="w-full min-w-[44rem] text-left text-sm">
+    <div data-tour="audit-table" className="overflow-x-auto rounded-lg border border-carbon-700 bg-carbon-850">
+      <table className="w-full min-w-[44rem] text-left text-xs">
         <caption className="sr-only">Audit events, newest first</caption>
-        <thead className="bg-slate-900 text-xs text-slate-400">
+        <thead className="border-b border-carbon-700 bg-carbon-900 text-xs text-zinc-400">
           <tr>
-            <th scope="col" className="px-4 py-3 font-medium">Action</th>
-            <th scope="col" className="px-4 py-3 font-medium">Resource</th>
-            <th scope="col" className="px-4 py-3 font-medium">Time</th>
-            <th scope="col" className="px-4 py-3 font-medium">Result</th>
+            <th scope="col" className="px-4 py-2.5 font-medium">Action</th>
+            <th scope="col" className="px-4 py-2.5 font-medium">Resource</th>
+            <th scope="col" className="px-4 py-2.5 font-medium">Time</th>
+            <th scope="col" className="px-4 py-2.5 font-medium">Result</th>
           </tr>
         </thead>
-        <tbody className="divide-y divide-slate-800">
+        <tbody className="divide-y divide-carbon-700/80">
           {events.map((event) => {
             const result = actionResult(event.action)
             const kind = resourceKind(event.action)
             return (
-              <tr key={event.id}>
-                <th scope="row" className="px-4 py-3 font-normal">
-                  <span className="block text-slate-100">{actionLabel(event.action)}</span>
-                  <span className="block font-mono text-xs text-slate-500">{event.action}</span>
+              <tr key={event.id} className="hover:bg-carbon-800/50">
+                <th scope="row" className="px-4 py-2.5 font-normal">
+                  <span className="block font-medium text-zinc-100">{actionLabel(event.action)}</span>
+                  <span className="block font-mono text-[11px] text-zinc-500">{event.action}</span>
                 </th>
-                <td className="px-4 py-3 text-xs">
+                <td className="px-4 py-2.5 text-xs">
                   {event.resource_id ? (
                     kind === 'Project' ? (
-                      <Link to={`/projects/${encodeURIComponent(event.resource_id)}`} className="font-mono text-indigo-300 hover:underline [overflow-wrap:anywhere]">
+                      <Link to={`/projects/${encodeURIComponent(event.resource_id)}`} className="font-mono text-zinc-200 underline decoration-carbon-600 hover:text-white [overflow-wrap:anywhere]">
                         Project {event.resource_id}
                       </Link>
-                    ) : <span className="font-mono text-slate-300 [overflow-wrap:anywhere]">{event.resource_id}</span>
-                  ) : <span className="text-slate-500">No resource recorded</span>}
+                    ) : <span className="font-mono text-zinc-300 [overflow-wrap:anywhere]">{event.resource_id}</span>
+                  ) : <span className="italic text-zinc-500">No resource recorded</span>}
                 </td>
-                <td className="whitespace-nowrap px-4 py-3 text-xs text-slate-300">
+                <td className="whitespace-nowrap px-4 py-2.5 font-mono text-xs text-zinc-300 tabular-nums">
                   <time dateTime={utc(event.created_at)}>{formatDate(utc(event.created_at))}</time>
                 </td>
-                <td className="px-4 py-3 text-xs">
-                  <span className={`inline-flex rounded border px-2 py-0.5 ${result === 'Failure' ? 'border-rose-800 bg-rose-950/60 text-rose-300' : 'border-emerald-800 bg-emerald-950/50 text-emerald-300'}`}>
+                <td className="px-4 py-2.5 text-xs">
+                  <span className={`inline-flex rounded border px-2 py-0.5 font-mono text-[11px] ${
+                    result === 'Failure'
+                      ? 'border-red-800 bg-red-950 text-red-200'
+                      : 'border-emerald-800 bg-emerald-950/70 text-emerald-200'
+                  }`}>
                     {result}
                   </span>
                 </td>
@@ -214,10 +218,10 @@ export function AuditLogPage({ session: sessionProp, onExpire: onExpireProp, onR
   const filtered = Boolean(filters.action || filters.from || filters.to)
 
   return (
-    <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-9">
+    <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-8">
       <header className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight text-white">Audit log</h1>
-        <p className="text-sm text-slate-400">
+        <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">Audit log</h1>
+        <p className="text-sm text-zinc-400">
           Security and data events for your account, newest first. Entries hold only the action, the affected resource ID and the time; no names, content or secrets are stored.
         </p>
       </header>
@@ -229,26 +233,26 @@ export function AuditLogPage({ session: sessionProp, onExpire: onExpireProp, onR
       <div aria-live="polite" className="sr-only">
         {query.isSuccess && !query.isFetching ? `${events.length} audit events shown, page ${page + 1}.` : ''}
       </div>
-      {query.isPending && <ListSkeleton label="Loading audit events…" columns={4} className="rounded-xl border border-slate-800 bg-slate-900" />}
+      {query.isPending && <ListSkeleton label="Loading audit events…" columns={4} className="rounded-lg border border-carbon-700 bg-carbon-850" />}
       {query.isError && (
-        <p role="alert" className="flex items-start gap-2 rounded-lg border border-rose-800/70 bg-rose-950/40 p-3 text-sm text-rose-200">
+        <p role="alert" className="flex items-start gap-2 rounded-lg border border-red-800 bg-red-950/40 p-3 text-sm text-red-200">
           <AlertCircle size={17} aria-hidden="true" className="mt-0.5 shrink-0" />
           {auditErrorMessage(query.error)}
         </p>
       )}
       {query.isSuccess && events.length === 0 && (
-        <p className="rounded-xl border border-dashed border-slate-700 p-6 text-sm text-slate-300">
+        <p className="rounded-lg border border-dashed border-carbon-600 bg-carbon-850 p-6 text-sm text-zinc-300">
           {filtered ? 'No audit events match these filters.' : page > 0 ? 'No more audit events.' : 'No audit events recorded yet.'}
         </p>
       )}
       {query.isSuccess && events.length > 0 && <AuditTable events={events} />}
       {query.isSuccess && (page > 0 || hasNext) && (
-        <nav aria-label="Audit log pages" className="flex items-center justify-between gap-3 text-sm text-slate-300">
+        <nav aria-label="Audit log pages" className="flex items-center justify-between gap-3 text-xs text-zinc-300 tabular-nums">
           <button type="button" onClick={() => setPage((p) => Math.max(0, p - 1))} disabled={page === 0 || query.isFetching}
-            className={buttonClass + ' border border-slate-700 hover:bg-slate-800'}>Previous</button>
-          <span>Page {page + 1}</span>
+            className={buttonClass + ' border border-carbon-600 bg-carbon-800 hover:bg-carbon-700'}>Previous</button>
+          <span className="font-mono">Page {page + 1}</span>
           <button type="button" onClick={() => setPage((p) => p + 1)} disabled={!hasNext || query.isFetching}
-            className={buttonClass + ' border border-slate-700 hover:bg-slate-800'}>Next</button>
+            className={buttonClass + ' border border-carbon-600 bg-carbon-800 hover:bg-carbon-700'}>Next</button>
         </nav>
       )}
 

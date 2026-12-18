@@ -6,7 +6,7 @@ import { GROUP_STATUS_META } from './report-metrics'
  * (COMPARABLE / INCOMPARABLE / INSUFFICIENT_EVIDENCE), with the server's reasons. Never names a winner.
  */
 export function StrategyComparabilityNotice({ group }) {
-  const meta = GROUP_STATUS_META[group.status] ?? { description: '', className: 'border-slate-700 bg-slate-800 text-slate-200' }
+  const meta = GROUP_STATUS_META[group.status] ?? { description: '', className: 'border-carbon-600 bg-carbon-800 text-zinc-200' }
   const withSamples = group.strategies_with_valid_samples ?? []
   return (
     <div data-testid="comparability-notice" data-status={group.status} className={`rounded-lg border p-3 text-xs ${meta.className}`}>
@@ -22,7 +22,7 @@ export function StrategyComparabilityNotice({ group }) {
           {group.reasons.map((reason) => <li key={reason}>{reason}</li>)}
         </ul>
       )}
-      <p className="mt-2 opacity-80">
+      <p className="mt-2 font-mono text-[11px] opacity-80 tabular-nums">
         Strategies with valid samples: {withSamples.length ? withSamples.join(', ') : 'none'}
         {' · '}Measurement condition sets: {group.condition_keys?.length ?? 0}
       </p>

@@ -214,7 +214,9 @@ describe('Quality Evaluation & Visualization Components (UC-10)', () => {
         eqBtn.click()
       })
 
-      expect(container.textContent).toContain('Mutation Score (%) = [Killed Mutants / (Total Mutants - Equivalent Mutants)] × 100')
+      expect(container.textContent).toContain('Mutation Score (%) = [Killed / (Killed + Survived)] × 100')
+      // Viable pool strictly excludes Timeout (2 Killed + 1 Survived = 3 viable mutants)
+      expect(container.textContent).toContain('3 mutants')
     })
 
     it('filters mutants by status pills (All, Killed, Survived, Timeout)', async () => {
