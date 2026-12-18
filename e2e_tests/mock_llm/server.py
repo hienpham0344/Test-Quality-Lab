@@ -121,6 +121,21 @@ class MockLLMHandler(BaseHTTPRequestHandler):
         ]
         prompt_text = "\n".join(prompt_parts)
 
+        if "[MOCK:HTTP_400]" in prompt_text:
+            self._send_json(
+                400,
+                {
+                    "error": {
+                        "message": "Invalid upstream request (mock)",
+                        "type": "invalid_request_error",
+                    }
+                },
+            )
+            return
+
+        if "[MOCK:TIMEOUT]" in prompt_text:
+            time.sleep(2.5)
+
         if "[MOCK:HTTP_429]" in prompt_text:
             self._send_json(
                 429,

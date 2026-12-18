@@ -12,6 +12,15 @@ export const DEFAULT_SYSTEM_TEMPLATE =
   'You are a concise Python pytest generator. Output only valid Python pytest code.';
 export const DEFAULT_USER_TEMPLATE =
   'Target: {function_name}\nSignature: {function_signature}\nCode:\n{function_code}\nCases:\n{csv_cases}\n';
+export const DEFAULT_SCHEMA_VERSION = 'pytest-module/v1';
+export const DEFAULT_OUTPUT_SCHEMA = Object.freeze({
+  type: 'object',
+  properties: {
+    test_module: { type: 'string', minLength: 1 },
+  },
+  required: ['test_module'],
+  additionalProperties: false,
+});
 
 export function uniqueEmail(prefix = 'e2e') {
   const rand = crypto.randomBytes(4).toString('hex');
@@ -350,6 +359,8 @@ export async function approvePrompts(
     systemTemplate = DEFAULT_SYSTEM_TEMPLATE,
     userTemplate = DEFAULT_USER_TEMPLATE,
     notes = 'e2e',
+    schemaVersion = DEFAULT_SCHEMA_VERSION,
+    outputSchema = DEFAULT_OUTPUT_SCHEMA,
   } = {},
 ) {
   const approved = [];
@@ -358,6 +369,9 @@ export async function approvePrompts(
       method: 'POST',
       token,
       body: {
+        origin: 'USER_CUSTOM',
+        schema_version: schemaVersion,
+        output_schema: outputSchema,
         system_template: systemTemplate,
         user_template: userTemplate,
         notes,
@@ -468,15 +482,20 @@ export async function triggerExecutionAndWait(
     timeoutMs = 30_000,
   } = {},
 ) {
+  const execBody = {
+    suite_name: suiteName,
+    generation_run_id: generationRunId,
+  };
+  if (sourceId !== null && sourceId !== undefined) {
+    execBody.source_id = sourceId;
+  }
+  if (datasetId !== null && datasetId !== undefined) {
+    execBody.dataset_id = datasetId;
+  }
   const { data: created } = await apiRequest(`/projects/${projectId}/executions`, {
     method: 'POST',
     token,
-    body: {
-      suite_name: suiteName,
-      generation_run_id: generationRunId,
-      source_id: sourceId,
-      dataset_id: datasetId,
-    },
+    body: execBody,
     expectedStatus: 201,
   });
   const deadline = Date.now() + timeoutMs;
@@ -496,10 +515,16 @@ export async function triggerExecutionAndWait(
 }
 
 export async function evaluateRun(token, projectId, runId, payload = {}) {
+  const body = {};
+  if (payload && payload.execution_id) {
+    body.execution_id = payload.execution_id;
+  } else if (payload && payload.executionId) {
+    body.execution_id = payload.executionId;
+  }
   const { data } = await apiRequest(`/projects/${projectId}/evaluations/runs/${runId}/evaluate`, {
     method: 'POST',
     token,
-    body: payload,
+    body,
     expectedStatus: 200,
   });
   return data;

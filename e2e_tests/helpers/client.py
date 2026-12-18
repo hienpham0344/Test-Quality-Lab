@@ -25,6 +25,13 @@ DEFAULT_USER_TEMPLATE = (
     "Code:\n{function_code}\n"
     "Cases:\n{csv_cases}\n"
 )
+DEFAULT_SCHEMA_VERSION = "pytest-module/v1"
+DEFAULT_OUTPUT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"test_module": {"type": "string", "minLength": 1}},
+    "required": ["test_module"],
+    "additionalProperties": False,
+}
 
 
 def unique_email(prefix: str = "e2e") -> str:
@@ -423,11 +430,16 @@ class E2EClient:
         system_template: str = DEFAULT_SYSTEM_TEMPLATE,
         user_template: str = DEFAULT_USER_TEMPLATE,
         notes: str = "e2e",
+        schema_version: str = DEFAULT_SCHEMA_VERSION,
+        output_schema: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         return self.request(
             "POST",
             f"/api/v1/projects/{project_id}/prompts/{strategy}/versions",
             json={
+                "origin": "USER_CUSTOM",
+                "schema_version": schema_version,
+                "output_schema": output_schema or dict(DEFAULT_OUTPUT_SCHEMA),
                 "system_template": system_template,
                 "user_template": user_template,
                 "notes": notes,
@@ -452,6 +464,8 @@ class E2EClient:
         system_template: str = DEFAULT_SYSTEM_TEMPLATE,
         user_template: str = DEFAULT_USER_TEMPLATE,
         notes: str = "e2e",
+        schema_version: str = DEFAULT_SCHEMA_VERSION,
+        output_schema: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         approved: list[dict[str, Any]] = []
         for strategy in strategies:
@@ -461,6 +475,8 @@ class E2EClient:
                 system_template=system_template,
                 user_template=user_template,
                 notes=notes,
+                schema_version=schema_version,
+                output_schema=output_schema,
             )
             approved.append(self.approve_prompt_version(project_id, strategy, ver["version"]))
         return approved
@@ -473,6 +489,9 @@ class E2EClient:
         items = strategies_payload or [
             {
                 "strategy": s,
+                "origin": "USER_CUSTOM",
+                "schema_version": DEFAULT_SCHEMA_VERSION,
+                "output_schema": dict(DEFAULT_OUTPUT_SCHEMA),
                 "system_template": DEFAULT_SYSTEM_TEMPLATE,
                 "user_template": DEFAULT_USER_TEMPLATE,
                 "review_notes": f"e2e {s}",
@@ -622,9 +641,11 @@ class E2EClient:
         payload: dict[str, Any] = {
             "suite_name": suite_name,
             "generation_run_id": generation_run_id,
-            "source_id": source_id,
-            "dataset_id": dataset_id,
         }
+        if source_id is not None:
+            payload["source_id"] = source_id
+        if dataset_id is not None:
+            payload["dataset_id"] = dataset_id
         return self.request(
             "POST",
             f"/api/v1/projects/{project_id}/executions",
@@ -679,12 +700,21 @@ class E2EClient:
     # --- Evaluation ---
 
     def evaluate_run(
-        self, project_id: str, run_id: str, payload: dict[str, Any] | None = None
+        self,
+        project_id: str,
+        run_id: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        execution_id: str | None = None,
     ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        eff_exec_id = execution_id or (payload.get("execution_id") if payload else None)
+        if eff_exec_id is not None:
+            body["execution_id"] = eff_exec_id
         return self.request(
             "POST",
             f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}/evaluate",
-            json=payload if payload is not None else {},
+            json=body,
             expected_status=200,
         ).json()
 

@@ -102,11 +102,12 @@ def test_full_pipeline_generation_execution_evaluation_reporting_and_worker_clea
     assert execution["status"] == "BLOCKED"
     assert (execution.get("error") or {}).get("code") == "SANDBOX_DISABLED"
 
-    # 6. Evaluate run and verify metric states (MEASURED vs N/A)
+    # 6. Evaluate run and verify metric states (MEASURED static validity vs N/A under SANDBOX_DISABLED)
     evaluation = client.evaluate_run(project_id, run["id"])
     records_by_name = {rec["metric_name"]: rec for rec in evaluation["metric_records"]}
+    assert records_by_name["structural_validity"]["state"] == "MEASURED"
     assert records_by_name["syntax_validity"]["state"] == "MEASURED"
-    assert records_by_name["assertion_quality"]["state"] == "MEASURED"
+    assert records_by_name["assertion_quality"]["state"] == "N/A"
     assert records_by_name["line_coverage"]["state"] == "N/A"
     assert records_by_name["mutation_score"]["state"] == "N/A"
 

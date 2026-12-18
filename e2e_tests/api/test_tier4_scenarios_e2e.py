@@ -189,31 +189,23 @@ def test_t4_s1_full_handover_pipeline_mailpit_to_csv_export(
         assert execution["source_sha256"] == snap1["source_sha256"]
         assert execution["dataset_sha256"] == snap1["dataset_sha256"]
 
-        # Evaluate older L1 with numeric 0.0 coverage/mutation, L2 with default N/A
+        # Evaluate older L1 with numeric 0.0 assertion_quality via TRIVIAL rubric review,
+        # and L2 with default N/A under SANDBOX_DISABLED
+        init_l1_eval = user_client.evaluate_run(
+            project_id,
+            older_l1["id"],
+            {"execution_id": execution["id"]},
+        )
+        l1_aids = [a["id"] for a in init_l1_eval["assertion_details"]["assertions"]]
+        user_client.upsert_assertion_reviews(
+            project_id,
+            older_l1["id"],
+            [{"assertion_id": aid, "rubric_label": "TRIVIAL"} for aid in l1_aids],
+        )
         user_client.evaluate_run(
             project_id,
             older_l1["id"],
-            {
-                "execution_id": execution["id"],
-                "coverage_trace": {
-                    "covered_lines": 0,
-                    "total_lines": 4,
-                    "runner_status": "COMPLETED",
-                    "verified": True,
-                },
-                "mutation_report": {
-                    "runner_status": "COMPLETED",
-                    "verified": True,
-                    "mutants": [
-                        {
-                            "line": 2,
-                            "original": "a + b",
-                            "mutated": "a - b",
-                            "status": "SURVIVED",
-                        }
-                    ],
-                },
-            },
+            {"execution_id": execution["id"]},
         )
         user_client.evaluate_run(project_id, older_l2["id"], {})
 
@@ -236,10 +228,10 @@ def test_t4_s1_full_handover_pipeline_mailpit_to_csv_export(
         _, runs_csv_rows = parse_csv(runs_csv_text)
         row_l1 = next(r for r in runs_csv_rows if r["run_id"] == older_l1["id"])
         row_l2 = next(r for r in runs_csv_rows if r["run_id"] == older_l2["id"])
-        assert float(row_l1["line_coverage"]) == 0.0
-        assert float(row_l1["mutation_score"]) == 0.0
+        assert float(row_l1["assertion_quality"]) == 0.0
+        assert row_l2["assertion_quality"] == "N/A"
+        assert row_l1["line_coverage"] == "N/A"
         assert row_l2["line_coverage"] == "N/A"
-        assert row_l2["mutation_score"] == "N/A"
 
         comp_headers, comp_rows = parse_csv(comp_csv_text)
         assert "strategy" in comp_headers
