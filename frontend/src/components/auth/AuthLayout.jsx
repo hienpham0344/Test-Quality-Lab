@@ -9,7 +9,7 @@ export function AuthLayout({ title, description, children }) {
     <main className="min-h-screen bg-slate-950 px-4 py-8 text-slate-100 sm:px-8 sm:py-12">
       <div className="mx-auto max-w-md">
         <Link to="/" className={'mb-4 inline-flex sm:mb-6 min-h-11 items-center gap-3 ' + authLink}>
-          <FlaskConical aria-hidden="true" size={24} /> Test Quality Lab
+          <FlaskConical aria-hidden="true" size={24} /> LLM Test Quality Lab
         </Link>
         <section aria-labelledby="auth-title" className="flex flex-col gap-4 rounded-2xl border border-slate-700 bg-slate-900 p-5 sm:p-8">
           <header className="mb-2 space-y-2">

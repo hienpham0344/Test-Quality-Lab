@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from app.core.clock import utcnow
 from app.core.config import Settings, get_settings
 from app.core.exceptions import AppError, ErrorCode
-from app.core.logging import REDACTED, redact_secrets
+from app.core.logging import redact_secrets, redact_value
 from app.core.security import CredentialVault, get_credential_vault
 from app.core.srs_contracts import DispatchState
 from app.infrastructure.llm import (
@@ -68,7 +68,7 @@ from app.modules.prompts.protocol import protocol_key, require_consistent_protoc
 from app.modules.prompts.renderer import normalize_newlines, scrub_text
 
 RETRY_AFTER_DEFAULT_SECONDS = 5.0
-RETRY_AFTER_MAX_SECONDS = 300.0
+RETRY_AFTER_MAX_SECONDS = 3600.0
 BROKER_ENQUEUE_FAILED = "BROKER_ENQUEUE_FAILED"
 
 # SQLite ignores FOR UPDATE, including in shared-connection test databases.
@@ -104,29 +104,7 @@ def _iso_utc(dt: datetime) -> str:
 
 
 def _scrub(value: Any, secrets: Sequence[str] = ()) -> Any:
-    if isinstance(value, str):
-        return scrub_text(value, secrets)
-    if isinstance(value, (list, tuple)):
-        return [_scrub(v, secrets) for v in value]
-    if isinstance(value, dict):
-        sensitive = {
-            "authorization",
-            "x-goog-api-key",
-            "api_key",
-            "apikey",
-            "password",
-            "secret",
-            "token",
-            "access_token",
-            "refresh_token",
-        }
-        return {
-            scrub_text(str(k), secrets): REDACTED
-            if str(k).lower() in sensitive
-            else _scrub(v, secrets)
-            for k, v in value.items()
-        }
-    return value
+    return redact_value(value, secrets)
 
 
 def _attempt_output(attempt: GenerationAttempt) -> GenerationAttemptOutput:
@@ -682,13 +660,17 @@ class GenerationExecutionService:
         plan: ExperimentSnapshotRun,
         snapshot: ExperimentSnapshot,
         protocol_error: AppError | None,
-        cooldown_key: str,
     ) -> _Outcome:
         result = _Outcome()
         secrets: list[str] = []
         try:
             if protocol_error:
                 raise protocol_error
+            project_id = snapshot.project_id
+            provider = plan.provider
+            credential = self.ai_service.get_credential_metadata(owner_id, project_id, provider)
+            version = (credential.id, credential.updated_at)
+            cooldown_key = self.cooldown.key(credential.id, provider, plan.model)
             remaining = self.cooldown.remaining(cooldown_key)
             if remaining:
                 result.error = RunErrorClass(
@@ -736,7 +718,10 @@ class GenerationExecutionService:
                 return result
             self.repo.commit()
 
-            # No ORM attributes are read between committing SENDING and the external call.
+            current = self.ai_service.get_credential_metadata(owner_id, project_id, provider)
+            if (current.id, current.updated_at) != version:
+                raise AppError(ErrorCode.CREDENTIAL_MISSING, "Provider credential changed")
+            self.repo.commit()
             result.state = DispatchState.UNKNOWN
             response = adapter.generate(request, api_key)
             result.received = utcnow()
@@ -764,7 +749,9 @@ class GenerationExecutionService:
                 },
                 secrets,
             )
-            check = check_generated_output(result.raw, plan.function_name)
+            check = check_generated_output(
+                result.raw, plan.function_name, snapshot.frozen_prompts[plan.strategy]["output_schema"]
+            )
             result.validation = _scrub(check.to_json(), secrets)
             result.parsed = check.parsed_code
             if not check.eligible:
@@ -790,6 +777,8 @@ class GenerationExecutionService:
                 if isinstance(exc, PromptSecretDetected)
                 else classify_run_error(exc)
             )
+            if result.state == DispatchState.UNKNOWN and error.pauses_provider:
+                self.cooldown.pause(cooldown_key, error.retry_after)
             if result.state == DispatchState.UNKNOWN:
                 if isinstance(exc, AppError) and exc.code in (
                     ErrorCode.CREDENTIAL_MISSING,
@@ -802,13 +791,12 @@ class GenerationExecutionService:
                     and not (isinstance(exc.__cause__, httpx.TransportError) or error.is_timeout)
                 ):
                     result.state = DispatchState.SENT
-                    result.received = utcnow()
                     result.metadata = _scrub({
                         "provider": plan.provider,
                         "model_requested": plan.model,
                         "http_status": exc.status_code if isinstance(exc,ProviderHTTPError) else None,
                         "retry_after_seconds": error.retry_after,
-                        "received_at": _iso_utc(result.received),
+                        "http_received_at": _iso_utc(utcnow()),
                     }, secrets)
             if (
                 result.state == DispatchState.NOT_SENT
@@ -849,7 +837,7 @@ class GenerationExecutionService:
             if (
                 run.provider != failed.provider
                 or run.status != GenerationRunStatus.QUEUED
-                or (external and run.model != failed.model)
+                or run.model != failed.model
             ):
                 continue
             if self.repo.transition_run(
@@ -991,11 +979,10 @@ class GenerationExecutionService:
             self._verify_protocol(snapshot)
         except AppError as exc:
             protocol_error = exc
-        paused_providers: set[str] = set()
         paused_models: set[tuple[str, str]] = set()
         for run_id, plan_id in queued:
             plan = plans[plan_id]
-            if plan.provider in paused_providers or (plan.provider, plan.model) in paused_models:
+            if (plan.provider, plan.model) in paused_models:
                 continue
             attempt = self.repo.prepare_attempt(job_id, run_id, utcnow())
             if attempt is None:
@@ -1003,9 +990,8 @@ class GenerationExecutionService:
                 continue
             attempt_id, attempt_no = attempt.id, attempt.attempt_no
             self.repo.commit()
-            key = self.cooldown.key(owner_id, plan.provider, plan.model)
             result = self._dispatch(
-                owner_id, job_id, run_id, attempt_id, plan, snapshot, protocol_error, key
+                owner_id, job_id, run_id, attempt_id, plan, snapshot, protocol_error
             )
             error = result.error
             if (
@@ -1014,8 +1000,7 @@ class GenerationExecutionService:
                 and error.code != RunErrorCode.PROVIDER_PAUSED
                 and (not error.retryable or attempt_no >= self.max_attempts)
             ):
-                self.cooldown.pause(key, error.retry_after)
-                paused_providers.add(plan.provider)
+                paused_models.add((plan.provider, plan.model))
             if error and error.code == RunErrorCode.PROVIDER_PAUSED:
                 paused_models.add((plan.provider, plan.model))
             self._finish(job_id, run_id, attempt_id, result)

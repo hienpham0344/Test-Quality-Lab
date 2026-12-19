@@ -98,8 +98,11 @@ def _strict_json(value: str):
     return parsed
 
 
-def _snapshot_hash(rows: list[dict], selected: list[int], source_id: uuid.UUID | None, revision: int | None) -> str:
+def _snapshot_hash(rows: list[dict], selected: list[int], source_id: uuid.UUID | None, revision: int | None,
+                   *, original_sha256: str | None = None, mapping: dict | None = None) -> str:
     payload = {"rows": rows, "selected": selected, "source_id": str(source_id) if source_id else None, "revision": revision}
+    if original_sha256 is not None:
+        payload.update(original_sha256=original_sha256, mapping=mapping)
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
@@ -112,7 +115,7 @@ def validate_rows(input_rows: list[dict], *, reference_code: str | None = None, 
     reference_checked = False
     for raw in input_rows:
         number = raw["row_number"]
-        reasons: list[str] = []
+        reasons: list[str] = [raw["csv_error"]] if raw.get("csv_error") else []
         function_name = raw.get("function_name")
         task_id = raw.get("task_id")
         code = raw.get("python_source")
@@ -227,6 +230,9 @@ def validate_rows(input_rows: list[dict], *, reference_code: str | None = None, 
             "input_data": input_data,
             "status": status,
             "reasons": reasons if reasons else (["Reference source is required"] if not source else []),
+            "has_embedded_source": bool(code),
+            "source_origin": "embedded" if code else ("reference" if reference_code else None),
+            "embedded_source_preview": code[:500] if code else None,
             "source_sha256": source_sha256 if status == "valid" else None,
             "runtime_status": "N/A",
             "runtime_reason": "Row is invalid" if reasons else "Untrusted execution is disabled" if source else "Reference source is required",
@@ -284,6 +290,8 @@ class DatasetService:
         if any(type(number) is not int or number < 2 for number in numbers) or len(numbers) != len(set(numbers)):
             raise ValueError("row_number must be a unique integer >= 2")
         allowed = CANONICAL_FIELDS | {"row_number"}
+        if raw is not None:
+            allowed |= {"csv_error"}
         if any(set(row) - allowed for row in rows):
             raise ValueError("Unknown CSV row field")
         _assert_valid_utf8_tree(rows, max_depth=MAX_JSON_NESTING_DEPTH + 2)
@@ -291,11 +299,13 @@ class DatasetService:
         _assert_valid_utf8_tree(normalized, max_depth=MAX_JSON_NESTING_DEPTH + 2)
         validated = validate_rows(normalized)
         _assert_utf8_json_serializable(validated)
-        sha256 = _snapshot_hash(normalized, [], None, None)
+        original_sha256 = hashlib.sha256(raw).hexdigest() if raw is not None else None
+        sha256 = _snapshot_hash(normalized, [], None, None,
+                                original_sha256=original_sha256, mapping=mapping)
         now = utcnow()
         dataset = Dataset(
             id=uuid.uuid4(), project_id=project_id, current_revision=1, created_at=now, updated_at=now,
-            original_sha256=hashlib.sha256(raw).hexdigest() if raw is not None else None,
+            original_sha256=original_sha256,
             original_csv=raw if raw is not None and len(raw) <= MAX_STORED_CSV_BYTES else None,
         )
         version = DatasetVersion(
@@ -323,7 +333,10 @@ class DatasetService:
         _assert_utf8_json_serializable(next_rows)
         _assert_utf8_json_serializable(previous.input_rows)
         next_revision = dataset.current_revision + 1
-        sha256 = _snapshot_hash(previous.input_rows, next_selected, next_source_id, next_source_revision)
+        sha256 = _snapshot_hash(
+            previous.input_rows, next_selected, next_source_id, next_source_revision,
+            original_sha256=dataset.original_sha256, mapping=previous.mapping,
+        )
         dataset.current_revision = next_revision
         dataset.updated_at = now
         version = DatasetVersion(

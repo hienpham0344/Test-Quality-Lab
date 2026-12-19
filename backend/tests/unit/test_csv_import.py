@@ -72,8 +72,6 @@ def test_invalid_encoding_and_nul_are_rejected(data):
     (b'"unclosed\n', "headers"),
     (b'name,note\nf,"unclosed\n', "rows.2"),
     (b'name,note\nf,"closed"garbage\n', "rows.2"),
-    (b"name,note\nf\n", "rows.2"),
-    (b"name,note\nf,x,extra\n", "rows.2"),
 ])
 def test_structurally_invalid_csv_has_field_errors(data, field):
     with pytest.raises(AppError) as error:
@@ -179,3 +177,10 @@ def test_ambiguous_mapped_header_identifies_affected_field():
         parse_csv(b"Fn, fn \nf,g\n", mapping={"function_name": "FN"})
     assert error.value.code == ErrorCode.INPUT_INVALID
     assert set(error.value.fields) == {"headers", "mapping.function_name"}
+
+def test_inconsistent_width_is_a_row_error_with_physical_line():
+    rows = map_rows(parse_csv(b"name,note\nf\ng,ok\nh,x,extra\n"), {"function_name": "name"})
+    assert [(r["row_number"], r.get("csv_error")) for r in rows] == [
+        (2, "CSV row must contain 2 columns, got 1"), (3, None),
+        (4, "CSV row must contain 2 columns, got 3"),
+    ]

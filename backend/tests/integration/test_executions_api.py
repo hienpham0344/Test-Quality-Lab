@@ -5,6 +5,7 @@ launcher that returns canned runner output; no generated code is executed."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Callable
 from datetime import timedelta
@@ -62,7 +63,7 @@ def _eligible_run(api, content: str = GOOD_TEST, request_id: str = "req-exec") -
     with Session(api["engine"]) as db:
         GenerationExecutionService(
             db, vault=api["vault"], settings=api["settings"],
-            registry=MockLLMAdapter.build_registry(MockLLMAdapter(ProviderId.GROQ, steps=[MockSuccess(content=content)])),
+            registry=MockLLMAdapter.build_registry(MockLLMAdapter(ProviderId.GROQ, steps=[MockSuccess(content=json.dumps({"test_module": content}))])),
         ).execute_job(job_id)
         run = db.scalars(select(GenerationRun).where(GenerationRun.job_id == job_id)).one()
         db.expunge(run)

@@ -54,6 +54,9 @@ describe('Sprint 2 FE2: dataset results and row selection (#68)', () => {
           status: 'valid',
           reasons: [],
           source_sha256: 'hash-code-123',
+          source_origin: 'embedded',
+          embedded_source_preview: 'def valid_func(): pass',
+          runtime_reason: 'SANDBOX_DISABLED',
           runtime_status: 'N/A',
           execution_enabled: false,
         },
@@ -61,7 +64,7 @@ describe('Sprint 2 FE2: dataset results and row selection (#68)', () => {
           row_number: 3,
           task_id: 'P02',
           function_name: 'preview_func',
-          expected_output: 'ok',
+          expected_output: null,
           expected_output_provenance: 'csv',
           status: 'preview_only',
           reasons: ['Reference source is required'],
@@ -168,6 +171,10 @@ describe('Sprint 2 FE2: dataset results and row selection (#68)', () => {
       // Preview only row requirement explanation
       expect(container.textContent).toContain('Reference source is required')
 
+      expect(container.textContent).toContain('null (csv)')
+      expect(container.textContent).toContain('Not provided')
+      expect(container.textContent).toContain('SANDBOX_DISABLED')
+      expect(container.querySelector('details pre').textContent).toContain('def valid_func(): pass')
       // Valid row readiness
       expect(container.textContent).toContain('Valid test case ready for selection')
     })

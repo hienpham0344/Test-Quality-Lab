@@ -14,4 +14,13 @@ pools, generates CSVs client-side, or ranks strategies.
 - `CSV_ONLY` runs (`source_id == null`) display cleanly without broken links or all-zero placeholder hashes.
 - SRS TBD-04: neutral `L1`–`L5` labels only (no unapproved technique names).
 
-Tests: `frontend/tests/reports/`.
+Progress uses the selected experiment and snapshot. Search applies to history, summaries and
+run export. Export waits for the matching row count and requires at least one result.
+Inspection loads the execution referenced by the result. Cancellation targets that
+execution or the generation job named by the action. Active runs cannot be deleted.
+
+Comparison charts require at least two strategies with valid samples for the displayed
+metric under the same comparable conditions. Function and metric selectors affect
+the view. The server CSV supports scope, model, baseline and strategy filters.
+
+See [the report tests](../../../tests/reports/).

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings, get_settings, validate_provider_url
 from app.infrastructure.llm.base import (
     PROVIDER_CATALOG,
     GenerationParameters,
@@ -32,10 +32,10 @@ class ProviderRegistry:
         cfg = settings or get_settings()
         return cls(
             {
-                ProviderId.GROQ: GroqAdapter(base_url=cfg.groq_base_url),
-                ProviderId.GEMINI: GeminiAdapter(base_url=cfg.gemini_base_url),
+                ProviderId.GROQ: GroqAdapter(base_url=validate_provider_url(cfg.groq_base_url)),
+                ProviderId.GEMINI: GeminiAdapter(base_url=validate_provider_url(cfg.gemini_base_url)),
                 ProviderId.OPENROUTER: OpenRouterAdapter(
-                    base_url=cfg.openrouter_base_url,
+                    base_url=validate_provider_url(cfg.openrouter_base_url),
                     app_url=cfg.public_app_url,
                 ),
             }

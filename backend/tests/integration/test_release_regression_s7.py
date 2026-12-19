@@ -402,17 +402,17 @@ class TestEndToEndReleaseRegressionS1ToS7:
             steps=[
                 MockSuccess(
                     content=(
-                        f"# Accidental leaked token {SYNTHETIC_GROQ_KEY}\n"
+                        json.dumps({"test_module": f"# Accidental leaked token {SYNTHETIC_GROQ_KEY}\n"
                         "def test_clamp_l1():\n"
                         "    assert clamp(15, 0, 10) == 10\n"
-                        "    assert True\n"
+                        "    assert True\n"})
                     )
                 ),
                 MockSuccess(
                     content=(
-                        "def test_clamp_l2():\n"
+                        json.dumps({"test_module": "def test_clamp_l2():\n"
                         "    assert clamp(15, 0, 10) == 10\n"
-                        "    assert clamp(-5, 0, 10) == 0\n"
+                        "    assert clamp(-5, 0, 10) == 0\n"})
                     )
                 ),
             ],
@@ -849,7 +849,7 @@ class TestEndToEndReleaseRegressionS1ToS7:
                     repeat_index=1,
                     status="COMPLETED",
                     attempt_count=1,
-                    generated_code=caution_code,
+                    generated_code=json.dumps({"test_module": caution_code}),
                     parsed_code=caution_code,
                     artifact_sha256=caution_art_sha,
                     created_at=now,
@@ -1269,7 +1269,7 @@ class TestMetricStateAndZeroVsNaRegression:
                         repeat_index=1,
                         status="COMPLETED",
                         attempt_count=1,
-                        generated_code=trivial_code,
+                        generated_code=json.dumps({"test_module": trivial_code}),
                         parsed_code=trivial_code,
                         artifact_sha256=trivial_sha,
                         created_at=now,

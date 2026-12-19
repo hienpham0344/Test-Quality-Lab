@@ -34,10 +34,11 @@ function calledUrl() {
 describe('reports API client (FR-RPT-001, 003, 004, 005, 006)', () => {
   it('getReportProgress calls GET /reports/progress with the bearer token and optional snapshot', async () => {
     fetchMock.mockResolvedValue(Response.json(progress))
-    await expect(getReportProgress('tok', 'p 1', { snapshotId: 's1' })).resolves.toEqual(progress)
+    await expect(getReportProgress('tok', 'p 1', { snapshotId: 's1', experimentId: 'exp' })).resolves.toEqual(progress)
     const url = calledUrl()
     expect(url.pathname).toBe('/api/v1/projects/p%201/reports/progress')
     expect(url.searchParams.get('snapshot_id')).toBe('s1')
+    expect(url.searchParams.get('experiment_id')).toBe('exp')
     expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe('Bearer tok')
   })
 

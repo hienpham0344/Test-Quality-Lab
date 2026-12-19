@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import uuid
 
 import pytest
@@ -179,7 +180,7 @@ def _seed_run_and_execution(
             strategy="L1",
             repeat_index=1,
             status=run_status,
-            generated_code=code,
+            generated_code=json.dumps({"test_module": code}),
             parsed_code=code,
             artifact_sha256=art_sha,
             created_at=now,

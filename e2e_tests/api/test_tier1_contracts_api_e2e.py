@@ -177,10 +177,10 @@ def test_fe05_default_execution_preserves_frozen_snapshot_after_rev2_drift(
 
 @pytest.mark.tier1
 @pytest.mark.fe05
-def test_fe05_explicit_source_dataset_override_pins_current_revision(
+def test_fe05_explicit_rev2_overrides_cannot_change_frozen_hashes(
     client: E2EClient, project: dict
 ) -> None:
-    """Explicit source_id/dataset_id overrides resolve current rev-2 hashes while keeping sandbox BLOCKED."""
+    """Matching IDs pin the frozen revisions. Explicit revision drift is rejected independently."""
     project_id = project["id"]
     source_v1, dataset_v1 = _seed_source_and_dataset(client, project_id)
     client.approve_prompts(project_id, strategies=("L1",))
@@ -201,19 +201,48 @@ def test_fe05_explicit_source_dataset_override_pins_current_revision(
     source_v2 = client.create_source_version(project_id, source_v1["source_id"], ADD_SOURCE_V2)
     dataset_v2 = client.select_dataset_rows(project_id, dataset_v1["dataset_id"], [2])
 
+    assert source_v2["revision"] == 2
+    assert dataset_v2["revision"] > dataset_v1["revision"]
+    assert source_v2["sha256"] != source_v1["sha256"] == snapshot["source_sha256"]
+    assert dataset_v2["sha256"] != dataset_v1["sha256"] == snapshot["dataset_sha256"]
+
+    for field, revision in (
+        ("source_revision", source_v2["revision"]),
+        ("dataset_revision", dataset_v2["revision"]),
+    ):
+        response = client.request(
+            "POST",
+            f"/api/v1/projects/{project_id}/executions",
+            json={
+                "generation_run_id": run1["id"],
+                "source_id": source_v1["source_id"],
+                "dataset_id": dataset_v1["dataset_id"],
+                field: revision,
+            },
+            expected_status=409,
+        )
+        assert response.json()["detail"]["code"] == "SNAPSHOT_IMMUTABLE"
+        assert field in response.json()["detail"]["fields"]
+
+    frozen = client.request(
+        "GET",
+        f"/api/v1/projects/{project_id}/experiments/{snapshot['experiment_id']}/snapshots/{snapshot['id']}",
+        expected_status=200,
+    ).json()
+    assert frozen["snapshot_sha256"] == snapshot["snapshot_sha256"]
+    assert frozen["source_sha256"] == source_v1["sha256"]
+    assert frozen["dataset_sha256"] == dataset_v1["sha256"]
     execution = client.trigger_execution_and_wait(
         project_id,
         generation_run_id=run1["id"],
         source_id=source_v1["source_id"],
         dataset_id=dataset_v1["dataset_id"],
-        suite_name="Explicit Override Rev2",
+        suite_name="Explicit IDs After Revision Drift",
     )
-    assert execution["source_sha256"] == source_v2["sha256"]
-    assert execution["source_sha256"] != source_v1["sha256"]
-    assert execution["dataset_sha256"] == dataset_v2["sha256"]
-    assert execution["dataset_sha256"] != dataset_v1["sha256"]
+    assert execution["source_sha256"] == frozen["source_sha256"]
+    assert execution["dataset_sha256"] == frozen["dataset_sha256"]
     assert execution["status"] == "BLOCKED"
-    assert (execution.get("error") or {}).get("code") == "SANDBOX_DISABLED"
+    assert execution["error"]["code"] == "SANDBOX_DISABLED"
 
 
 @pytest.mark.tier1

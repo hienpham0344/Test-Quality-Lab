@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import hashlib
 import json
 import uuid
@@ -12,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.clock import utcnow
 from app.core.exceptions import AppError, ErrorCode
 from app.core.logging import redact_secrets
+from app.core.python_syntax import parse_artifact
 from app.core.srs_contracts import DispatchState
 from app.modules.audit.service import AuditAction, AuditService
 from app.modules.evaluation.assertions import analyze_assertions, score_assertion_quality
@@ -337,9 +337,10 @@ class EvaluationService:
             latest_reason: str | None = None
             for att in attempts:
                 has_response = (
-                    att.response_received_at is not None
-                    or att.validation is not None
-                    or att.response_metadata is not None
+                    att.validation is not None
+                    or (att.response_metadata or {}).get("response_chars") is not None
+                    or (att.attempt_no == attempts[-1].attempt_no
+                        and gen_run.generated_code is not None)
                 )
                 if not has_response:
                     continue
@@ -366,7 +367,6 @@ class EvaluationService:
         raw_text = gen_run.generated_code if gen_run.generated_code is not None else gen_run.parsed_code
         has_response = (
             raw_text is not None
-            or gen_run.response_metadata is not None
             or (
                 isinstance(gen_run.validation, Mapping)
                 and (gen_run.validation.get("stages") or {}).get("generated") == "PASSED"
@@ -483,6 +483,8 @@ class EvaluationService:
             runner_ev = ev.get("runner")
             if isinstance(runner_ev, Mapping):
                 r_status = str(runner_ev.get("status", status)).strip().upper()
+                if status in {"FAILED", "TIMEOUT"}:
+                    r_status = status
                 dur_ms = runner_ev.get("duration_ms", execution.duration_ms)
                 out["duration"] = RunnerDurationPayload(
                     duration_ms=int(dur_ms) if dur_ms is not None else None,
@@ -625,7 +627,7 @@ class EvaluationService:
 
             if attempts:
                 sent_attempts = [
-                    a for a in attempts if a.dispatch_state == DispatchState.SENT.value
+                    a for a in attempts if a.dispatch_state in (DispatchState.SENT.value, DispatchState.UNKNOWN.value)
                 ]
                 for att in sent_attempts:
                     dispatched += 1
@@ -643,7 +645,7 @@ class EvaluationService:
                         ok, code, _ = is_response_structurally_valid(raw, output_schema=output_schema)
                         if ok and code:
                             try:
-                                ast.parse(code)
+                                parse_artifact(code)
                                 att_syntax_ok = True
                                 att_sha = att_sha or self._artifact_sha_for_run(gr, code)
                             except SyntaxError:
@@ -678,7 +680,7 @@ class EvaluationService:
             syntax_ok = False
             if code_to_parse and code_to_parse.strip():
                 try:
-                    ast.parse(code_to_parse)
+                    parse_artifact(code_to_parse)
                     syntax_ok = True
                 except SyntaxError:
                     syntax_ok = False
@@ -746,6 +748,7 @@ class EvaluationService:
         payload: EvaluateRunInput | None = None,
     ) -> RunEvaluationOutput:
         self._require_project(owner_id, project_id)
+        self.repo.lock_run(project_id, run_id)
         gen_run = self._require_owned_run(project_id, run_id)
         snapshot, source_sha256, output_schema, schema_version = self._resolve_frozen_run_context(
             project_id, gen_run
@@ -981,7 +984,7 @@ class EvaluationService:
                     else None
                 ),
                 "reviews": [
-                    {"id": r.assertion_id, "label": r.rubric_label}
+                    {"id": r.assertion_id, "label": r.rubric_label, "updated_at": r.updated_at.isoformat()}
                     for r in reviews
                 ],
                 "gen_success_counts": [dispatched, successful, unverified_syntax],
@@ -1230,6 +1233,7 @@ class EvaluationService:
         payload: AssertionReviewBatchInput,
     ) -> AssertionReviewListOutput:
         self._require_project(owner_id, project_id)
+        self.repo.lock_run(project_id, run_id)
         gen_run = self._require_owned_run(project_id, run_id)
 
         known_assertion_ids: set[str] = set()

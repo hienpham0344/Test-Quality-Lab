@@ -777,7 +777,7 @@ class E2EClient:
         clean = {k: v for k, v in params.items() if v is not None}
         return self.request(
             "GET",
-            f"/api/v1/projects/{project_id}/reports/exports/runs.csv",
+            f"/api/v1/projects/{project_id}/reports/exports/results.csv",
             params=clean or None,
             expected_status=200,
         ).text

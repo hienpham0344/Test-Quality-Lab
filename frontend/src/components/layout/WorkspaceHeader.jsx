@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Bell, CircleHelp, Compass, LogOut, UserRound } from 'lucide-react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation } from 'react-router-dom'
 import { ApiError, getCurrentUser, withSessionRefresh } from '../../services/api'
 import { useTours } from '../../features/onboarding/tour-context'
 
@@ -12,7 +12,8 @@ const controls = [
 ]
 
 export default function WorkspaceHeader({ session, signingOut, onSignOut, onRefresh, onExpire }) {
-  const [panel, setPanel] = useState(null)
+  const { hash } = useLocation()
+  const [panel, setPanel] = useState(hash === '#workspace-account' ? 'account' : null)
   const [expired, setExpired] = useState(false)
   const [toursReset, setToursReset] = useState(false)
   const tours = useTours()

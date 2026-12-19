@@ -6,9 +6,12 @@ import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
 import { GlossaryHint } from '../onboarding/HelpHint'
 import { formatDate } from '../../lib/format-date'
-import { AuthApiError, cancelGenerationJob, getGenerationProgress, startGeneration, withSessionRefresh } from '../../services/api'
+import { useRunOrdinals } from '../reports/use-run-ordinals'
+import { ConfigurationReview, reviewablePrompt } from '../experiments/ConfigurationReview'
+import { AuthApiError, cancelGenerationJob, getExperimentSnapshot, getGenerationProgress, startGeneration, withSessionRefresh } from '../../services/api'
 
 const statuses = {
+  PENDING: ['Pending', 'text-zinc-300'],
   QUEUED: ['Queued', 'text-zinc-300'],
   RUNNING: ['Running', 'text-sky-300'],
   PAUSED: ['Paused (quota cooldown)', 'text-amber-300'],
@@ -31,7 +34,7 @@ function JobTime({ value }) {
   return <time dateTime={timestamp}>{formatDate(timestamp)}</time>
 }
 
-function GenerationJobs({ jobs, snapshots, projectId, requestAuthed, refetch }) {
+function GenerationJobs({ jobs, snapshots, projectId, requestAuthed, refetch, onViewSnapshot }) {
   const [confirmation, setConfirmation] = useState(null)
   const [pendingJobId, setPendingJobId] = useState(null)
   const [feedback, setFeedback] = useState(null)
@@ -85,6 +88,10 @@ function GenerationJobs({ jobs, snapshots, projectId, requestAuthed, refetch }) 
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <h3 className="break-words font-medium text-zinc-100">{snapshotName}</h3>
+                    {snapshot?.experiment_id && (
+                      <a href="#frozen-configuration" onClick={() => onViewSnapshot(snapshot.id)}
+                        className="text-xs text-zinc-300 underline">View frozen snapshot</a>
+                    )}
                     <span className={`rounded border border-current px-2 py-0.5 font-mono text-xs font-medium ${color}`}>{label}</span>
                   </div>
                   {cancellableJobs.has(job.status) && confirmation?.jobId !== job.id && (
@@ -198,7 +205,31 @@ function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
   const linkedSnapshot = snapshots.find(({ id }) => id === linkedSnapshotId)
   const snapshot = snapshots.find(({ id }) => id === (snapshotId ?? linkedSnapshot?.id))
   const retryJob = retryableJobs.get(snapshot?.id)
-  const canStart = query.isSuccess && dashboard.launch_enabled && Boolean(snapshot)
+  const viewedSnapshot = snapshot ?? approvedSnapshots.find(({ id }) => id === (snapshotId ?? linkedSnapshotId))
+  const detail = useQuery({
+    queryKey: ['private', 'frozen-snapshot', projectId, viewedSnapshot?.experiment_id, viewedSnapshot?.id],
+    enabled: Boolean(viewedSnapshot?.experiment_id) && !isAuthExpired,
+    queryFn: async ({ signal }) => {
+      const data = await requestAuthed((token) =>
+        getExperimentSnapshot(token, projectId, viewedSnapshot.experiment_id, viewedSnapshot.id, signal))
+      if (data?.id !== viewedSnapshot.id || (data.experiment_id && data.experiment_id !== viewedSnapshot.experiment_id) ||
+        !/^[a-f0-9]{64}$/i.test(data.snapshot_sha256) || !Array.isArray(data.frozen_models) || !data.frozen_models.length ||
+        data.frozen_models.some((model) => !model?.provider || !model.model) ||
+        !Object.keys(data.frozen_parameters ?? {}).length || !Object.keys(data.frozen_prompts ?? {}).length) {
+        throw new Error('Incomplete frozen snapshot')
+      }
+      return data
+    },
+    retry: false, staleTime: Infinity, gcTime: 0,
+  })
+  const frozen = detail.data
+  const protocolReady = detail.isSuccess && Object.values(frozen.frozen_prompts).every(reviewablePrompt)
+  const canStart = query.isSuccess && dashboard.launch_enabled && Boolean(snapshot) && protocolReady
+  const ordinals = useRunOrdinals(projectId, requestAuthed,
+    !isAuthExpired && runs.some((run) => run.job_id && run.ordinal == null), paused)
+  const ordinal = (run) => run.ordinal ?? ordinals?.get(run.id)
+  const queued = runs.filter((run) => run.status === 'QUEUED').length
+  const cancelled = runs.filter((run) => run.status === 'CANCELLED').length
   const finished = runs.filter((run) => terminal.has(run.status)).length
   const completed = runs.filter((run) => run.status === 'COMPLETED').length
   const running = runs.filter((run) => run.status === 'RUNNING' || run.status === 'CANCELLING').length
@@ -218,8 +249,8 @@ function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
     groups.get(key).push(run)
   }
 
-  // First failed run index in run list for quick summary visibility when job summary is absent
-  const firstFailedRunIndex = runs.findIndex((run) => run.status === 'FAILED' || run.status === 'TIMEOUT')
+  const firstFailure = runs.filter((run) => ['FAILED', 'TIMEOUT'].includes(run.status) && ordinal(run) != null)
+    .sort((a, b) => ordinal(a) - ordinal(b))[0]
 
   async function launch(event) {
     event.preventDefault()
@@ -289,7 +320,7 @@ function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
 
       {dashboard && !isAuthExpired && (
         <>
-          <section className="grid gap-5 rounded-lg border border-carbon-700 bg-carbon-850 p-4 sm:p-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
+          <section id="frozen-configuration" className="grid gap-5 rounded-lg border border-carbon-700 bg-carbon-850 p-4 sm:p-5 lg:grid-cols-[minmax(0,1fr)_20rem]">
             <form onSubmit={launch} data-tour="generation-start" className="min-w-0 space-y-3">
               <h2 className="text-base font-semibold text-zinc-100">Start generation</h2>
               <div className="flex flex-wrap items-end gap-3">
@@ -305,6 +336,17 @@ function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
                   <Play size={16} aria-hidden="true" /> {starting ? 'Starting…' : retryJob ? 'Retry enqueue' : 'Start generation'}
                 </button>
               </div>
+              {viewedSnapshot && detail.isFetching && <p role="status">Loading frozen configuration…</p>}
+              {viewedSnapshot && (detail.isError || !viewedSnapshot.experiment_id) && (
+                <p role="alert" className="text-sm text-amber-300">Cannot verify the frozen configuration. Launch disabled.{' '}
+                  {viewedSnapshot.experiment_id && <button type="button" className="underline" onClick={() => void detail.refetch()}>Retry</button>}
+                </p>
+              )}
+              {frozen && !protocolReady && (
+                <p role="alert" className="text-sm text-amber-300">Launch disabled. Each frozen prompt requires a valid USER_CUSTOM protocol and SHA-256.</p>
+              )}
+              {frozen && <ConfigurationReview snapshot={frozen} models={frozen.frozen_models}
+                parameters={frozen.frozen_parameters} prompts={frozen.frozen_prompts} />}
               {!dashboard.launch_enabled && <p className="text-sm text-zinc-400">This service is not accepting starts.</p>}
               {feedback && <p role={feedback.error ? 'alert' : 'status'} className={`text-sm ${feedback.error ? 'text-red-300' : 'text-emerald-300'}`}>{feedback.message}</p>}
             </form>
@@ -329,17 +371,19 @@ function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
                 <span className="text-red-300">{errors} failed or timed out</span>
                 {pausedRuns > 0 && <span className="text-amber-300">{pausedRuns} paused</span>}
                 <span className="text-sky-300">{running} running</span>
+                <span>{queued} queued</span>
+                <span>{cancelled} cancelled</span>
               </div>
-              {firstFailedRunIndex >= 0 && (
+              {firstFailure && (
                 <p className="font-mono text-xs tabular-nums text-zinc-400">
-                  First failed run: #{firstFailedRunIndex + 1} ({runs[firstFailedRunIndex].id})
+                  First failed run: #{ordinal(firstFailure)} ({firstFailure.id})
                 </p>
               )}
             </div>
           </section>
 
           <GenerationJobs jobs={jobs} snapshots={approvedSnapshots} projectId={projectId}
-            requestAuthed={requestAuthed} refetch={query.refetch} />
+            requestAuthed={requestAuthed} refetch={query.refetch} onViewSnapshot={setSnapshotId} />
 
           <section aria-labelledby="generation-runs" data-tour="generation-runs" className="rounded-lg border border-carbon-700 bg-carbon-850">
             <h2 id="generation-runs" className="flex items-center gap-2 border-b border-carbon-700 p-4 text-base font-semibold text-zinc-100 sm:px-5">
@@ -373,7 +417,10 @@ function GenerationDashboard({ projectId, session, onExpire, onRefresh }) {
                       const [label, color] = Object.hasOwn(statuses, run.status) ? statuses[run.status] : statuses.UNKNOWN
                       return (
                         <tr key={run.id} className="align-top hover:bg-carbon-800/50">
-                          <th scope="row" className="max-w-40 break-words px-4 py-3 font-mono text-xs font-medium text-zinc-200">{run.id}</th>
+                          <th scope="row" className="max-w-40 break-words px-4 py-3 font-mono text-xs font-medium text-zinc-200">{run.id}
+                            <span className="block text-zinc-400">Ordinal {ordinal(run) ?? 'N/A'}</span>
+                            {run.queue_position != null && <span>Queue position {run.queue_position}</span>}
+                          </th>
                           <td className="max-w-56 break-words px-4 py-3 text-zinc-200">
                             <p className="font-mono text-xs">{run.function_name}</p>
                             <p className="mt-1 font-mono text-xs tabular-nums text-zinc-400">

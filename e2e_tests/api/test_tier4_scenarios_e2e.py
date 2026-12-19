@@ -479,7 +479,7 @@ def test_t4_s4_session_expiry_and_refresh_recovery_across_workflows(
 
             for protected_path in (
                 f"/api/v1/projects/{project_id}/reports/results",
-                f"/api/v1/projects/{project_id}/reports/exports/runs.csv",
+                f"/api/v1/projects/{project_id}/reports/exports/results.csv",
             ):
                 r = sess.request(
                     "GET",
@@ -592,8 +592,15 @@ def test_t4_s5_artifact_lifecycle_and_durable_cleanup_audit(
 
     _, history_count = _get_report_history(client, project_id)
     assert history_count == 0
-    _, csv_rows = parse_csv(client.export_runs_csv(project_id))
-    assert csv_rows == []
+    for filename in ("results.csv", "strategy-comparison.csv"):
+        response = client.request(
+            "GET",
+            f"/api/v1/projects/{project_id}/reports/exports/{filename}",
+            expected_status=422,
+        )
+        detail = response.json()["detail"]
+        assert detail["code"] == "INPUT_INVALID"
+        assert detail["message"] == "No matching report rows available to export"
 
 
 @pytest.mark.tier4

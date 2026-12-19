@@ -5,6 +5,9 @@ import { AlertCircle, BarChart3, CheckCircle2, Folder, History, RefreshCw, X } f
 import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
 import {
   ApiError,
+  cancelExecution,
+  cancelGenerationJob,
+  getExecution,
   deleteReportRun,
   downloadRunsCsv,
   downloadStrategyComparisonCsv,
@@ -17,6 +20,7 @@ import {
   withSessionRefresh,
 } from '../../services/api'
 import {
+  ACTIVE_RUN_STATUSES,
   EMPTY_HISTORY_FILTERS,
   HISTORY_PAGE_SIZE,
   downloadBlob,
@@ -35,7 +39,7 @@ import { StrategyComparisonView } from './StrategyComparisonView'
 import { DeleteRunDialog } from './DeleteRunDialog'
 import { ExecutionDetailModal } from '../executions/ExecutionDetailModal'
 
-const POLL_MS = 10000
+const POLL_MS = 5000
 const FILTER_DEBOUNCE_MS = 300
 
 function useDebouncedValue(value, delay) {
@@ -87,6 +91,8 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
   useEffect(() => {
     setSelectedSnapshotId('ALL')
     setOffset(0)
+    setInspectRun(null)
+    setRunToDelete(null)
   }, [projectId, experimentId])
 
   useEffect(() => {
@@ -200,10 +206,10 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
   )
 
   const progressQuery = useQuery({
-    queryKey: ['private', 'report-progress', projectId, activeSnapshotId ?? null],
+    queryKey: ['private', 'report-progress', projectId, activeSnapshotId ?? null, experimentId],
     queryFn: ({ signal }) =>
       requestAuthed((token) =>
-        getReportProgress(token, projectId, activeSnapshotId ? { snapshotId: activeSnapshotId } : {}, signal),
+        getReportProgress(token, projectId, { snapshotId: activeSnapshotId, experimentId }, signal),
       ),
     enabled: enabled && activeTab === 'history',
     retry: false,
@@ -277,7 +283,7 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
 
   const deleteMutation = useMutation({
     mutationFn: async (run) => {
-      if (deletingRef.current) return null
+      if (deletingRef.current || ACTIVE_RUN_STATUSES.includes(run.status)) return null
       deletingRef.current = true
       try {
         return await requestAuthed((token) => deleteReportRun(token, projectId, run.run_id))
@@ -358,8 +364,11 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
       ? historyQuery.error.fields ?? {}
       : {}
 
+  const exportDisabled = filters !== debouncedFilters || !historyQuery.isSuccess || historyQuery.isFetching ||
+    historyQuery.isPlaceholderData || !historyTotal
+
   async function handleExport(kind, strategyOpts = {}) {
-    if (exporting !== null) return
+    if (exporting !== null || (kind === 'runs' && exportDisabled)) return
     setExporting(kind)
     try {
       const file =
@@ -379,7 +388,9 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
       setFeedback({ type: 'success', message: `Downloaded ${file.filename}.` })
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) return
-      setFeedback({ type: 'error', message: reportErrorMessage(error, 'create the CSV export') })
+      const message = reportErrorMessage(error, 'create the CSV export')
+      setFeedback({ type: 'error', message: error instanceof ApiError && error.message
+        ? [message, error.message].join(' ') : message })
     } finally {
       setExporting(null)
     }
@@ -396,17 +407,54 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
       ? progressQuery.isFetching || historyQuery.isFetching || resultsQuery.isFetching
       : strategyQuery.isFetching
 
+  const executionId = inspectRun?.execution_id
+  const executionDetail = useQuery({
+    queryKey: ['private', 'report-execution', projectId, executionId],
+    enabled: enabled && Boolean(executionId),
+    queryFn: async ({ signal }) => {
+      const data = await requestAuthed((token) => getExecution(token, projectId, executionId, signal))
+      if (data.id !== executionId || (data.generation_run_id && data.generation_run_id !== inspectRun.generation_run_id &&
+        data.generation_run_id !== inspectRun.run_id)) throw new Error('Execution does not match this run.')
+      return data
+    },
+    retry: false, gcTime: 0,
+    refetchInterval: ({ state }) => ACTIVE_RUN_STATUSES.includes(state.data?.status) ? POLL_MS : false,
+  })
+  const cancelMutation = useMutation({
+    mutationFn: ({ executionId, jobId }) => requestAuthed((token) => executionId
+      ? cancelExecution(token, projectId, executionId)
+      : cancelGenerationJob(token, projectId, jobId)),
+    onSuccess: (_, target) => {
+      setFeedback({ type: 'success', message: target.executionId
+        ? 'Execution cancellation requested.' : 'Generation job cancellation requested.' })
+      setInspectRun(null)
+      return queryClient.invalidateQueries({
+        predicate: ({ queryKey }) => queryKey[2] === projectId && typeof queryKey[1] === 'string' &&
+          (queryKey[1].startsWith('report-') || ['generation', 'executions'].includes(queryKey[1])),
+      })
+    },
+    onError: (error) => {
+      setFeedback({ type: 'error', message: error instanceof ApiError ? error.message : 'Could not cancel the run.' })
+      setInspectRun(null)
+    },
+  })
+  const canCancel = executionId
+    ? executionDetail.isSuccess && executionDetail.data.can_cancel !== false
+    : Boolean(inspectRun?.job_id && ['QUEUED', 'RUNNING', 'PAUSED'].includes(inspectRun.run_status))
   const inspectedExecution = useMemo(() => {
     if (!inspectRun) return null
     const csvOnly = isCsvOnlyRun(inspectRun)
     return {
       ...inspectRun,
+      id: executionId ?? inspectRun.id,
+      status: executionId ? inspectRun.status : inspectRun.run_status ?? inspectRun.status,
       generation_run_id: inspectRun.generation_run_id ?? inspectRun.run_id ?? inspectRun.id ?? null,
       source_id: csvOnly ? null : (inspectRun.source_id ?? null),
       source_name: csvOnly ? 'CSV-only inline target (no separate Python source)' : inspectRun.source_name,
       source_sha256: isValidSha256(inspectRun.source_sha256) ? inspectRun.source_sha256 : null,
+      ...executionDetail.data,
     }
-  }, [inspectRun])
+  }, [inspectRun, executionId, executionDetail.data])
 
   return (
     <div className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-8" data-testid="results-dashboard-page">
@@ -444,11 +492,22 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
         }
       />
 
-      <div className="flex gap-1 border-b border-carbon-700" role="tablist" data-testid="dashboard-view-tabs">
+      <div className="flex gap-1 border-b border-carbon-700" role="tablist" aria-label="Report views" data-testid="dashboard-view-tabs"
+        onKeyDown={(event) => {
+          const tabs = [...event.currentTarget.querySelectorAll('[role="tab"]')]
+          const index = tabs.indexOf(event.target)
+          const next = { ArrowRight: (index + 1) % tabs.length, ArrowLeft: (index + tabs.length - 1) % tabs.length,
+            Home: 0, End: tabs.length - 1 }[event.key]
+          if (next == null) return
+          event.preventDefault()
+          tabs[next].focus()
+          tabs[next].click()
+        }}>
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'history'}
+          id="tab-history" aria-controls="panel-history" tabIndex={activeTab === 'history' ? 0 : -1}
           data-testid="tab-history-btn"
           onClick={() => handleTabChange('history')}
           className={tabClass(activeTab === 'history')}
@@ -465,6 +524,7 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
           type="button"
           role="tab"
           aria-selected={activeTab === 'comparison'}
+          id="tab-comparison" aria-controls="panel-comparison" tabIndex={activeTab === 'comparison' ? 0 : -1}
           data-testid="tab-comparison-btn"
           onClick={() => handleTabChange('comparison')}
           className={tabClass(activeTab === 'comparison')}
@@ -503,85 +563,89 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
         </div>
       )}
 
-      {activeTab === 'comparison' ? (
-        <StrategyComparisonView
-          summary={strategyQuery.data}
-          isLoading={strategyQuery.isLoading}
-          error={strategyQuery.error}
-          errorMessage={reportErrorMessage(strategyQuery.error, 'load the strategy summary')}
-          onRetry={() => void strategyQuery.refetch()}
-          onExportCsv={(opts) => handleExport('strategy', opts)}
-          exporting={exporting === 'strategy'}
-          snapshots={availableSnapshots}
-          selectedSnapshotId={selectedSnapshotId}
-          onSnapshotChange={availableSnapshots.length > 0 ? handleSnapshotChange : null}
-        />
-      ) : (
-        <>
-          <ResultsProgressOverview
-            progress={progressQuery.data}
-            summary={resultsQuery.data?.summary}
-            isFilteredScope={hasActiveHistoryFilters(filters) || Boolean(activeSnapshotId) || Boolean(experimentId)}
-            isLoading={progressQuery.isLoading}
-            error={progressQuery.error}
-            errorMessage={reportErrorMessage(progressQuery.error, 'load run progress')}
-            onRetry={() => void progressQuery.refetch()}
-            activeStatusFilter={filters.status}
-            onSelectStatusFilter={(status) =>
-              updateFilters({ ...filters, status: filters.status === status ? 'ALL' : status })
-            }
-          />
-
-          {resultsQuery.error && (
-            <p
-              role="status"
-              data-testid="results-metrics-error"
-              className="rounded-lg border border-amber-800 bg-amber-950/30 p-2.5 text-xs text-amber-200"
-            >
-              Per-run metrics are unavailable ({reportErrorMessage(resultsQuery.error, 'load run metrics')}). Metric
-              columns show N/A until they load.
-            </p>
-          )}
-
-          <ResultsFiltersBar
-            filters={filters}
-            onFilterChange={updateFilters}
-            onResetFilters={handleResetFilters}
-            availableModels={availableModels}
-            availableProviders={availableProviders}
+      <div id="panel-comparison" role="tabpanel" aria-labelledby="tab-comparison" hidden={activeTab !== 'comparison'}>
+        {activeTab === 'comparison' && (
+          <StrategyComparisonView
+            summary={strategyQuery.data}
+            isLoading={strategyQuery.isLoading}
+            error={strategyQuery.error}
+            errorMessage={reportErrorMessage(strategyQuery.error, 'load the strategy summary')}
+            onRetry={() => void strategyQuery.refetch()}
+            onExportCsv={(opts) => handleExport('strategy', opts)}
+            exporting={exporting === 'strategy'}
             snapshots={availableSnapshots}
             selectedSnapshotId={selectedSnapshotId}
             onSnapshotChange={availableSnapshots.length > 0 ? handleSnapshotChange : null}
-            fieldErrors={fieldErrors}
-            onExportRunsCsv={() => handleExport('runs')}
-            onExportStrategyCsv={() => handleExport('strategy')}
-            exporting={exporting}
-            exportDisabled={historyTotal === 0}
-            total={historyTotal}
           />
+        )}
+      </div>
+      <div id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden={activeTab !== 'history'} className="space-y-5">
+        {activeTab === 'history' && (
+          <>
+            <ResultsProgressOverview
+              progress={progressQuery.data}
+              summary={resultsQuery.data?.summary}
+              isFilteredScope={hasActiveHistoryFilters(filters) || Boolean(activeSnapshotId) || Boolean(experimentId)}
+              isLoading={progressQuery.isLoading}
+              error={progressQuery.error}
+              errorMessage={reportErrorMessage(progressQuery.error, 'load run progress')}
+              onRetry={() => void progressQuery.refetch()}
+              activeStatusFilter={filters.status}
+              onSelectStatusFilter={(status) =>
+                updateFilters({ ...filters, status: filters.status === status ? 'ALL' : status })
+              }
+            />
 
-          <ResultsHistoryTable
-            items={historyQuery.data?.items ?? []}
-            total={historyTotal ?? 0}
-            offset={offset}
-            limit={HISTORY_PAGE_SIZE}
-            isLoading={historyQuery.isLoading}
-            error={historyQuery.error}
-            errorMessage={reportErrorMessage(historyQuery.error, 'load run history')}
-            onRetry={() => void historyQuery.refetch()}
-            hasActiveFilters={hasActiveHistoryFilters(filters) || Boolean(activeSnapshotId)}
-            onResetFilters={handleResetFilters}
-            onPageChange={setOffset}
-            resultsById={resultsById}
-            onInspectRun={setInspectRun}
-            onDeleteRun={(run) => {
-              deleteMutation.reset()
-              setRunToDelete(run)
-            }}
-          />
-        </>
-      )}
+            {resultsQuery.error && (
+              <p
+                role="status"
+                data-testid="results-metrics-error"
+                className="rounded-lg border border-amber-800 bg-amber-950/30 p-2.5 text-xs text-amber-200"
+              >
+                Per-run metrics are unavailable ({reportErrorMessage(resultsQuery.error, 'load run metrics')}). Metric
+                columns show N/A until they load.
+              </p>
+            )}
 
+            <ResultsFiltersBar
+              filters={filters}
+              onFilterChange={updateFilters}
+              onResetFilters={handleResetFilters}
+              availableModels={availableModels}
+              availableProviders={availableProviders}
+              snapshots={availableSnapshots}
+              selectedSnapshotId={selectedSnapshotId}
+              onSnapshotChange={availableSnapshots.length > 0 ? handleSnapshotChange : null}
+              fieldErrors={fieldErrors}
+              onExportRunsCsv={() => handleExport('runs')}
+              onExportStrategyCsv={() => handleExport('strategy')}
+              exporting={exporting}
+              exportDisabled={exportDisabled}
+              total={historyTotal}
+            />
+
+            <ResultsHistoryTable
+              items={historyQuery.data?.items ?? []}
+              total={historyTotal ?? 0}
+              offset={offset}
+              limit={HISTORY_PAGE_SIZE}
+              isLoading={historyQuery.isLoading}
+              error={historyQuery.error}
+              errorMessage={reportErrorMessage(historyQuery.error, 'load run history')}
+              onRetry={() => void historyQuery.refetch()}
+              hasActiveFilters={hasActiveHistoryFilters(filters) || Boolean(activeSnapshotId)}
+              onResetFilters={handleResetFilters}
+              onPageChange={setOffset}
+              resultsById={resultsById}
+              onInspectRun={setInspectRun}
+              onDeleteRun={(run) => {
+                deleteMutation.reset()
+                setRunToDelete(run)
+              }}
+            />
+          </>
+        )}
+      </div>
       {inspectedExecution && (
         <ExecutionDetailModal
           execution={inspectedExecution}
@@ -590,7 +654,13 @@ export function ResultsDashboardPage({ session, onExpire, onRefresh }) {
           onRefresh={onRefresh}
           onExpire={onExpire}
           onClose={() => setInspectRun(null)}
-          onCancelClick={() => setInspectRun(null)}
+          detailLoading={Boolean(executionId) && executionDetail.isLoading}
+          detailStatus={executionId ? executionDetail.status : 'success'}
+          detailError={executionDetail.error}
+          onRetryDetail={() => void executionDetail.refetch()}
+          cancelLabel={executionId ? 'Cancel Run' : 'Cancel generation job'}
+          onCancelClick={canCancel && !cancelMutation.isPending
+            ? () => cancelMutation.mutate({ executionId, jobId: inspectRun.job_id }) : undefined}
         />
       )}
 

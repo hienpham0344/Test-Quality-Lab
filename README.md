@@ -1,6 +1,7 @@
-# Test Quality Lab
+# LLM Test Quality Lab
 
-Web application for generating and evaluating Python **pytest** suites across `L1`–`L5` LLM prompt strategies (`SRS v1.2`).
+The SRS v1.2 application generates Python **pytest** suites from project-scoped, schema-validated `USER_CUSTOM` prompts and evaluates static evidence. Official `L1`–`L5` templates remain unbundled and `UNAPPROVED` under `TBD-04`. Untrusted execution stays disabled (`SANDBOX_DISABLED`) pending security review. See the [UIT demo guide](docs/operations/uit-demo-guide.md) for local registration and Mailpit verification.
+
 This repository contains the **application only**; offline statistical studies, research notebooks, and the separate NCKH research repository are explicitly out of scope (`AGENTS.md`, [`docs/requirements/srs-notes.md`](docs/requirements/srs-notes.md)).
 
 ## Stack
@@ -8,7 +9,7 @@ This repository contains the **application only**; offline statistical studies, 
 - **API**: FastAPI modular monolith (`router -> service -> repository`), SQLAlchemy 2, Alembic (head **`20261218_0017`**), PostgreSQL 16
 - **Background jobs**: Celery `worker` + `beat` with Redis 7
 - **Runtime**: Docker Compose (`postgres`, `redis`, `mailpit`, `backend`, `worker`, `beat`, `frontend`)
-- **Sandbox**: Hardened `SandboxPolicy` and isolated runner image; **untrusted execution is disabled by default (`SANDBOX_DISABLED`)**
+- **Sandbox**: Hardened `SandboxPolicy` and isolated runner image; **untrusted execution is blocked (`SANDBOX_DISABLED`)**
 
 ## Quick start (requires Docker Engine + Compose)
 
@@ -40,17 +41,17 @@ All data is owner-scoped (`404 NOT_FOUND` on foreign resources). Itemized requir
 - **Experiments (`FR-EXP-001`..`007`):** supports **`PYTHON`**, **`CSV_WITH_REFERENCE`**, and independent **`CSV_ONLY` (`source_id: null`)** modes (`<= 500` functions, `<= 1,000` planned runs) and freezes immutable SHA-256 snapshots (`BR-03`).
 - **Test generation (`FR-GEN-001`..`005`):** idempotent Celery queue, `GenerationAttempt` dispatch ledger with redacted rendered prompt, cross-job `(owner_id, provider, model)` **`PAUSED`** quota cooldown, serialized cancellation, and strict static completion gating (`ARTIFACT_INVALID` -> `FAILED`).
 - **Evaluation (`FR-EVL-001`..`007`, `Phụ lục D`):** anti-spoofing public `POST .../evaluate` (`extra="forbid"`), append-only `evaluation_key` metric batches, human assertion rubric review, and all **10 `Phụ lục D` metrics** (`Structural Validity`, `Syntax Validity`, `Pytest Collection`, `Runtime Pass Rate`, `Statement Coverage`, `Branch Coverage`, `Mutation Score`, `Assertion Quality`, `Execution Duration`, `Generation Success Rate`), strictly distinguishing measured `0.0` from `N/A`, `FAILED`, and `TIMEOUT`.
-- **Reports & delete (`FR-RPT-001`..`006`):** filter-scoped honest KPIs (zero fabricated pass rates or LLM-latency execution durations), unified `StrategySummaryService` across UI and CSV, formula-safe RFC 4180 CSV exports, and transactional **`UC-13` cascade run deletion** (`Execution` + `MetricRecord` + `AssertionReview` + `artifact_cleanup_outbox`).
+- **Reports & delete (`FR-RPT-001`..`006`):** filter-scoped honest KPIs (zero fabricated pass rates or LLM-latency execution durations), unified `StrategySummaryService` across UI and CSV, formula-safe RFC 4180 exports (`results.csv` with 137 columns and `strategy-comparison.csv`, both rejecting empty selections with `422 INPUT_INVALID`), and transactional **`UC-13` cascade run deletion** (`Execution` + `MetricRecord` + `AssertionReview` + `artifact_cleanup_outbox`).
 - **Audit, backup & retention (`NFR-OBS-001`, `NFR-DAT-001`/`002`):** owner-scoped audit log, `CSV_ONLY`-aware SHA-256 integrity check and zero-secret backup/restore, plus daily Celery Beat `90-day` audit/execution-log and `30-day` `BACKUP_STORAGE_DIR` retention.
 
-**Untrusted test execution is disabled (`SANDBOX_DISABLED`)** pending external sandbox security review ([`infra/security/sandbox-policy.md`](infra/security/sandbox-policy.md)). Every triggered execution ends `BLOCKED` (`SANDBOX_DISABLED`, runner exit `78`) without executing generated code, and dynamic runtime/collection metrics honestly report `N/A`. **Do not upload real secrets.**
+**Untrusted test execution is disabled (`SANDBOX_DISABLED`)** pending external sandbox security review ([`infra/security/sandbox-policy.md`](infra/security/sandbox-policy.md)). An eligible execution request ends `BLOCKED` (`SANDBOX_DISABLED`) without executing generated code, and dynamic runtime/collection metrics honestly report `N/A`. **Do not upload real secrets.**
 
 ## Run tests & quality gates
 
 ```bash
-cd backend && python -m pip install -r requirements-dev.txt && pytest && ruff check app tests ../sandbox/tests
-cd backend && PYTHONPATH=. .venv/bin/pytest -q ../Lab3_AuthService_Automation.py
-cd frontend && npm ci && npm run lint && npm test -- --run && npm run build
+(cd backend && python -m pip install -r requirements-dev.txt && pytest && ruff check app tests ../sandbox/tests)
+(cd backend && PYTHONPATH=. .venv/bin/pytest -q ../Lab3_AuthService_Automation.py)
+(cd frontend && npm ci && npm run lint && npm test -- --run && npm run build)
 backend/.venv/bin/python e2e_tests/run_e2e.py --suite infra
 ```
 

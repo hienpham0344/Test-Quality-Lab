@@ -32,6 +32,17 @@ class DatasetRepository:
         )
         return self.db.scalar(query.with_for_update(of=Dataset) if lock else query)
 
+    def owned_version(
+        self, owner_id: uuid.UUID, project_id: uuid.UUID, dataset_id: uuid.UUID, revision: int
+    ) -> DatasetVersion | None:
+        return self.db.scalar(
+            select(DatasetVersion)
+            .join(Dataset, DatasetVersion.dataset_id == Dataset.id)
+            .join(Project, Dataset.project_id == Project.id)
+            .where(Project.owner_id == owner_id, Dataset.project_id == project_id,
+                   Dataset.id == dataset_id, DatasetVersion.revision == revision)
+        )
+
     def version(self, dataset_id: uuid.UUID, revision: int) -> DatasetVersion | None:
         return self.db.scalar(select(DatasetVersion).where(
             DatasetVersion.dataset_id == dataset_id,

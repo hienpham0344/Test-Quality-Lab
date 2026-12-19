@@ -1,4 +1,4 @@
-"""Tier 3 pairwise cross-feature opaque-box API & Compose E2E tests."""
+"""Tier 3 pairwise cross-feature API & Compose E2E tests."""
 
 from __future__ import annotations
 
@@ -557,7 +557,7 @@ def test_t3_fe01_fe02_fe03_auth_gating_on_reports_and_csv_exports(
         for path in (
             f"/api/v1/projects/{project_id}/reports/results",
             f"/api/v1/projects/{project_id}/reports/strategy-summary?snapshot_id={snapshot['id']}",
-            f"/api/v1/projects/{project_id}/reports/exports/runs.csv",
+            f"/api/v1/projects/{project_id}/reports/exports/results.csv",
             f"/api/v1/projects/{project_id}/reports/exports/strategy-comparison.csv",
         ):
             resp = sess.request("GET", path)
@@ -743,7 +743,9 @@ def test_t3_fe05_fe02_post_freeze_revision_drift_frozen_default_vs_override_inco
             "generation_run_id": run_a["id"],
             "suite_name": "Explicit Override Rev2",
             "source_id": src_v1["source_id"],
+            "source_revision": src_v2["revision"],
             "dataset_id": ds_v1["dataset_id"],
+            "dataset_revision": ds_v2["revision"],
         },
         expected_status=409,
     )
@@ -764,6 +766,21 @@ def test_t3_fe05_fe02_post_freeze_revision_drift_frozen_default_vs_override_inco
     _, runs_b = client.start_generation_and_wait(project_id, snap_b["id"])
     client.evaluate_run(project_id, runs_b[0]["id"], {})
 
+    # Both experiments have a run, so silently ignoring experiment_id cannot pass.
+    for filters in (
+        {"experiment_id": snap_a["experiment_id"]},
+        {"snapshot_id": snap_a["id"]},
+        {"experiment_id": snap_a["experiment_id"], "snapshot_id": snap_a["id"]},
+    ):
+        progress = client.request(
+            "GET",
+            f"/api/v1/projects/{project_id}/reports/progress",
+            params=filters,
+            expected_status=200,
+        ).json()
+        assert progress["total_runs"] == progress["planned_runs"] == 1
+        assert [item["run_id"] for item in progress["runs"]] == [run_a["id"]]
+
     summary = client.get_strategy_summary(
         project_id, snapshot_ids=[snap_a["id"], snap_b["id"]]
     )
@@ -783,6 +800,7 @@ def test_t3_fe05_fe02_post_freeze_revision_drift_frozen_default_vs_override_inco
 def test_t3_fe06_fe02_fe03_metric_states_zero_na_failed_timeout_propagate_to_reports_and_csv(
     client: E2EClient,
     project: dict[str, Any],
+    runner_fault,
 ) -> None:
     project_id = project["id"]
     seeded = _seed_unicode_pipeline(client, project_id, strategies=("L1", "L2", "L3", "L4"))
@@ -797,12 +815,31 @@ def test_t3_fe06_fe02_fe03_metric_states_zero_na_failed_timeout_propagate_to_rep
         by_strat["L1"]["id"],
         [{"assertion_id": aid, "rubric_label": "TRIVIAL"} for aid in l1_aids],
     )
-    client.evaluate_run(project_id, by_strat["L1"]["id"], {})
+    reviewed = client.evaluate_run(project_id, by_strat["L1"]["id"])
+    zero = next(m for m in reviewed["metric_records"] if m["metric_name"] == "assertion_quality")
+    assert zero["state"] == "MEASURED"
+    assert zero["numeric_value"] == 0.0
+    assert zero["reason"] is None
 
-    # L2, L3, L4: unreviewed assertion_quality & SANDBOX_DISABLED runtime metrics stay N/A
-    client.evaluate_run(project_id, by_strat["L2"]["id"], {})
-    client.evaluate_run(project_id, by_strat["L3"]["id"], {})
-    client.evaluate_run(project_id, by_strat["L4"]["id"], {})
+    unreviewed = client.evaluate_run(project_id, by_strat["L2"]["id"])
+    na = next(m for m in unreviewed["metric_records"] if m["metric_name"] == "assertion_quality")
+    assert na["state"] == "N/A"
+    assert na["numeric_value"] is None
+    assert na["reason"] == "Assertions have not been human-reviewed yet"
+
+    faults = {
+        "L3": ("FAILED", "Runner exited without structured results"),
+        "L4": ("TIMEOUT", "Suite exceeded 60 seconds"),
+    }
+    for strategy, (state, reason) in faults.items():
+        run_id = by_strat[strategy]["id"]
+        execution_id = runner_fault(run_id, state)
+        evaluation = client.evaluate_run(project_id, run_id, execution_id=execution_id)
+        metrics = {m["metric_name"]: m for m in evaluation["metric_records"]}
+        assert metrics["execution_duration"]["state"] == state
+        assert metrics["execution_duration"]["numeric_value"] is None
+        assert metrics["execution_duration"]["reason"] == reason
+        assert metrics["line_coverage"]["state"] == "N/A"
 
     results = client.get_report_results(project_id)
     res_by_strat = {r["strategy"]: r for r in results["runs"]}
@@ -823,11 +860,26 @@ def test_t3_fe06_fe02_fe03_metric_states_zero_na_failed_timeout_propagate_to_rep
     assert strat_cells["L2"]["assertion_quality"]["excluded"].get("N/A") == 1
     assert strat_cells["L2"]["line_coverage"]["excluded"].get("N/A") == 1
 
-    _, csv_rows = parse_csv(client.export_runs_csv(project_id))
+    headers, csv_rows = parse_csv(client.export_runs_csv(project_id))
+    assert len(headers) == 137
+    assert {"seed_omission_reason", "timeout_seconds", "oracle_is_ground_truth"} <= set(headers)
     csv_by_strat = {r["strategy"]: r for r in csv_rows}
     assert float(csv_by_strat["L1"]["assertion_quality"]) == 0.0
     assert csv_by_strat["L2"]["assertion_quality"] == "N/A"
     assert csv_by_strat["L2"]["line_coverage"] == "N/A"
+    assert csv_by_strat["L1"]["assertion_quality_state"] == "MEASURED"
+    assert csv_by_strat["L1"]["assertion_quality_reason"] == ""
+    assert csv_by_strat["L2"]["assertion_quality_state"] == "N/A"
+    assert csv_by_strat["L2"]["assertion_quality_reason"] == na["reason"]
+    for strategy, (state, reason) in faults.items():
+        assert res_by_strat[strategy]["metrics"]["execution_duration"] == state
+        cell = strat_cells[strategy]["execution_duration"]
+        assert cell["valid_samples"] == 0
+        assert cell["excluded"] == {state: 1}
+        row = csv_by_strat[strategy]
+        assert row["execution_duration"] == state
+        assert row["execution_duration_state"] == state
+        assert row["execution_duration_reason"] == reason
 
 
 @pytest.mark.tier3

@@ -20,6 +20,10 @@ const config = {
   models: [{ provider: 'groq', model: 'model-a' }], strategies: ['L2'], repeats: 3, parameters,
 }
 const draft = { id: 'draft-1', name: 'Saved benchmark', config, run_count: 3 }
+const prompt = (strategy, version = 1) => ({
+  strategy, version, status: 'APPROVED', origin: 'USER_CUSTOM', sha256: String(version).repeat(64),
+  schema_version: 'v1', output_schema: { type: 'object', properties: { code: { type: 'string' } } },
+})
 const ready = { normalized_config: config, run_count: 3, can_freeze: true, missing_credentials: [], unapproved_strategies: [] }
 const blocked = { ...ready, run_count: 7, can_freeze: false, missing_credentials: ['groq'], unapproved_strategies: ['L2'] }
 const storageKey = 'test-quality-lab:experiment-draft:project-1'
@@ -35,6 +39,7 @@ beforeEach(() => {
   notifyManager.setScheduler(queueMicrotask)
   fetchMock = vi.fn(async (url) => {
     if (url.endsWith('/projects/project-1')) return Response.json({ name: 'Coverage project' })
+    if (url.includes('/prompts/')) return Response.json([prompt(url.split('/').at(-2))])
     if (url.endsWith('/datasets')) return Response.json([dataset])
     if (url.endsWith('/ai-configs/providers')) return Response.json(providers)
     if (url.endsWith('/ai-configs')) return Response.json([{ provider: 'groq', default_model: 'model-a' }])
@@ -376,6 +381,33 @@ describe('Experiment setup wizard', () => {
     })
   })
 
+  it('stops freeze and requests review when an approved prompt changes', async () => {
+    intercept('/experiments/validate', () => Response.json(ready))
+    await reviewSaved()
+    await vi.waitFor(() => expect(container.textContent).toContain('L2 v1 · prompt_sha256 ' + '1'.repeat(64)))
+    expect(container.textContent).toContain('temperature=0')
+    expect(container.textContent).toContain('groq/model-a')
+    intercept('/prompts/L2/versions', () => Response.json([prompt('L2', 2)]))
+    await click('Freeze Snapshot')
+    expect(get('[role=alert]').textContent).toContain('Prompt versions changed')
+    expect(container.textContent).toContain('L2 v2 · prompt_sha256 ' + '2'.repeat(64))
+    expect(requests('POST', '/experiments/draft-1/snapshots')).toHaveLength(0)
+  })
+
+  it('refreshes missing approvals on Validate and displays the newly approved version before freeze', async () => {
+    intercept('/prompts/L2/versions', () => Response.json([]))
+    intercept('/experiments/validate', () => Response.json(ready))
+    await reviewSaved()
+    await vi.waitFor(() => expect(container.textContent).toContain('No approved USER_CUSTOM version'))
+    expect(button('Freeze Snapshot').disabled).toBe(true)
+    intercept('/prompts/L2/versions', () => Response.json([prompt('L2', 3)]))
+    await click('Validate')
+    await vi.waitFor(() => expect(button('Freeze Snapshot').disabled).toBe(false))
+    expect(container.textContent).toContain('L2 v3 · prompt_sha256 ' + '3'.repeat(64))
+    expect(container.textContent).toContain('Ready to freeze.')
+    expect(requests('POST', '/experiments/draft-1/snapshots')).toHaveLength(0)
+  })
+
   it('revalidates after a freeze conflict and shows current prerequisites', async () => {
     const validate = vi.fn()
       .mockResolvedValueOnce(Response.json(ready))
@@ -482,6 +514,7 @@ describe('Experiment setup wizard', () => {
     const onRefresh = vi.fn(async () => refreshed)
     fetchMock.mockImplementation(async (url) => {
       if (url.endsWith('/sources')) return new Response(null, { status: 401 })
+      if (url.includes('/prompts/')) return Response.json([prompt(url.split('/').at(-2))])
       if (url.endsWith('/datasets')) return Response.json([{ id: 'dataset-1', name: 'Sample', current_revision: 1, valid_rows: 1 }])
       if (url.endsWith('/ai-providers')) return Response.json([{ id: 'provider-1', name: 'Groq', models: ['m1'] }])
       if (url.endsWith('/ai-configs')) return Response.json([])
@@ -511,16 +544,17 @@ describe('Experiment setup wizard', () => {
 
   it('supports CSV_ONLY input mode with source_id: null and raises function limit to 500 (M06, H05)', async () => {
     const csvRows = [
-      { row_number: 2, function_name: 'square', status: 'valid', source_sha256: 'a'.repeat(64) },
-      { row_number: 3, function_name: 'is_even', status: 'valid', source_sha256: 'b'.repeat(64) },
+      { row_number: 2, function_name: 'square', status: 'valid', has_embedded_source: true, source_sha256: 'a'.repeat(64) },
+      { row_number: 3, function_name: 'is_even', status: 'valid', source_origin: 'embedded', source_sha256: 'b'.repeat(64) },
+      { row_number: 5, function_name: 'linked_only', status: 'valid', source_sha256: 'c'.repeat(64), source_origin: 'reference', has_embedded_source: false },
       { row_number: 4, function_name: 'bad_fn', status: 'invalid', source_sha256: null },
     ]
     intercept('/datasets/dataset-1/versions/3', () => Response.json({
       dataset_id: 'dataset-1',
       revision: 3,
       rows: csvRows,
-      selected_rows: [2, 3],
-      reference_source_id: null,
+      selected_rows: [2, 3, 5],
+      reference_source_id: 'linked-source',
       reference_revision: null,
     }))
     let createdBody = null
@@ -531,7 +565,7 @@ describe('Experiment setup wizard', () => {
 
     await renderWizard()
     await vi.waitFor(() => expect(get('[role="radiogroup"][aria-label="Input mode"]')).not.toBeNull())
-    const csvModeRadio = [...container.querySelectorAll('[role="radio"]')].find((el) => el.textContent.includes('CSV_ONLY'))
+    const csvModeRadio = get('input[type="radio"][name="input-mode"][value="CSV_ONLY"]')
     await act(async () => csvModeRadio.click())
 
     await vi.waitFor(() => expect(get('#experiment-csv-dataset')).not.toBeNull())
@@ -540,6 +574,8 @@ describe('Experiment setup wizard', () => {
     expect(container.textContent).toContain('square')
     expect(container.textContent).toContain('is_even')
     expect(container.textContent).not.toContain('bad_fn')
+    expect(container.textContent).not.toContain('linked_only')
+    expect(csvModeRadio.checked).toBe(true)
 
     await click('Select all functions')
     await click('Continue')

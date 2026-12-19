@@ -412,7 +412,8 @@ class TestStaticPythonValidityAndGenerationSuccess:
 
         # 9. Execution duration in seconds
         dur = score_execution_duration(RunnerDurationPayload(duration_ms=1254))
-        assert dur.state == MetricState.MEASURED and dur.numeric_value == 1.25
+        assert dur.state == MetricState.MEASURED and dur.numeric_value == 1.254
+        assert score_execution_duration(RunnerDurationPayload(duration_ms=4)).numeric_value == 0.004
         assert score_execution_duration(None).state == MetricState.NOT_APPLICABLE
         assert score_execution_duration(
             RunnerDurationPayload(duration_ms=60000, runner_status="TIMEOUT")

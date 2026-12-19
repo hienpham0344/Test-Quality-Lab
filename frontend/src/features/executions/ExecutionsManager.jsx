@@ -23,6 +23,7 @@ import {
   triggerExecution,
   withSessionRefresh,
 } from '../../services/api'
+import { useRunOrdinals } from '../reports/use-run-ordinals'
 import { ExecutionCard } from './ExecutionCard'
 import { CancelExecutionModal } from './CancelExecutionModal'
 import { ExecutionDetailModal } from './ExecutionDetailModal'
@@ -109,7 +110,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
     retry: false,
     gcTime: 0,
     refetchInterval: ({ state }) =>
-      expired || [401, 403, 404, 501].includes(state.error?.status) ? false : 10000, // Background poll every 10s for active runs
+      expired || [401, 403, 404, 501].includes(state.error?.status) ? false : 5000,
     refetchOnWindowFocus: !expired,
     refetchOnReconnect: !expired,
   })
@@ -194,6 +195,8 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
   ])
 
   const executions = useMemo(() => executionsQuery.data || [], [executionsQuery.data])
+  const ordinals = useRunOrdinals(projectId, requestAuthed,
+    !expired && executions.some((item) => item.generation_run_id && item.ordinal == null))
 
   const siblingExecutionCount = useMemo(() => {
     if (!selectedForInspect?.generation_run_id) return 1
@@ -208,7 +211,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
     return executions.filter((exec) => {
       // Tab filter
       if (filterTab === 'ACTIVE') {
-        if (!['RUNNING', 'QUEUED', 'PENDING', 'CANCELLING'].includes(exec.status)) {
+        if (!['RUNNING', 'QUEUED', 'PENDING', 'PAUSED', 'CANCELLING'].includes(exec.status)) {
           return false
         }
       } else if (filterTab === 'COMPLETED') {
@@ -542,12 +545,19 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
         </div>
       )}
 
+      {executionsQuery.isSuccess && (
+        <p className="font-mono text-xs text-zinc-400">
+          {executions.filter((item) => item.status === 'QUEUED').length} queued · {' '}
+          {executions.filter((item) => item.status === 'CANCELLED').length} cancelled
+        </p>
+      )}
       {/* Executions List */}
       <div data-tour="executions-list" className="space-y-4">
         {filteredExecutions.map((exec) => (
           <ExecutionCard
             key={exec.id}
             execution={exec}
+            generationOrdinal={ordinals?.get(exec.generation_run_id)}
             onCancelClick={(target) => setSelectedForCancel(target)}
             onInspectClick={(target) => void handleInspectClick(target)}
           />

@@ -567,6 +567,7 @@ export function AssertionQualityCard({
           <p className="font-mono text-emerald-400 font-semibold pt-0.5 tabular-nums">
             {typeof passRate === 'number' ? `${passRate.toFixed(1)}%` : passRate}
           </p>
+          {summary.pass_rate_reason && <p className="mt-1 text-zinc-400">{summary.pass_rate_reason}</p>}
         </div>
         <div className="rounded-lg border border-carbon-700 bg-carbon-900 p-3">
           <span className="text-zinc-400 text-[11px]">Assertion Density</span>
@@ -696,7 +697,7 @@ export function AssertionQualityCard({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60 font-mono">
-                {filteredAssertions.map((ast) => {
+                {filteredAssertions.map((ast, index) => {
                   const statusMeta =
                     ASSERTION_STATUS_DEFINITIONS[ast.status] || ASSERTION_STATUS_DEFINITIONS.UNCHECKED
                   const normalizedType = normalizeAssertionType(ast.type)
@@ -706,7 +707,7 @@ export function AssertionQualityCard({
                   const isRowSaving = Boolean(ast.id && savingIds[ast.id])
                   const notesTooLong = Boolean(draft && draft.notes.length > MAX_REVIEW_NOTES_LENGTH)
                   return (
-                    <tr key={ast.id || ast.statement} className="hover:bg-slate-900/60 transition">
+                    <tr key={ast.id || `${ast.test_case}-${ast.line}-${index}`} className="hover:bg-slate-900/60 transition">
                       <td className="py-2.5 px-3 whitespace-nowrap">
                         <div className="flex flex-col">
                           <span className="text-slate-400 text-[10px]">{ast.id || 'AST'}</span>

@@ -5,9 +5,9 @@ import { ExperimentWorkflow } from './ExperimentWorkflow'
 import './login-motion.css'
 
 const capabilities = [
-  { title: 'Python & CSV', detail: 'Import Python functions or CSV datasets.', icon: Braces },
-  { title: 'Prompt L1–L5', detail: 'Configure and compare test generation strategies.', icon: ListChecks },
-  { title: 'Results & logs', detail: 'Review mutation, assertions, and AI logs.', icon: ScrollText },
+  { title: 'Python & CSV', detail: 'Validate Python ASTs and CSV rows.', icon: Braces },
+  { title: 'Prompt L1–L5', detail: 'Freeze a matrix with USER_CUSTOM prompts.', icon: ListChecks },
+  { title: 'Results & logs', detail: 'Review Appendix D metrics and AI logs.', icon: ScrollText },
 ]
 
 export function LoginLayout() {
@@ -18,14 +18,14 @@ export function LoginLayout() {
       <div className="relative mx-auto grid min-h-screen max-w-[1440px] content-center items-center gap-6 px-5 py-8 sm:gap-8 sm:px-8 sm:py-12 md:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] lg:gap-14">
         <aside className="space-y-4 md:space-y-6">
           <Link to="/" className="inline-flex min-h-11 items-center gap-3 font-mono text-sm uppercase tracking-widest text-indigo-200 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-indigo-300">
-            <FlaskConical size={22} aria-hidden="true" /> Test Quality Lab
+            <FlaskConical size={22} aria-hidden="true" /> LLM Test Quality Lab
           </Link>
           <div className="space-y-2 md:space-y-4">
             <p className="max-w-xl text-3xl font-semibold leading-tight tracking-tight sm:text-5xl">Evaluate AI-generated Python tests</p>
-            <p className="leading-7 text-[#c7c4d7]">Compare Python tests generated with different prompts.</p>
+            <p className="leading-7 text-[#c7c4d7]">Compare tests from controlled generation. Official L1–L5 templates await TBD-04 approval. Untrusted execution remains disabled (SANDBOX_DISABLED).</p>
           </div>
-          <section aria-label="Planned capabilities" className="hidden space-y-3 md:block">
-            <p className="font-mono text-xs uppercase tracking-widest text-sky-300">Planned capabilities</p>
+          <section aria-label="Experiment capabilities" className="hidden space-y-3 md:block">
+            <p className="font-mono text-xs uppercase tracking-widest text-sky-300">Experiment capabilities</p>
             <ul className="grid grid-cols-3 gap-3">
               {capabilities.map(({ title, detail, icon: Icon }) => (
                 <li key={title} className="login-motion-card group min-w-0 rounded-lg border border-[#353944] bg-[#171b26] p-3 lg:p-4">

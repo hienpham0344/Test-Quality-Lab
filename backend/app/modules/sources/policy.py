@@ -14,7 +14,7 @@ UNSUPPORTED_CALLS = frozenset({
 # Also check references, including aliases of capabilities exposed by standard modules.
 _UNSUPPORTED_ATTRIBUTES = UNSUPPORTED_CALLS | {
     "read_text", "read_bytes", "write_text", "write_bytes", "unlink", "mkdir", "makedirs",
-    "rmdir", "rename", "replace", "touch", "chmod", "chown", "symlink_to", "hardlink_to",
+    "rmdir", "rename", "touch", "chmod", "chown", "symlink_to", "hardlink_to",
     "glob", "rglob", "iterdir", "listdir", "scandir", "walk", "chdir", "getcwd", "environ",
     "system", "popen", "remove", "run", "Popen", "call", "check_call", "check_output",
     "rmtree", "move", "copyfile", "socket", "connect", "send", "recv", "urlopen",
@@ -57,6 +57,11 @@ def _check_policy(tree: ast.Module) -> None:
             continue
         raise SourceUnsupportedError(f"Top-level behavior is unsupported at line {node.lineno}")
 
+    replacements = {
+        call.func for call in ast.walk(tree)
+        if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "replace" and len(call.args) in (2, 3)
+    }
     for item in ast.walk(tree):
         if isinstance(item, ast.AsyncFunctionDef):
             raise SourceUnsupportedError(f"Async functions are unsupported at line {item.lineno}")
@@ -79,7 +84,8 @@ def _check_policy(tree: ast.Module) -> None:
             if item.id in UNSUPPORTED_CALLS or item.id.startswith("__"):
                 raise SourceUnsupportedError(f"Unsupported call '{item.id}' at line {item.lineno}")
         elif isinstance(item, ast.Attribute):
-            if item.attr.startswith("_") or item.attr in _UNSUPPORTED_ATTRIBUTES:
+            if (item.attr.startswith("_") or item.attr in _UNSUPPORTED_ATTRIBUTES
+                    or (item.attr == "replace" and item not in replacements)):
                 raise SourceUnsupportedError(
                     f"Unsupported attribute '{item.attr}' at line {item.lineno}"
                 )
@@ -103,6 +109,8 @@ def inspect_python(code: str) -> list[FunctionSummary]:
         for node in tree.body:
             if not isinstance(node, ast.FunctionDef):
                 continue
+            if len(node.name) > 128:
+                raise SourceInputError(f"Function name exceeds 128 characters at line {node.lineno}")
             if node.name in names:
                 raise SourceInputError(f"Duplicate function name at line {node.lineno}")
             if len(names) >= MAX_TARGET_FUNCTIONS:

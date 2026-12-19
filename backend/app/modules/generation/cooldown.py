@@ -28,8 +28,8 @@ class ProviderCooldown:
                 pass
 
     @staticmethod
-    def key(owner_id: uuid.UUID, provider: str, model: str) -> str:
-        digest = hashlib.sha256(f"{owner_id}:{provider}:{model}".encode()).hexdigest()
+    def key(credential_id: uuid.UUID, provider: str, model: str) -> str:
+        digest = hashlib.sha256(f"{credential_id}:{provider}:{model}".encode()).hexdigest()
         return f"tql:generation:cooldown:{digest}"
 
     def remaining(self, key: str) -> float:

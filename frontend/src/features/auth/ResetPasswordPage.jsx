@@ -57,7 +57,7 @@ export function ResetPasswordPage() {
   }
 
   return (
-    <AuthLayout title="Reset your password" description="Choose a new password for your Test Quality Lab account.">
+    <AuthLayout title="Reset your password" description="Choose a new password for your LLM Test Quality Lab account.">
       {token === undefined && <p role="status">Checking your link…</p>}
       {token === null && <p role="alert">This link is invalid or has expired.</p>}
       {status === 'done' && <p role="status" className="text-emerald-200">Password changed. You can now sign in.</p>}

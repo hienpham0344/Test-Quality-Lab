@@ -32,10 +32,14 @@ Implemented in `ExperimentMatrixPreview.jsx` and backed by `matrix-calculator.js
 
 ## Storage and Execution
 
-Save draft keeps the selected source ID and revision, function names and lines, model and
-strategy IDs, and repeats in the current browser tab (`sessionStorage`). The wizard uses the
-existing sources API and contains no API key or prompt template fields.
-Server-side experiment snapshots and execution remain outside this wizard.
+The wizard persists saved drafts on the server and keeps unsaved edits in this tab's
+`sessionStorage`. In `CSV_ONLY` mode it accepts valid rows marked as embedded.
+A linked Python file can supply a source hash without making a row eligible.
+
+Before freezing, review the models, generation parameters and each approved
+`USER_CUSTOM` prompt version and SHA-256. The wizard reloads the saved draft,
+validates readiness and checks the prompt versions again. A change requires another
+review. Generation opens the immutable snapshot returned by the server.
 
 **Continue setup** loads the saved experiment configuration and keeps subsequent
 draft edits in this tab. The link to **Generation** opens the snapshot picker.

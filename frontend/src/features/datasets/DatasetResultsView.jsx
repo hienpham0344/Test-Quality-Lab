@@ -536,9 +536,9 @@ export function DatasetResultsView({
                         )}
                       </td>
                       <td className="px-3 py-2 max-w-xs truncate text-emerald-300">
-                        {row.expected_output !== null && row.expected_output !== undefined ? (
+                        {row.expected_output !== undefined && (row.expected_output !== null || row.expected_output_provenance === 'csv') ? (
                           <span title={JSON.stringify(row.expected_output)}>
-                            {JSON.stringify(row.expected_output)}
+                            {JSON.stringify(row.expected_output)}{' '}
                             {row.expected_output_provenance && (
                               <span className="text-[10px] text-zinc-400 ml-1">
                                 ({row.expected_output_provenance})
@@ -546,11 +546,20 @@ export function DatasetResultsView({
                             )}
                           </span>
                         ) : (
-                          <span className="text-zinc-400">—</span>
+                          <span className="text-zinc-400">Not provided</span>
                         )}
                       </td>
-                      <td className="px-3 py-2 whitespace-nowrap text-zinc-400 text-[11px]">
-                        {row.runtime_status}
+                      <td className="px-3 py-2 text-zinc-400 text-[11px]">
+                        {row.runtime_status ?? 'N/A'}
+                        {row.runtime_reason && <p>{row.runtime_reason}</p>}
+                        <details className="mt-1 min-w-32 max-w-sm">
+                          <summary className="cursor-pointer text-zinc-200">Row {row.row_number} details</summary>
+                          <p>Source origin · {row.source_origin ?? (row.has_embedded_source ? 'embedded' : 'N/A')}</p>
+                          <p className="break-all">Source SHA-256 · {row.source_sha256 ?? 'N/A'}</p>
+                          {row.embedded_source_preview && (
+                            <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words text-zinc-200">{row.embedded_source_preview}</pre>
+                          )}
+                        </details>
                       </td>
                     </tr>
                   )

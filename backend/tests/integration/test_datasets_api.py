@@ -158,7 +158,7 @@ def test_csv_preview_is_bounded_but_validates_all_rows(api):
     assert preview.status_code == 200
     assert preview.json()["row_count"] == 25
     assert len(preview.json()["preview_rows"]) == 20
-    malformed = client.post(url, content=data + b"bad,width,extra\n", headers=headers)
+    malformed = client.post(url, content=data + b'bad,"unclosed\n', headers=headers)
     assert malformed.status_code == 422
     assert "rows.27" in malformed.json()["detail"]["fields"]
 
@@ -181,7 +181,7 @@ def test_csv_import_rejects_invalid_mapping_without_persisting(api, mapping):
 
 
 @pytest.mark.parametrize("action", ["preview", "import"])
-@pytest.mark.parametrize("data", [b"\xff", b"name,name\nf,g\n", b"name,note\nf\n"])
+@pytest.mark.parametrize("data", [b"\xff", b"name,name\nf,g\n", b'name,note\nf,"missing end\n'])
 def test_csv_endpoints_report_encoding_and_schema_errors(api, action, data):
     client, project_id, _, _ = api
     base = f"/api/v1/projects/{project_id}/datasets"
@@ -593,7 +593,7 @@ def test_csv_upload_exact_limit_and_bounded_original(api_with_db, size):
     with Session(engine) as db:
         dataset = db.scalar(select(Dataset))
         assert dataset.original_sha256 == digest
-        assert dataset.original_csv == (data if size <= 1024 * 1024 else None)
+        assert dataset.original_csv == data
     if size == CSV_MAX_REQUEST_BYTES:
         for endpoint in ("preview", "import"):
             response = client.post(f"{base}/{endpoint}", params=params, content=data + b"x", headers=headers)

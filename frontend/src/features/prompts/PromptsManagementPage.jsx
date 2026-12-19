@@ -12,10 +12,10 @@ import {
   getPromptReadiness,
   listPrompts,
   listPromptVersions,
-  normalizePromptVersion,
   renderPromptPreview,
   withSessionRefresh,
 } from '../../services/api'
+import { validOutputSchema, validPromptVersion, validSchemaVersion } from './protocol'
 
 const strategies = ['L1', 'L2', 'L3', 'L4', 'L5']
 const placeholders = ['function_name', 'function_signature', 'function_code', 'module_code', 'csv_cases', 'docstring']
@@ -51,8 +51,6 @@ const statusStyles = {
   Empty: 'border-carbon-600 bg-carbon-800 text-zinc-400',
 }
 const versionStatuses = { APPROVED: 'Approved', UNAPPROVED: 'Unapproved', DEPRECATED: 'Deprecated' }
-const SCHEMA_VERSION_PATTERN = /^[A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*$/
-const ALLOWED_JSON_SCHEMA_TYPES = new Set(['array', 'boolean', 'integer', 'null', 'number', 'object', 'string'])
 
 function isExpired(error) {
   return error instanceof ApiError && error.status === 401
@@ -64,7 +62,7 @@ function deepEqualJson(a, b) {
 
 export function validateProtocolFields(schemaVersionText, outputSchemaText) {
   const version = String(schemaVersionText ?? '').trim() || DEFAULT_SCHEMA_VERSION
-  if (version.length > 64 || !SCHEMA_VERSION_PATTERN.test(version)) {
+  if (!validSchemaVersion(version)) {
     return { error: 'Enter a valid schema_version (e.g. pytest-module/v1, up to 64 safe characters).' }
   }
   const rawSchema = String(outputSchemaText ?? '').trim()
@@ -83,35 +81,11 @@ export function validateProtocolFields(schemaVersionText, outputSchemaText) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return { error: 'Output schema must be a JSON object.' }
   }
-  if (Object.hasOwn(parsed, 'type')) {
-    const types = Array.isArray(parsed.type) ? parsed.type : [parsed.type]
-    if (!types.length || types.some((t) => typeof t !== 'string' || !ALLOWED_JSON_SCHEMA_TYPES.has(t))) {
-      return { error: 'Output schema has an invalid JSON Schema "type".' }
-    }
-  }
-  if (Object.hasOwn(parsed, 'properties') && (!parsed.properties || typeof parsed.properties !== 'object' || Array.isArray(parsed.properties))) {
-    return { error: 'Output schema "properties" must be a JSON object.' }
-  }
-  if (Object.hasOwn(parsed, 'required') && (!Array.isArray(parsed.required) || parsed.required.some((item) => typeof item !== 'string'))) {
-    return { error: 'Output schema "required" must be an array of property names.' }
+  if (!validOutputSchema(parsed)) {
+    return { error: 'Use type "object" with non-empty properties, valid nested schemas and unique required keys defined in properties.' }
   }
   const isDefault = version === DEFAULT_SCHEMA_VERSION && deepEqualJson(parsed, DEFAULT_OUTPUT_SCHEMA)
   return { schema_version: version, output_schema: parsed, isDefault }
-}
-
-function versionHasValidProtocol(rawVersion) {
-  const normalized = normalizePromptVersion(rawVersion)
-  if (!normalized || normalized.origin === 'LEGACY_UNKNOWN') return true
-  if (normalized.origin !== 'USER_CUSTOM') return false
-  if (!normalized.schema_version && !normalized.output_schema) return true
-  if (!normalized.schema_version || !normalized.output_schema) return false
-  return !validateProtocolFields(normalized.schema_version, JSON.stringify(normalized.output_schema)).error
-}
-
-function isLegacyMissingProtocol(rawVersion) {
-  if (!rawVersion) return false
-  if (rawVersion.origin === 'LEGACY_UNKNOWN' && (!rawVersion.schema_version || !rawVersion.output_schema)) return true
-  return false
 }
 
 function PromptError({ error }) {
@@ -171,7 +145,7 @@ function StatusBadge({ status }) {
 }
 
 function OriginBadge({ origin }) {
-  const value = typeof origin === 'string' && origin ? origin : 'USER_CUSTOM'
+  const value = typeof origin === 'string' && origin ? origin : 'LEGACY_UNKNOWN'
   return (
     <Badge variant={value === 'USER_CUSTOM' ? 'info' : 'warning'} className="font-mono">
       {value}
@@ -323,9 +297,7 @@ function VersionHistory({ history, onApprove, writing, error, notice }) {
       {history.data?.length === 0 && <p className="text-sm text-zinc-400">No versions yet.</p>}
       {history.data?.length > 0 && <ul className="space-y-2">
         {history.data.map((version) => {
-          const legacyBlocked = isLegacyMissingProtocol(version)
-          const protocolValid = versionHasValidProtocol(version)
-          const canApprove = !legacyBlocked && protocolValid
+          const canApprove = validPromptVersion(version)
           return (
             <li key={version.id} className="space-y-2.5 rounded-lg border border-carbon-700 bg-carbon-900 p-3">
               <div className="flex flex-wrap items-center gap-2">
@@ -339,7 +311,7 @@ function VersionHistory({ history, onApprove, writing, error, notice }) {
                   <button
                     type="button"
                     disabled={Boolean(writing) || history.isError || !canApprove}
-                    title={!canApprove ? 'Legacy version missing USER_CUSTOM output_schema; create a new version with a valid schema.' : undefined}
+                    title={!canApprove ? 'Invalid origin or schema. Use a USER_CUSTOM output_schema and create a new version with a valid schema.' : undefined}
                     onClick={() => onApprove(version.version)}
                     className={secondaryButton}
                   >
@@ -347,9 +319,9 @@ function VersionHistory({ history, onApprove, writing, error, notice }) {
                   </button>
                 )}
               </div>
-              {legacyBlocked && version.status === 'UNAPPROVED' && (
+              {!canApprove && version.status === 'UNAPPROVED' && (
                 <p className="text-xs text-amber-300">
-                  Legacy version lacks a validated <code className="font-mono">output_schema</code>; create a new <code className="font-mono">USER_CUSTOM</code> version to approve.
+                  Approval requires a valid <code className="font-mono">output_schema</code>. Create a new <code className="font-mono">USER_CUSTOM</code> version to approve.
                 </p>
               )}
               <details className="text-sm text-zinc-300">
@@ -434,7 +406,7 @@ function StrategyPanel({ projectId, strategy, slot, history, draft, updateDraft,
   const [approvalError, setApprovalError] = useState(null)
   const [approvalNotice, setApprovalNotice] = useState('')
   const approved = history.isError ? undefined : history.data?.find(
-    (item) => item.version === slot?.approved_version && item.status === 'APPROVED',
+    (item) => item.version === slot?.approved_version && item.status === 'APPROVED' && validPromptVersion(item),
   )
 
   function createVersion(event) {
@@ -462,7 +434,7 @@ function StrategyPanel({ projectId, strategy, slot, history, draft, updateDraft,
   function approve(version) {
     setApprovalNotice('')
     const target = history.data?.find((item) => item.version === version)
-    if (target && (isLegacyMissingProtocol(target) || !versionHasValidProtocol(target))) {
+    if (!validPromptVersion(target)) {
       setApprovalError('This version does not have a valid USER_CUSTOM output_schema. Create a new version with a valid schema before approving.')
       return
     }
@@ -579,7 +551,7 @@ function BundleFinalize({ projectId, runWrite, writing }) {
           })}
         </div>
         <PromptError error={error} />
-        <button type="submit" disabled={Boolean(writing) || !confirmed} className={primaryButton}>
+        <button type="submit" disabled={Boolean(writing) || !confirmed || Boolean(validateProtocolFields(bundleSchemaVersion, bundleOutputSchemaText).error)} className={primaryButton}>
           {writing === 'finalize' ? 'Finalizing…' : 'Finalize bundle'}
         </button>
       </form>

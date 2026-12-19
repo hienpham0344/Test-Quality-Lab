@@ -452,6 +452,32 @@ describe('Coverage never invents line data from a percentage', () => {
     vi.unstubAllGlobals()
   })
 
+  it('withholds a perfect assertion rate for incomplete or unverified execution evidence', async () => {
+    await act(async () => r.render(<QualityEvaluationView execution={{
+      id: 'e1', status: 'COMPLETED', total_cases: 2, completed_cases: 1,
+      cases: [{ name: 'ok', status: 'PASSED' }, { name: 'late', status: 'TIMEOUT' }],
+      assertion_details: { assertions: [{ status: 'VERIFIED' }], summary: { pass_rate: 100 } },
+    }} />))
+    const label = [...box.querySelectorAll('span')].find((item) => item.textContent === 'Pass / Verified Rate')
+    expect(label.nextElementSibling.textContent).toBe('N/A')
+    expect(label.parentElement.textContent).toContain('timed out')
+  })
+
+  it.each([
+    [0, 'FAILED', '0.0%'], [100, 'VERIFIED', '100.0%'], [null, 'VERIFIED', 'N/A'],
+    ['N/A', 'VERIFIED', 'N/A'], ['TIMEOUT', 'VERIFIED', 'TIMEOUT'], ['FAILED', 'VERIFIED', 'FAILED'],
+    [0, 'VERIFIED', 'N/A'], [100, 'UNCHECKED', 'N/A'],
+  ])('checks the reported assertion rate %s against status %s', async (pass_rate, status, expected) => {
+    await act(async () => r.render(<QualityEvaluationView execution={{
+      id: 'e1', status: 'COMPLETED', total_cases: 1, completed_cases: 1, passed_cases: 1,
+      failed_cases: 0, error_cases: 0, skipped_cases: 0, timeout_cases: 0, cases: [{ name: 'ok', status: 'PASSED' }],
+      oracle: { summary: { DATASET_VERIFIED: 1 } }, measurement_evidence: { verified: true },
+      assertion_details: { assertions: [{ test_case: 'ok', status }], summary: { pass_rate } },
+    }} />))
+    const label = [...box.querySelectorAll('span')].find((item) => item.textContent === 'Pass / Verified Rate')
+    expect(label.nextElementSibling.textContent).toBe(expected)
+  })
+
   it('shows the percentage and says line details are missing, with no fabricated ranges or file name', async () => {
     await act(async () => r.render(
       <QualityEvaluationView execution={{ id: 'run-1', status: 'COMPLETED', metrics: { coverage: 75 } }} />,

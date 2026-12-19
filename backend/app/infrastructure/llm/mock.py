@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -142,6 +143,7 @@ class MockLLMAdapter:
                 if name and name.isidentifier()
                 else "def test_generated_case():\n    assert 1 + 1 == 2\n"
             )
+            content = json.dumps({"test_module": content})
         total_tok = outcome.prompt_tokens + outcome.completion_tokens
         return LLMResponse(
             provider=self._provider_id,

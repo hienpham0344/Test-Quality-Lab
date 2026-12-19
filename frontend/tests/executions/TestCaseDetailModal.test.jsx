@@ -210,6 +210,13 @@ describe('TestCaseDetailModal component (UC-09)', () => {
     expect(container.textContent).toContain('N/A — Mutation score not evaluated for this case.')
   })
 
+  it('treats strings and assertions without a status as unchecked', async () => {
+    const testCase = { ...mockPassedCase, assertions: ['assert a', { statement: 'assert b' }] }
+    await act(async () => root.render(<TestCaseDetailModal testCase={testCase} onClose={vi.fn()} />))
+    expect(container.textContent.match(/Unchecked/g)).toHaveLength(2)
+    expect(container.textContent).not.toContain('invariant assertions verified')
+  })
+
   it('renders per-test assertion quality impact and evaluated assertions list (UC-10 DoD)', async () => {
     const caseWithAssertions = {
       id: 'case-ast',

@@ -12,8 +12,12 @@ Untrusted Python execution remains strictly disabled (`SANDBOX_DISABLED`): gener
 - `approved_snapshots: list[ApprovedSnapshotOption]` — Frozen snapshots belonging to the project (`id`, `experiment_id`, `name`, `snapshot_number`, `input_mode`, `run_count`, `can_start`). `can_start` is `true` only when required provider credentials exist, frozen prompts satisfy protocol validation, and the snapshot has no active (`QUEUED`, `RUNNING`, or `PAUSED`) generation job.
 - `jobs: list[GenerationJobOutput]` — Project generation jobs (`id`, `project_id`, `snapshot_id`, `request_id`, `status`, `celery_task_id`, `error_summary`, `cancel_reason`, `cancelled_at`, `created_at`, `updated_at`), where `status` is `QUEUED | RUNNING | PAUSED | CANCELLING | COMPLETED | FAILED | CANCELLED`.
 - `runs: list[GenerationRunOutput]` — Generation runs (`id`, `job_id`, `snapshot_id`, `ordinal`, `function_name`, `provider`, `model`, `strategy`, `repeat`, `status`, `attempt_count`, `artifact_eligible`, `validation_failed_stage`, `artifact_sha256`, `error`).
-  - Run `status` values: `QUEUED`, `RUNNING`, `PAUSED`, `COMPLETED`, `FAILED`, `TIMEOUT`, `CANCELLED`. Only `COMPLETED`, `FAILED`, `TIMEOUT`, and `CANCELLED` are terminal.
+  - Run `status` values include `QUEUED`, `RUNNING`, `PAUSED`, `CANCELLING`, `COMPLETED`, `FAILED`, `TIMEOUT`, `CANCELLED`. Only `COMPLETED`, `FAILED`, `TIMEOUT`, and `CANCELLED` are terminal.
   - Optional `error` contains `stage`, `code`, `message`, and ISO-8601 UTC `occurred_at`, recursively scrubbed via `redact_secrets()`.
+
+`ApprovedSnapshotOption.input_mode` identifies the frozen inputs (`PYTHON`, `CSV_WITH_REFERENCE` or `CSV_ONLY`). `GenerationRunOutput.ordinal` is the one-based position in the frozen run matrix. It stays stable across retries.
+
+For status counts, `GET /api/v1/projects/{project_id}/reports/progress` accepts optional `snapshot_id` and `experiment_id` UUIDs. The [reporting API](reports.md) rejects `DELETE /reports/runs/{run_id}` with `409 RUN_INVALID_STATE` when a run or linked execution is `PENDING`, `QUEUED`, `RUNNING`, `PAUSED` or `CANCELLING`. Both the 137-column `results.csv` and the expanded `strategy-comparison.csv` return `422 INPUT_INVALID` for an empty selection.
 
 ## Idempotent Start (`FR-GEN-001`, `FR-EXP-004`)
 
@@ -57,7 +61,7 @@ Untrusted Python execution remains strictly disabled (`SANDBOX_DISABLED`): gener
 - **Raw response & metadata (`FR-GEN-002`, `BR-12`)**: Stores secret-redacted `raw_response` and recursively scrubbed `response_metadata` (`provider`, `model_requested`, `model_returned`, `finish_reason`, `truncated`, `usage`, `latency_ms`, frozen `parameters`, `schema_version`, `system_prompt_sha256`, `user_prompt_sha256`, `response_sha256`, `received_at`).
 - **Schema & stage validation (`FR-GEN-003`, `FR-GEN-004`)**: Validates against the frozen `output_schema` (`schema_version`, e.g. `pytest-module/v1`) and records separate stages:
   `generated`, `parsed`, `syntax_valid`, `structure_valid` (non-empty `def test_*`), `target_linked` (references target function), `collected` (`collection_mode: "static-ast"` discovery), and `executable` (`NOT_VERIFIED` while `SANDBOX_DISABLED`).
-- **Strict static completion gate (`SRS §4.4`, `NFR-DAT-001`)**: A `GenerationRun` transitions to **`COMPLETED` only when `parsed`, `syntax_valid`, `structure_valid`, and `target_linked` (+ static discovery) all pass**. Any response that fails schema parsing, Python syntax, test structure, or target-function linkage transitions to **`FAILED`** with `error.code = "ARTIFACT_INVALID"` and explicit `failed_stage` (preserving the redacted raw response and stage diagnostics for `Structural Validity` / `Syntax Validity` evaluation).
+- **Strict static completion gate (`SRS §4.4`, `NFR-DAT-001`)**: A `GenerationRun` transitions to **`COMPLETED` only when `parsed`, `syntax_valid`, `structure_valid`, and `target_linked` (+ static discovery) all pass**. Any response that fails schema parsing, Python syntax, test structure, or target-function linkage transitions to **`FAILED`** with `error.code = "ARTIFACT_INVALID"` and explicit `validation_failed_stage` on the run and `validation.failed_stage` on the artifact. For syntax failures the pair `error.stage` / `validation.failed_stage` is `syntax` / `syntax_valid`. For missing target calls it is `target_link` / `target_linked`. The redacted response and diagnostics remain available for structural and syntax evaluation.
 
 ## Read Run Artifacts, Redacted Prompt & Attempts (`UC-09`, `FR-PRM-002`, `FR-RPT-002`)
 

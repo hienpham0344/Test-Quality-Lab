@@ -24,14 +24,14 @@ class ExperimentConfigInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source_id: uuid.UUID | None = None
-    source_revision: int | None = Field(default=None, gt=0)
+    source_revision: StrictInt | None = Field(default=None, gt=0)
     function_names: list[str] = Field(min_length=1, max_length=MAX_TARGET_FUNCTIONS)
     dataset_id: uuid.UUID | None = None
-    dataset_revision: int | None = Field(default=None, gt=0)
+    dataset_revision: StrictInt | None = Field(default=None, gt=0)
     selected_rows: list[StrictInt] | None = None
     models: list[ModelTargetInput] = Field(min_length=1, max_length=50)
     strategies: list[StrategyCode] = Field(min_length=1, max_length=5)
-    repeats: int = Field(default=1, ge=1, le=MAX_PLANNED_RUNS)
+    repeats: StrictInt = Field(default=1, ge=1, le=MAX_PLANNED_RUNS)
     parameters: GenerationParameters = Field(default_factory=GenerationParameters)
 
     @property

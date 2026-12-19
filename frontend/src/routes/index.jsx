@@ -99,7 +99,7 @@ export default function AppRoutes({ session, expired, logoutNotice, signingOut, 
   return (
     <Routes>
       <Route element={<MainLayout signedIn={Boolean(session)} signingOut={signingOut} onSignOut={onSignOut} />}>
-        <Route path="/" element={session ? <Navigate to="/workspace" replace /> : <HomePage />} />
+        <Route path="/" element={<HomePage signedIn={Boolean(session)} />} />
       </Route>
       <Route element={<RequireSession session={session} expired={expired} logoutNotice={logoutNotice} signingOut={signingOut} />}>
         <Route element={<WorkspaceLayout session={session} signingOut={signingOut} onSignOut={onSignOut} onRefresh={onRefresh} onExpire={onExpire} />}>

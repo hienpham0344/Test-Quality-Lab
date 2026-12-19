@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import uuid
 from pathlib import Path
 
@@ -9,7 +10,6 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
-from sqlalchemy.pool import StaticPool
 
 from app.core.config import Settings
 from app.core.security import CredentialVault
@@ -70,9 +70,9 @@ def _finalize_all_prompts(client: TestClient, project_id: uuid.UUID) -> None:
 
 @pytest.fixture
 def gen_qa_api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
+    # Concurrent ownership checks run before the launch lock. Each request needs
+    # its own connection and transaction while sharing the same database.
+    engine = create_engine(f"sqlite:///{tmp_path / 'generation.sqlite'}")
     Base.metadata.create_all(engine)
     vault = CredentialVault(f"k1:{TEST_KEY}")
     artifact_dir = tmp_path / "artifacts"
@@ -163,6 +163,7 @@ def gen_qa_api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
             "ds_a_rev": ds_a_rev,
         }
     app.dependency_overrides.clear()
+    engine.dispose()
 
 
 def _create_and_freeze_snapshot(
@@ -259,12 +260,12 @@ def test_transient_503_retries_only_remaining_runs_and_writes_verified_artifacts
     adapter = MockLLMAdapter(
         ProviderId.GROQ,
         steps=[
-            MockSuccess(content="def test_div_r1():\n    assert divide(6, 2) == 3.0\n"),
+            MockSuccess(content=json.dumps({"test_module": "def test_div_r1():\n    assert divide(6, 2) == 3.0\n"})),
             MockHTTPError(
                 status_code=503, body="Service temporarily overloaded", reflect_api_key=True
             ),
-            MockSuccess(content="def test_div_r2():\n    assert divide(8, 2) == 4.0\n"),
-            MockSuccess(content=f"# leaked {secret}\ndef test_div_r3():\n    assert divide(9, 3) == 3\n"),
+            MockSuccess(content=json.dumps({"test_module": "def test_div_r2():\n    assert divide(8, 2) == 4.0\n"})),
+            MockSuccess(content=json.dumps({"test_module": f"# leaked {secret}\ndef test_div_r3():\n    assert divide(9, 3) == 3\n"})),
         ],
     )
     registry = MockLLMAdapter.build_registry(adapter)
@@ -420,9 +421,9 @@ def test_mid_batch_cancellation_stops_remaining_queued_runs_and_multi_project_is
         ProviderId.GROQ,
         steps=[
             MockSuccess(
-                content="def test_run_1():\n    assert divide(2, 2) == 1\n", on_call=cancel_during_first_run
+                content=json.dumps({"test_module": "def test_run_1():\n    assert divide(2, 2) == 1\n"}), on_call=cancel_during_first_run
             ),
-            MockSuccess(content="def test_should_not_run():\n    assert True\n"),
+            MockSuccess(content=json.dumps({"test_module": "def test_should_not_run():\n    assert True\n"})),
         ],
     )
     with Session(gen_qa_api["engine"]) as db:

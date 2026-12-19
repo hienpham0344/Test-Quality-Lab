@@ -1,4 +1,4 @@
-export default function PlannedModuleCard({ title, description, status = 'Planned · not implemented' }) {
+export default function PlannedModuleCard({ title, description, status }) {
   return (
     <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 transition hover:border-slate-700">
       <h3 className="font-medium text-slate-200">{title}</h3>

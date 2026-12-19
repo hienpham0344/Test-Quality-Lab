@@ -18,6 +18,7 @@ from app.core.config import get_settings
 from app.core.exceptions import AppError, ErrorCode
 from app.core.logging import redact_secrets
 from app.infrastructure.queue import artifact_cleanup as artifact_cleanup_queue
+from app.infrastructure.sandbox.policy import SandboxPolicy
 from app.modules.audit.cleanup import ArtifactCleanupRepository
 from app.modules.audit.service import AuditAction, AuditService
 from app.modules.projects.repository import ProjectRepository
@@ -91,6 +92,8 @@ RUNS_CSV_HEADERS: tuple[str, ...] = (
     "top_p",
     "max_tokens",
     "seed",
+    "seed_omission_reason",
+    "timeout_seconds",
     "repeat_index",
     "status",
     "generation_latency_ms",
@@ -105,6 +108,7 @@ RUNS_CSV_HEADERS: tuple[str, ...] = (
     "oracle_source",
     "oracle_usable",
     "oracle_reason",
+    "oracle_is_ground_truth",
     "structural_validity",
     "syntax_validity",
     "pytest_collection",
@@ -125,7 +129,11 @@ _COMPARISON_METRIC_CSV_COLUMNS: tuple[str, ...] = tuple(
     for m in APPENDIX_D_METRICS
     for col in (
         f"{m}_mean",
+        f"{m}_min",
+        f"{m}_max",
         f"{m}_pooled",
+        f"{m}_pooled_numerator",
+        f"{m}_pooled_denominator",
         f"{m}_valid_samples",
         f"{m}_excluded",
         f"{m}_unit",
@@ -171,7 +179,7 @@ STRATEGY_COMPARISON_CSV_HEADERS: tuple[str, ...] = (
 )
 
 ACTIVE_RUN_STATUSES: frozenset[str] = frozenset(
-    {"QUEUED", "PENDING", "RUNNING", "CANCELLING"}
+    {"QUEUED", "PENDING", "RUNNING", "PAUSED", "CANCELLING"}
 )
 _ALLOWED_QUALITY_FILTERS: frozenset[str] = frozenset(
     {"ALL", "ONLY_PASSING", "HAS_FAILURES", "HIGH_COVERAGE"}
@@ -181,10 +189,10 @@ _ALLOWED_SORT_KEYS: frozenset[str] = frozenset(
 )
 
 
-def _metric_display(state: str, value: float | None) -> MetricDisplayValue:
+def _metric_display(state: str, value: float | None, *, digits: int = 2) -> MetricDisplayValue:
     norm = state.strip().upper()
     if norm == "MEASURED" and value is not None:
-        return 0.0 if value == 0.0 else round(float(value), 2)
+        return 0.0 if value == 0.0 else round(float(value), digits)
     if norm == "TIMEOUT":
         return "TIMEOUT"
     if norm == "FAILED":
@@ -192,12 +200,12 @@ def _metric_display(state: str, value: float | None) -> MetricDisplayValue:
     return "N/A"
 
 
-def _aggregate_metric(pairs: list[tuple[str, float | None]]) -> MetricDisplayValue:
+def _aggregate_metric(pairs: list[tuple[str, float | None]], *, digits: int = 2) -> MetricDisplayValue:
     """Aggregate metric values while preserving 0.0 and never collapsing FAILED/TIMEOUT-only sets into N/A."""
     measured = [float(val) for st, val in pairs if st.strip().upper() == "MEASURED" and val is not None]
     if measured:
         avg = sum(measured) / len(measured)
-        return 0.0 if avg == 0.0 else round(avg, 2)
+        return 0.0 if avg == 0.0 else round(avg, digits)
     non_na_states = {st.strip().upper() for st, _ in pairs if st.strip().upper() != "N/A"}
     if not non_na_states:
         return "N/A"
@@ -329,7 +337,7 @@ class ReportingService:
         br_cov = _metric_display(*ReportingService._proj_pair(run, "branch_coverage"))
         mut = _metric_display(run.mutation_score_state, run.mutation_score_value)
         ast_q = _metric_display(run.assertion_quality_state, run.assertion_quality_value)
-        exec_dur = _metric_display(*ReportingService._proj_pair(run, "execution_duration"))
+        exec_dur = _metric_display(*ReportingService._proj_pair(run, "execution_duration"), digits=4)
         gen_succ = _metric_display(*ReportingService._proj_pair(run, "generation_success_rate"))
 
         return ReportRunItemOutput(
@@ -586,7 +594,8 @@ class ReportingService:
             pass_rate = _aggregate_metric(recorded_pass_pairs) if recorded_pass_pairs else "N/A"
 
         def agg_for(mname: str) -> MetricDisplayValue:
-            return _aggregate_metric([self._proj_pair(r, mname) for r in runs])
+            return _aggregate_metric([self._proj_pair(r, mname) for r in runs],
+                                     digits=4 if mname == "execution_duration" else 2)
 
         comparability = self._compute_comparability(runs)
         comparison_exports = StrategySummaryService.build_comparison_rows_from_views(runs)
@@ -616,8 +625,8 @@ class ReportingService:
             strategy_comparison=matrix,
         )
 
-    @staticmethod
     def _apply_normalized_filters_and_sort(
+        self,
         runs: list[UnifiedRunView],
         *,
         filters: HistoryFilters,
@@ -648,9 +657,16 @@ class ReportingService:
 
         reverse = sort_dir.strip().lower() != "asc"
         filtered: list[UnifiedRunView] = []
+        # The same SQL predicate drives history and every projection of a generation run.
+        matching = (
+            self.repo.matching_generation_ids(runs[0].project_id, run_filter)
+            if runs and any(vars(run_filter).values()) else None
+        )
         for r in runs:
-            normalized_run = replace(r, strategy=normalize_strategy_code(r.strategy))
-            if not run_filter.matches(normalized_run):
+            if r.generation_run_id is not None:
+                if matching is not None and r.id not in matching:
+                    continue
+            elif not run_filter.matches(replace(r, strategy=normalize_strategy_code(r.strategy))):
                 continue
 
             r_status = r.status.upper()
@@ -870,6 +886,10 @@ class ReportingService:
                     params.get("top_p"),
                     params.get("max_tokens"),
                     params.get("seed"),
+                    "" if params.get("seed") is not None else (
+                        params.get("seed_omission_reason") or "not_supported_or_not_configured"
+                    ),
+                    r.timeout_seconds or params.get("timeout_seconds") or SandboxPolicy().timeout_seconds,
                     r.repeat_index,
                     r.status,
                     r.generation_latency_ms,
@@ -884,12 +904,16 @@ class ReportingService:
                     oracle.get("source") or "",
                     oracle.get("usable"),
                     oracle.get("reason") or "",
+                    oracle.get("is_ground_truth"),
                     *metric_cells,
                     *detail_cells,
                     r.error_message or "",
                     r.created_at.isoformat() + "Z",
                 ]
             )
+        if not rows:
+            raise AppError(ErrorCode.INPUT_INVALID, "No matching report rows available to export",
+                           {"export": "No matching rows"})
         return serialize_csv_rows(RUNS_CSV_HEADERS, rows)
 
     def export_strategy_comparison_csv(
@@ -967,7 +991,11 @@ class ReportingService:
                 per_metric_cells.extend(
                     [
                         cell.mean if pool_ok else None,
+                        cell.min if pool_ok else None,
+                        cell.max if pool_ok else None,
                         cell.pooled_value if pool_ok else None,
+                        cell.pooled_numerator if pool_ok else None,
+                        cell.pooled_denominator if pool_ok else None,
                         cell.valid_samples,
                         json.dumps(cell.excluded, sort_keys=True) if cell.excluded else "",
                         cell.unit,
@@ -1013,6 +1041,9 @@ class ReportingService:
                     "; ".join(item.comparability_reasons),
                 ]
             )
+        if not rows:
+            raise AppError(ErrorCode.INPUT_INVALID, "No matching report rows available to export",
+                           {"export": "No matching rows"})
         return serialize_csv_rows(STRATEGY_COMPARISON_CSV_HEADERS, rows)
 
     def delete_run_result(

@@ -154,3 +154,14 @@ def test_replacement_preserves_id_and_created_at_and_rejects_bad_headers(harness
     rejected = client.put(endpoint, json={"api_key":invalid,"default_model":"test-c"})
     assert rejected.status_code == 422 and invalid[:32] not in rejected.text
     assert client.get(f"/api/v1/projects/{project_id}/ai-configs").json() == [new]
+
+
+def test_foreign_project_is_rejected_before_vault_initialization(harness):
+    client, _, project_id, _, other_id, state = harness
+    state["user_id"] = other_id
+    app.dependency_overrides[get_vault] = lambda: pytest.fail("Vault initialized for non-owner")
+    base = f"/api/v1/projects/{project_id}/ai-configs"
+    for response in (client.get(base), client.put(f"{base}/groq", json={}),
+                     client.post(f"{base}/groq/rotate-encryption")):
+        assert response.status_code == 404
+        assert response.json()["detail"]["code"] == "NOT_FOUND"

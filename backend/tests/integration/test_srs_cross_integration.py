@@ -303,7 +303,7 @@ def test_csv_only_full_pipeline_immutability_10_metrics_backup_and_uc13_delete(
     )
     adapter = MockLLMAdapter(
         ProviderId.GROQ,
-        steps=[MockSuccess(content=generated_test_code)] * 4,
+        steps=[MockSuccess(content=json.dumps({"test_module": generated_test_code}))] * 4,
     )
     with Session(engine) as db:
         finished = GenerationExecutionService(

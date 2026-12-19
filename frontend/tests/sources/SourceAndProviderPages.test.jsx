@@ -167,7 +167,7 @@ describe('Python source (#27)', () => {
   it('saves multiple Python files and retries only the failed file', async () => {
     fetchMock.mockImplementation(async (_url, options) => {
       if (options.method !== 'POST') return { ok: true, json: async () => [] }
-      const { code } = JSON.parse(options.body)
+      const code = options.headers['Content-Type'] === 'text/x-python' ? await options.body.text() : JSON.parse(options.body).code
       if (code === 'def broken(') {
         return { ok: false, status: 422, json: async () => ({ detail: 'Syntax error' }) }
       }
@@ -189,7 +189,16 @@ describe('Python source (#27)', () => {
     await act(async () => typeInto(container.querySelector('#python-code'), 'def fixed(): pass'))
     await act(async () => container.querySelector('form').requestSubmit())
     expect(container.querySelector('[aria-label="Uploaded files"]').textContent).toContain('broken.py')
-    expect(fetchMock.mock.calls.filter(([, options]) => options.method === 'POST' && JSON.parse(options.body).code === code)).toHaveLength(1)
+    const posts = fetchMock.mock.calls.map(([, options]) => options).filter(({ method }) => method === 'POST')
+    expect(posts).toHaveLength(3)
+    expect(posts[0].body).toBe(upload.files[0])
+    expect(posts[1].body).toBe(upload.files[1])
+    expect(posts[0].headers).toMatchObject({ 'Content-Type': 'text/x-python', 'X-Filename': 'sample.py' })
+    expect(posts.filter(({ body }) => body === upload.files[0])).toHaveLength(1)
+    expect(posts[2].headers['Content-Type']).toBe('application/json')
+    expect(JSON.parse(posts[2].body)).toEqual({ code: 'def fixed(): pass' })
+    expect(container.textContent).toContain('1 MiB')
+    expect(container.textContent).toContain('KiB')
   })
 
   it('shows syntax validation feedback from API', async () => {
@@ -240,7 +249,7 @@ describe('Python source (#27)', () => {
       if (options.headers.Authorization === 'Bearer test-token') {
         return { ok: false, status: 401 }
       }
-      const { code } = JSON.parse(options.body)
+      const code = options.headers['Content-Type'] === 'text/x-python' ? await options.body.text() : JSON.parse(options.body).code
       return { ok: true, json: async () => ({ source_id: code, revision: 1 }) }
     })
 

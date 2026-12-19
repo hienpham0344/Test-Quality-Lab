@@ -12,6 +12,7 @@ import {
 } from '../../services/api'
 import { storedFilename } from '../sources/UploadedFiles'
 import { STRATEGY_TAXONOMY } from '../reports/report-metrics'
+import { approvedPrompts, ConfigurationReview } from './ConfigurationReview'
 import { ExperimentMatrixPreview } from './ExperimentMatrixPreview'
 import { MAX_TARGET_FUNCTIONS, RUN_LIMIT } from './matrix-calculator'
 
@@ -117,16 +118,13 @@ function extractCsvOnlyTargets(datasetData) {
   if (!datasetData || typeof datasetData !== 'object') {
     return { functionsMap, targetsByKey, validRows, defaultSelectedRows: [] }
   }
-  const hasReferenceSource = Boolean(datasetData.reference_source_id)
   const rawSelection = Array.isArray(datasetData.selected_rows) && datasetData.selected_rows.length > 0
     ? new Set(datasetData.selected_rows)
     : null
   const rows = Array.isArray(datasetData.rows) ? datasetData.rows : []
   for (const row of rows) {
     if (!row || row.status !== 'valid' || !row.function_name) continue
-    // In CSV_ONLY mode, rows must carry embedded Python digest (not rely solely on a linked reference source without digest).
-    const hasEmbeddedSource = Boolean(row.source_sha256) && !hasReferenceSource || Boolean(row.python_source) || (Boolean(row.source_sha256) && !row.reasons?.length)
-    if (!hasEmbeddedSource) continue
+    if (row.source_origin === 'reference' || (row.has_embedded_source !== true && row.source_origin !== 'embedded')) continue
     validRows.push(row)
     if (rawSelection && !rawSelection.has(row.row_number)) continue
     const name = row.function_name
@@ -249,7 +247,14 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
     trackAttemptedSession,
   )
 
-  const expired = [sources, sourceVersion, datasets, datasetVersion, providers, aiConfigs].some(({ error }) => statusIs(error, 401))
+  const chosenStrategies = strategies.filter((strategy) => config.strategies.includes(strategy))
+  const prompts = useExperimentQuery(
+    ['private', 'experiment-prompts', projectId, chosenStrategies], session, onRefresh,
+    (token, signal) => approvedPrompts(token, projectId, chosenStrategies, signal),
+    step === 2 && chosenStrategies.length > 0, trackAttemptedSession,
+  )
+  const promptsReady = prompts.isSuccess && !prompts.isFetching && chosenStrategies.every((key) => prompts.data[key])
+  const expired = [sources, sourceVersion, datasets, datasetVersion, providers, aiConfigs, prompts].some(({ error }) => statusIs(error, 401))
   useEffect(() => {
     if (expired) onExpire?.(latestSession.current)
   }, [expired, onExpire])
@@ -260,7 +265,6 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
   const customTarget = customModel && provider ? { provider, model: customModel } : null
   const models = customTarget && !config.models.some((target) => modelLabel(target) === modelLabel(customTarget))
     ? [...config.models, customTarget] : config.models
-  const chosenStrategies = strategies.filter((strategy) => config.strategies.includes(strategy))
 
   const csvTargets = isCsvOnly ? extractCsvOnlyTargets(datasetVersion.data) : null
   const availableFunctions = isCsvOnly
@@ -284,12 +288,12 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
 
   const csvSelectedRows = isCsvOnly
     ? (Array.isArray(config.selected_rows) && config.selected_rows.length > 0
-      ? config.selected_rows
+      ? config.selected_rows.filter((number) => selectedFunctions.some((fn) => fn.rowNumbers.includes(number)))
       : selectedFunctions.flatMap((fn) => fn.rowNumbers ?? []).sort((a, b) => a - b))
     : config.selected_rows
 
   const sourceReady = isCsvOnly
-    ? Boolean(datasets.isSuccess && selectedDataset && datasetVersion.isSuccess && selectedFunctions.length > 0 && !missingFunctions && !overFunctionLimit && distinctTargets.length <= functionLimit)
+    ? Boolean(csvSelectedRows.length && datasets.isSuccess && selectedDataset && datasetVersion.isSuccess && selectedFunctions.length > 0 && !missingFunctions && !overFunctionLimit && distinctTargets.length <= functionLimit)
     : Boolean(sources.isSuccess && sourceVersion.isSuccess && selectedFunctions.length > 0 && !missingFunctions && !overFunctionLimit)
 
   const repeats = config.repeats
@@ -325,7 +329,8 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
       strategies: chosenStrategies,
     }
   const payload = { name: form.name.trim(), config: payloadConfig }
-  const configKey = JSON.stringify(payload.config)
+  const reviewKey = (versions) => JSON.stringify([payload.config, versions])
+  const configKey = reviewKey(prompts.data)
   const validationResult = validation?.configKey === configKey ? validation.result : null
   const savedCompareTarget = { name: savedForm.name.trim(), config: savedForm.config }
   const savedFormKey = JSON.stringify(savedCompareTarget)
@@ -472,7 +477,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
   }
 
   async function runAction(action) {
-    if (pending.current || !checkForm() || (action === 'freeze' && !clean)) return
+    if (pending.current || !checkForm() || (action === 'freeze' && (!clean || !promptsReady))) return
     const controller = new AbortController()
     const { signal } = controller
     pending.current = controller
@@ -486,9 +491,9 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
       return refreshed
     })
     const request = (call) => withSessionRefresh(attemptedSession, refreshSession, call)
-    const validate = async () => {
+    const validate = async (versions = prompts.data) => {
       const result = await request((token) => validateExperimentConfig(token, projectId, payload.config, signal))
-      if (!signal.aborted) setValidation({ configKey, result })
+      if (!signal.aborted) setValidation({ configKey: reviewKey(versions), result })
       return result
     }
     const showApiError = (error) => {
@@ -525,6 +530,11 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
       }
 
       setValidation(null)
+      if (action === 'validate') {
+        const refreshed = await prompts.refetch({ throwOnError: true })
+        if (!signal.aborted) await validate(refreshed.data)
+        return
+      }
       if (action === 'freeze') {
         const latest = draftForm(await request((token) => getProjectExperiment(token, projectId, experiment.id, signal)))
         if (signal.aborted) return
@@ -536,7 +546,15 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
         }
       }
       const result = await validate()
-      if (signal.aborted || action !== 'freeze' || result.can_freeze !== true) return
+      if (signal.aborted || action !== 'freeze') return
+      const confirmed = await prompts.refetch({ throwOnError: true })
+      if (signal.aborted) return
+      if (JSON.stringify(confirmed.data) !== JSON.stringify(prompts.data)) {
+        setValidation(null)
+        setFeedback({ message: 'Prompt versions changed. Review the updated versions and hashes before freezing.', fields: [] })
+        return
+      }
+      if (result.can_freeze !== true) return
       try {
         const snapshot = await request((token) => freezeExperimentSnapshot(token, projectId, experiment.id, signal))
         if (!signal.aborted) navigate(path + '/generation?snapshot=' + encodeURIComponent(snapshot.id))
@@ -544,7 +562,8 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
         if (!statusIs(error, 409) || signal.aborted) throw error
         setValidation(null)
         showApiError(error)
-        await validate()
+        const refreshed = await prompts.refetch()
+        if (!signal.aborted) await validate(refreshed.data)
       }
     } catch (error) {
       showApiError(error)
@@ -629,30 +648,26 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                   <fieldset className="space-y-2">
                     <legend className="text-xs font-medium uppercase tracking-wide text-zinc-400">Input mode</legend>
                     <div role="radiogroup" aria-label="Input mode" className="grid gap-2 sm:grid-cols-2">
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={!isCsvOnly}
-                        onClick={() => switchInputMode('PYTHON_SOURCE')}
-                        className={`flex items-start gap-2.5 rounded-lg border p-3 text-left text-sm ${focusClass} ${
+                      <label
+                        className={`cursor-pointer focus-within:outline-2 flex items-start gap-2.5 rounded-lg border p-3 text-left text-sm ${focusClass} ${
                           !isCsvOnly ? 'border-zinc-400 bg-carbon-800 text-zinc-100' : 'border-carbon-700 bg-carbon-900 text-zinc-300 hover:border-carbon-600'
                         }`}
                       >
+                        <input type="radio" name="input-mode" value="PYTHON_SOURCE" checked={!isCsvOnly}
+                          onChange={() => switchInputMode('PYTHON_SOURCE')} className="sr-only" />
                         <FileCode2 size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-zinc-300" />
                         <span>
                           <span className="block font-medium">Python source (+ optional CSV)</span>
                           <span className="mt-0.5 block text-xs text-zinc-400">Target functions from a saved <code className="font-mono">.py</code> file.</span>
                         </span>
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={isCsvOnly}
-                        onClick={() => switchInputMode('CSV_ONLY')}
-                        className={`flex items-start gap-2.5 rounded-lg border p-3 text-left text-sm ${focusClass} ${
+                      </label>
+                      <label
+                        className={`cursor-pointer focus-within:outline-2 flex items-start gap-2.5 rounded-lg border p-3 text-left text-sm ${focusClass} ${
                           isCsvOnly ? 'border-zinc-400 bg-carbon-800 text-zinc-100' : 'border-carbon-700 bg-carbon-900 text-zinc-300 hover:border-carbon-600'
                         }`}
                       >
+                        <input type="radio" name="input-mode" value="CSV_ONLY" checked={isCsvOnly}
+                          onChange={() => switchInputMode('CSV_ONLY')} className="sr-only" />
                         <Database size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-zinc-300" />
                         <span>
                           <span className="flex items-center gap-1.5 font-medium">
@@ -660,7 +675,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                           </span>
                           <span className="mt-0.5 block text-xs text-zinc-400">Standalone CSV rows with embedded <code className="font-mono">python_source</code> (<code className="font-mono">source_id: null</code>).</span>
                         </span>
-                      </button>
+                      </label>
                     </div>
                   </fieldset>
 
@@ -938,6 +953,12 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
               )}
               {step === 2 && (
                 <div className="space-y-5">
+                  <ResourceState query={prompts} label="approved prompt versions" />
+                  <ConfigurationReview models={validationResult?.normalized_config?.models ?? models}
+                    parameters={validationResult?.normalized_config?.parameters ?? config.parameters} prompts={prompts.data} />
+                  {prompts.isSuccess && !promptsReady && !prompts.isFetching && (
+                    <Link className="text-sm underline" to={path + '/prompts'}>Review USER_CUSTOM prompt approvals</Link>
+                  )}
                   <ExperimentMatrixPreview
                     source={selectedSource}
                     sourceLabel={selectedFile ? sourceLabel(selectedFile) : ''}
@@ -969,7 +990,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                   {validationResult && (
                     <div aria-label="Server validation" role="status" className="space-y-1 rounded-lg border border-carbon-700 bg-carbon-900 p-3">
                       <p className="tabular-nums">Validated runs: {validationResult.run_count.toLocaleString()}</p>
-                      <p>{validationResult.can_freeze ? 'Ready to freeze.' : 'Snapshot cannot be frozen.'}</p>
+                      <p>{validationResult.can_freeze && promptsReady ? 'Ready to freeze.' : 'Snapshot cannot be frozen.'}</p>
                       {validationResult.missing_credentials.length > 0 && (
                         <p>Missing credentials: {validationResult.missing_credentials.join(', ')}.{' '}
                           <Link className="text-zinc-100 underline hover:text-white" to={path + '/ai-config'}>Configure AI credentials</Link>
@@ -1012,7 +1033,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                   </button>
                   <GlossaryHint term="freeze" />
                   <button type="button" className={primary} data-tour="wizard-freeze"
-                    disabled={Boolean(operation) || !clean || !sourceReady || !configurationReady || validationResult?.can_freeze === false}
+                    disabled={Boolean(operation) || !clean || !promptsReady || !sourceReady || !configurationReady || validationResult?.can_freeze === false}
                     onClick={() => void runAction('freeze')}>{operation === 'freeze' ? 'Freezing…' : 'Freeze Snapshot'}</button>
                 </>
               )}

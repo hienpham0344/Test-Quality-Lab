@@ -284,10 +284,10 @@ def test_logs_are_redacted_masked_and_capped():
 # ------------------------------------------------------------------ #48 oracle
 
 ROWS = [
-    {"row_number": 2, "task_id": "t1", "function_name": "divide", "input_data": "[6, 2]", "expected_output": "3.0"},
-    {"row_number": 3, "task_id": "t2", "function_name": "divide", "input_data": "[1, 4]", "expected_output": "9"},
-    {"row_number": 4, "task_id": "t3", "function_name": "divide", "input_data": "[1, 0]", "expected_output": "0"},
-    {"row_number": 5, "task_id": "t4", "function_name": "divide", "input_data": "[8, 2]", "expected_output": ""},
+    {"row_number": 2, "task_id": "t1", "function_name": "divide", "input_data": "[6, 2]", "expected_output": 3.0},
+    {"row_number": 3, "task_id": "t2", "function_name": "divide", "input_data": "[1, 4]", "expected_output": 9},
+    {"row_number": 4, "task_id": "t3", "function_name": "divide", "input_data": "[1, 0]", "expected_output": 0},
+    {"row_number": 5, "task_id": "t4", "function_name": "divide", "input_data": "[8, 2]", "expected_output": None},
     {"row_number": 6, "task_id": "t5", "function_name": "divide", "input_data": "[9, 3]", "expected_output": None},
 ]
 
@@ -364,7 +364,7 @@ def test_oracle_preserves_json_null_distinct_from_missing_or_blank():
     assert by_row[10]["source"] == "DATASET_UNVERIFIED"
     assert by_row[10]["expected_output"] == "null"
     assert by_row[10]["usable"] is False and by_row[10]["is_ground_truth"] is False
-    assert by_row[11]["source"] == "DATASET_UNVERIFIED" and by_row[11]["expected_output"] == "null"
+    assert by_row[11]["source"] == "DATASET_UNVERIFIED" and by_row[11]["expected_output"] == '"null"'
     assert by_row[12]["source"] == "UNAVAILABLE" and by_row[12]["expected_output"] is None
 
     verified = resolve_rows(

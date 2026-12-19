@@ -7,7 +7,10 @@ shows the last confirmed rows and suspends launching until refresh succeeds.
 
 Use **Pause auto-refresh** to suspend polling or **Refresh** to fetch on demand.
 The header shows the time of the last successful refresh. Generation requires
-an approved snapshot. Run rows can be filtered by status and grouped by strategy.
+an approved snapshot. Select a snapshot or follow **View frozen snapshot** from
+a job to inspect its recorded hashes, versions, models and parameters. Launch is
+disabled until the selected snapshot and its USER_CUSTOM protocols are available.
+The run list uses server ordinals, including when filtered or grouped by strategy.
 
 See [the provisional generation contract](../../../../docs/api/contracts/generation.md).
 

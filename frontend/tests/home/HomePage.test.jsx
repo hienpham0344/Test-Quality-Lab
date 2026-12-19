@@ -5,6 +5,7 @@ import { HomePage } from '../../src/features/home/HomePage'
 import { renderToString } from 'react-dom/server'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
+import Header from '../../src/components/layout/Header'
 import App from '../../src/App'
 
 function renderHome(health) {
@@ -19,10 +20,16 @@ function renderHome(health) {
   return html
 }
 
-describe('HomePage & scaffold', () => {
+describe('HomePage', () => {
   it('documents the application identity', () => {
-    expect(APP_CONFIG.name).toContain('Test Quality')
+    expect(APP_CONFIG.name).toBe('LLM Test Quality Lab')
     expect(APP_CONFIG.description).toBe('Build trustworthy Python test evaluations.')
+  })
+
+  it('links to workspace and its account panel when signed in', () => {
+    const header = JSDOM.fragment(renderToString(<MemoryRouter><Header signedIn /></MemoryRouter>))
+    expect(header.querySelector('a[href="/workspace"]').textContent).toBe('Workspace')
+    expect(header.querySelector('a[href="/workspace#workspace-account"]').textContent).toBe('Account')
   })
 
   it('exports HomePage component', () => {
@@ -40,8 +47,13 @@ describe('HomePage & scaffold', () => {
     expect(html).toContain('<header')
     expect(html).toContain('<footer')
     expect(html).toContain('API online')
-    expect(html).toContain('Planned modules')
-    for (const item of APP_CONFIG.plannedModules) {
+    expect(html).toContain('Application modules')
+    expect(html).not.toMatch(/scaffold|planned · not implemented/i)
+    expect(APP_CONFIG.modules.map(({ status }) => status)).toEqual([
+      'Available', 'Available', 'Available · USER_CUSTOM schema gate (TBD-04 pending)', 'Available · sandbox execution gated',
+    ])
+    expect(JSDOM.fragment(html).querySelector('[role="status"]').textContent).toContain('API online')
+    for (const item of APP_CONFIG.modules) {
       expect(html).toContain(item.title.replaceAll('&', '&amp;'))
     }
     client.clear()
@@ -52,6 +64,8 @@ describe('HomePage & scaffold', () => {
     expect(home.querySelector('header a[href="/"]')?.textContent).toBe(APP_CONFIG.name)
     expect(home.querySelector('header a[href="/login"]')?.textContent?.trim()).toBe('Sign in')
     expect(home.querySelector('header a[href="/projects"]')).toBeNull()
+    expect(home.querySelector('main a[href="/signup"]').textContent).toBe('Sign up')
+    expect(home.querySelector('main a[href="/workspace"]').textContent).toBe('Workspace')
     expect(home.querySelector('h1')?.textContent).toBe(APP_CONFIG.description)
     expect(home.querySelector('main')?.textContent).toContain(`v${APP_CONFIG.version}`)
     expect(home.querySelector('main')?.textContent).toContain('Sandbox disabled by default')

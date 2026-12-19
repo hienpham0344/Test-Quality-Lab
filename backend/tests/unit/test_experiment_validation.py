@@ -130,7 +130,7 @@ def test_csv_only_rechecks_source_policy_hash_and_ast(code,digest_matches):
     digest = hashlib.sha256(code.encode()).hexdigest() if digest_matches else "0"*64
     dataset = DatasetVersion(dataset_id=cfg.dataset_id,revision=1,selected_rows=[2],
         input_rows=[{"row_number":2,"function_name":"add","python_source":code}],
-        rows=[{"row_number":2,"source_sha256":digest,"status":"valid"}])
+        rows=[{"row_number":2,"source_sha256":digest,"status":"valid","has_embedded_source":True}])
     with pytest.raises(AppError) as rejected:
         resolve_selected_rows(cfg,dataset,None)
     assert rejected.value.code == ErrorCode.INPUT_INVALID

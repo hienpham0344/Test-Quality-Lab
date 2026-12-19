@@ -13,7 +13,7 @@ Base path: `/api/v1/projects/{project_id}/reports` (and `/api/v1/audit-events`, 
 3. **All 10 Official `Phụ lục D` Metrics Exposed Everywhere**:
    - `structural_validity`, `syntax_validity`, `pytest_collection`, `runtime_pass_rate`, `line_coverage` (Statement Coverage), `branch_coverage`, `mutation_score`, `assertion_quality`, `execution_duration` (`seconds`), and `generation_success_rate` (plus `generation_success` compatibility alias).
 4. **Shared Filter Scope (`run_filter_params` / `normalize_run_filters`)**:
-   - `/reports/summary`, `/reports/results`, `/reports/history`, and `/reports/exports/runs.csv` share one normalized filter parser (`experiment_id`, `snapshot_id`, `status` in `QUEUED|RUNNING|PAUSED|COMPLETED|FAILED|TIMEOUT|CANCELLED`, `strategy` in `L1..L5`, `provider`, case-insensitive exact `model`, `function_name`, inclusive UTC `from`/`to`, and substring `search`), ensuring dashboard KPI cards always match the active filtered history table and exported CSV rows.
+   - `/reports/summary`, `/reports/results`, `/reports/history`, and `/reports/exports/results.csv` share one normalized filter parser (`experiment_id`, `snapshot_id`, `status` in `QUEUED|RUNNING|PAUSED|COMPLETED|FAILED|TIMEOUT|CANCELLED`, `strategy` in `L1..L5`, `provider`, case-insensitive exact `model`, `function_name`, inclusive UTC `from`/`to`, and substring `search`), ensuring dashboard KPI cards always match the active filtered history table and exported CSV rows.
 
 ---
 
@@ -22,7 +22,9 @@ Base path: `/api/v1/projects/{project_id}/reports` (and `/api/v1/audit-events`, 
 ### 1. Filter-Scoped Project Summary & KPIs (`FR-RPT-001`, `FR-RPT-003`)
 `GET /api/v1/projects/{project_id}/reports/summary` (accepts shared run filter params) -> `200 OK`
 
-Returns filter-scoped run status counts (`total_runs`, `completed_runs`, `failed_runs`, `timeout_runs`, `cancelled_runs`, `queued_runs`, `running_runs`, `paused_runs`, `progress_pct`), honest aggregate metrics across all 10 `Phụ lục D` metrics (`"N/A"` when unexecuted), comparability status, and `strategy_comparison`.
+Returns filter-scoped run status counts (`total_runs`, `completed_runs`, `failed_runs`, `timeout_runs`, `cancelled_runs`, `queued_runs`, `running_runs`, `progress_pct`), honest aggregate metrics across all 10 `Phụ lục D` metrics (`"N/A"` when unexecuted), comparability status, and `strategy_comparison`.
+
+The summary uses `pass_rate`, `avg_structural_validity`, `avg_syntax_validity`, `avg_pytest_collection`, `avg_coverage`, `avg_branch_coverage`, `avg_mutation_score`, `avg_assertion_quality`, `avg_execution_duration` and `avg_generation_success_rate`. Results rows and CSV headers use the individual metric names above.
 
 ### 2. Filtered Results & KPI Bundle (`FR-RPT-001`–`003`)
 `GET /api/v1/projects/{project_id}/reports/results` -> `200 OK`
@@ -31,6 +33,8 @@ Accepts the shared run filter set (`experiment_id`, `snapshot_id`, `status`, `st
 
 ### 3. Live Run Progress & Unconfirmed Worker Detection (`FR-RPT-001`, `UC-08`)
 `GET /api/v1/projects/{project_id}/reports/progress?snapshot_id=<uuid?>&experiment_id=<uuid?>` -> `200 OK`
+
+Both `snapshot_id` and `experiment_id` are optional UUID query parameters. Omit both for project-wide progress, or supply either or both to narrow the scope.
 
 Returns `{project_id, snapshot_id, updated_at, planned_runs, total_runs, by_status, unconfirmed_jobs, mismatch_reason, runs}`. Any active job without heartbeat updates for `> 10` minutes is flagged in `unconfirmed_jobs` and `mismatch_reason` and is never counted as `COMPLETED` (`SRS §3.13`).
 
@@ -49,23 +53,27 @@ Returns `{project_id, snapshot_id, updated_at, planned_runs, total_runs, by_stat
   - `INSUFFICIENT_EVIDENCE`: Fewer than two strategies have valid samples for comparison or required provenance is absent.
 - Strategies are never ranked and no "winner" is declared.
 
-### 6. Sanitized 10-Metric Runs CSV Export (`FR-RPT-005`, `UC-11`, `BR-12`)
-`GET /api/v1/projects/{project_id}/reports/exports/runs.csv` -> `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition` exposed via CORS, RFC 4180 `\r\n`)
+### 6. Sanitized 137-Column Results CSV Export (`FR-RPT-005`, `UC-11`, `BR-12`)
+`GET /api/v1/projects/{project_id}/reports/exports/results.csv` -> `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition` exposed via CORS, RFC 4180 `\r\n`)
 
-- Uses the exact shared filter set of `/reports/history` (returning identical runs without pagination).
-- Exports full provenance (`project_id`, `experiment_id`, `snapshot_id`, `snapshot_sha256`, `input_mode`, `source_sha256`, `target_source_sha256`, `dataset_sha256`, `function_name`, `strategy`, `prompt_version`, `prompt_origin`, `prompt_sha256`, `schema_version`, `provider`, `model`, `repeat_index`, frozen generation `temperature`/`max_tokens`/`top_p`/`seed`/`timeout_seconds`, `oracle_source`, `oracle_is_ground_truth`), plus **all 10 `Phụ lục D` metrics** with per-metric `value`/`state`, `numerator`, `denominator`, `unit`, `reason`, and `evaluator_version` / `formula` / `tool_version`.
+- Uses the shared filters of `/reports/history` without pagination. `results.csv` has **137 columns**, including `seed_omission_reason`, `timeout_seconds` and `oracle_is_ground_truth`.
+- Both CSV endpoints return **`422 INPUT_INVALID`** when no rows match. The JSON error contains `detail.code = "INPUT_INVALID"` and `detail.message = "No matching report rows available to export"`. No CSV attachment is sent.
+- `ResultsDashboardPage` disables `export-csv-btn` while the search debounce is pending and when the history count is `0 matching runs`.
+- Exports full provenance (`project_id`, `experiment_id`, `snapshot_id`, `snapshot_sha256`, `input_mode`, `source_sha256`, `target_source_sha256`, `dataset_sha256`, `function_name`, `strategy`, `prompt_version`, `prompt_origin`, `prompt_sha256`, `schema_version`, `provider`, `model`, `repeat_index`, frozen generation `temperature`/`max_tokens`/`top_p`/`seed`/`seed_omission_reason`/`timeout_seconds`, `oracle_source`, `oracle_is_ground_truth`), plus **all 10 `Phụ lục D` metrics** with per-metric `value`/`state`, `numerator`, `denominator`, `unit`, `reason`, and `evaluator_version` / `formula_version` / `tool_version`.
 - Applies `redact_secrets()` across all text cells, preserves numeric `0.0` unquoted/unprefixed, and neutralizes spreadsheet formula injection by prefixing `'` when `cell.lstrip()` starts with `=`, `+`, `-`, `@` or raw `cell` starts with `\t` or `\r`.
 
 ### 7. Sanitized Strategy Comparison CSV Export (`FR-RPT-005`, `UC-10`, `UC-11`)
 `GET /api/v1/projects/{project_id}/reports/exports/strategy-comparison.csv` -> `200 OK` (`text/csv; charset=utf-8`)
 
-- Driven directly by `StrategySummaryService` (guaranteed 100% parity with `GET /reports/strategy-summary`), supporting `snapshot_id`, `experiment_id`, `snapshot_ids`, `model`, `baseline_strategy` (`L1`–`L5`), and `strategies` filters, with full condition/provenance columns, all 10 `Phụ lục D` metrics (`mean`, `min`, `max`, `pooled_numerator`, `pooled_denominator`, `pooled_value`, `valid_samples`, `excluded`), secret scrubbing, and formula-injection neutralization.
+- Uses the same `StrategySummaryService` as `GET /reports/strategy-summary`. Filters include `snapshot_id`, `experiment_id`, `snapshot_ids`, `model`, `baseline_strategy` and `strategies`. Zero rows return `422 INPUT_INVALID` with the message above.
+- Each of the 10 Appendix D metrics uses the nine columns `{metric}_mean`, `{metric}_min`, `{metric}_max`, `{metric}_pooled`, `{metric}_pooled_numerator`, `{metric}_pooled_denominator`, `{metric}_valid_samples`, `{metric}_excluded` and `{metric}_unit`. The CSV suffix `_pooled` corresponds to the JSON field `pooled_value`.
+- Condition and provenance columns are included. Text cells receive the same redaction and formula protection as `results.csv`.
 
 ### 8. Transactional `UC-13` Cascade Run Deletion (`FR-RPT-006`, `NFR-DAT-002`)
 `DELETE /api/v1/projects/{project_id}/reports/runs/{run_id}` -> `200 OK` (`ReportSummaryOutput`)
 
 1. Verifies project ownership (`404 NOT_FOUND`) and acquires database row locks (`SELECT ... FOR UPDATE`) on the target `GenerationRun`, all linked `Execution` rows, and any matching `ReportRunRecord`.
-2. **Active-state guard (`UC-13` exception flow)**: If either the `GenerationRun` or any linked `Execution` is in an active/in-transition state (`QUEUED`, `PENDING`, `RUNNING`, `PAUSED`, or `CANCELLING`), fails closed with **`409 RUN_INVALID_STATE`** and zero side effects (no DB row deleted, no file touched, no audit event written).
+2. If the run or any linked execution is non-terminal (`PENDING`, `QUEUED`, `RUNNING`, `PAUSED` or `CANCELLING`), deletion fails with **`409 RUN_INVALID_STATE`** and zero side effects (no DB row deleted, no file touched, no audit event written).
 3. Validates all referenced on-disk artifact paths (`resolved.is_relative_to(artifact_root)` and `not candidate.is_symlink()`, returning `403 ACCESS_DENIED` on traversal/symlink before mutating DB).
 4. **Atomic single-transaction cascade**:
    - Enqueues validated artifact paths into `artifact_cleanup_outbox` for durable worker removal.

@@ -1,7 +1,7 @@
 {
   "info": {
-    "name": "Test Quality Lab API",
-    "description": "Manual API tests. Select the 'Test Quality Lab - local' environment, start the stack (docker compose up -d) and run folders top to bottom. Emails are read from Mailpit.\n\nPublic auth routes are rate limited per IP (e.g. register 5/min): wait a minute between full runs.",
+    "name": "LLM Test Quality Lab API",
+    "description": "Manual API checks for LLM Test Quality Lab. Select the LLM Test Quality Lab - local environment. Follow docs/api/postman/README.md for Mailpit, project setup, input revisions and request prerequisites. Run destructive and negative cases separately.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "auth": {
@@ -1527,6 +1527,520 @@
       ]
     },
     {
+      "name": "sources",
+      "item": [
+        {
+          "name": "POST /projects/{{project_id}}/sources - paste Python",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{project_id}}/sources",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{project_id}}",
+                "sources"
+              ]
+            },
+            "description": "Create revision 1 from pasted Python code.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"code\": \"def add(a: int, b: int) -> int:\\n    return a + b\\n\"\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 201', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.test('source revision and static discovery', () => {",
+                  "  pm.expect(body.origin).to.eql('PASTE');",
+                  "  pm.expect(body.revision).to.eql(1);",
+                  "  pm.expect(body.sha256).to.match(/^[a-f0-9]{64}$/);",
+                  "  pm.expect(body.functions.map(f => f.name)).to.include('add');",
+                  "  pm.environment.set('source_id', body.source_id);",
+                  "  pm.environment.set('source_revision', body.revision);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "POST /projects/{{project_id}}/sources - upload add.py",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/x-python"
+              },
+              {
+                "key": "X-Filename",
+                "value": "add.py"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{project_id}}/sources",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{project_id}}",
+                "sources"
+              ]
+            },
+            "description": "Create revision 1 from the raw UTF-8 bytes of add.py.",
+            "body": {
+              "mode": "raw",
+              "raw": "def add(a: int, b: int) -> int:\n    return a + b\n"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 201', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.test('source revision and static discovery', () => {",
+                  "  pm.expect(body.origin).to.eql('FILE');",
+                  "  pm.expect(body.revision).to.eql(1);",
+                  "  pm.expect(body.sha256).to.match(/^[a-f0-9]{64}$/);",
+                  "  pm.expect(body.functions.map(f => f.name)).to.include('add');",
+                  "  pm.environment.set('source_id', body.source_id);",
+                  "  pm.environment.set('source_revision', body.revision);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "GET /projects/{{project_id}}/sources",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{project_id}}/sources",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{project_id}}",
+                "sources"
+              ]
+            },
+            "description": "List the current project’s sources."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('source listed', () => pm.expect(body.map(s => s.id)).to.include(pm.environment.get('source_id')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "GET /projects/{{project_id}}/sources/{{source_id}}/versions",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{project_id}}/sources/{{source_id}}/versions",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{project_id}}",
+                "sources",
+                "{{source_id}}",
+                "versions"
+              ]
+            },
+            "description": "List immutable source revisions."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('revision listed', () => pm.expect(body.map(v => v.revision)).to.include(Number(pm.environment.get('source_revision'))));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "GET /projects/{{project_id}}/sources/{{source_id}}/versions/{{source_revision}}",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{project_id}}/sources/{{source_id}}/versions/{{source_revision}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{project_id}}",
+                "sources",
+                "{{source_id}}",
+                "versions",
+                "{{source_revision}}"
+              ]
+            },
+            "description": "Read the selected source revision, including code and AST signatures."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('frozen source contents', () => {",
+                  "  pm.expect(body.source_id).to.eql(pm.environment.get('source_id'));",
+                  "  pm.expect(body.revision).to.eql(Number(pm.environment.get('source_revision')));",
+                  "  pm.expect(body.code).to.include('def add(');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "datasets",
+      "item": [
+        {
+          "name": "POST /projects/{{project_id}}/datasets/preview - upload CSV",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/csv"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{project_id}}/datasets/preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{project_id}}",
+                "datasets",
+                "preview"
+              ]
+            },
+            "description": "Preview raw UTF-8 CSV bytes. The first data row starts on physical line 2.",
+            "body": {
+              "mode": "raw",
+              "raw": "task,target,args,expected\r\nT1,add,\"{\"\"a\"\":2,\"\"b\"\":3}\",5\r\n"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('CSV headers and first row', () => {",
+                  "  pm.expect(body.headers).to.eql(['task', 'target', 'args', 'expected']);",
+                  "  pm.expect(body.row_count).to.eql(1);",
+                  "  pm.expect(body.preview_rows[0].row_number).to.eql(2);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "POST /projects/{{project_id}}/datasets/import - map columns",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "text/csv"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{project_id}}/datasets/import?mapping=%7B%22task_id%22%3A%22task%22%2C%22function_name%22%3A%22target%22%2C%22input_data%22%3A%22args%22%2C%22expected_output%22%3A%22expected%22%7D",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{project_id}}",
+                "datasets",
+                "import"
+              ],
+              "query": [
+                {
+                  "key": "mapping",
+                  "value": "%7B%22task_id%22%3A%22task%22%2C%22function_name%22%3A%22target%22%2C%22input_data%22%3A%22args%22%2C%22expected_output%22%3A%22expected%22%7D"
+                }
+              ]
+            },
+            "description": "Send the same CSV bytes with the URL-encoded canonical-field to header mapping. Link a reference before selecting this row.",
+            "body": {
+              "mode": "raw",
+              "raw": "task,target,args,expected\r\nT1,add,\"{\"\"a\"\":2,\"\"b\"\":3}\",5\r\n"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 201', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.test('imported mapping and revision', () => {",
+                  "  pm.expect(body.mapping.function_name).to.eql('target');",
+                  "  pm.expect(body.revision).to.eql(1);",
+                  "  pm.expect(body.rows[0].status).to.eql('preview_only');",
+                  "  pm.environment.set('dataset_id', body.dataset_id);",
+                  "  pm.environment.set('dataset_revision', body.revision);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "POST /projects/{{project_id}}/datasets/{{dataset_id}}/reference",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{project_id}}/datasets/{{dataset_id}}/reference",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{project_id}}",
+                "datasets",
+                "{{dataset_id}}",
+                "reference"
+              ]
+            },
+            "description": "Link the owned add.py revision and revalidate the row.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\"source_id\":\"{{source_id}}\",\"revision\":{{source_revision}}}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('linked reference makes row valid', () => {",
+                  "  pm.expect(body.reference_source_id).to.eql(pm.environment.get('source_id'));",
+                  "  pm.expect(body.reference_revision).to.eql(Number(pm.environment.get('source_revision')));",
+                  "  pm.expect(body.rows[0].status).to.eql('valid');",
+                  "  pm.environment.set('dataset_revision', body.revision);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "POST /projects/{{project_id}}/datasets/{{dataset_id}}/selection",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{project_id}}/datasets/{{dataset_id}}/selection",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{project_id}}",
+                "datasets",
+                "{{dataset_id}}",
+                "selection"
+              ]
+            },
+            "description": "Select physical line 2 and capture the new immutable revision.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"row_numbers\": [\n    2\n  ]\n}"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('row selected', () => {",
+                  "  pm.expect(body.selected_rows).to.eql([2]);",
+                  "  pm.expect(body.revision).to.be.above(Number(pm.environment.get('dataset_revision')));",
+                  "  pm.environment.set('dataset_revision', body.revision);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "GET /projects/{{project_id}}/datasets",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{project_id}}/datasets",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{project_id}}",
+                "datasets"
+              ]
+            },
+            "description": "List datasets for the current project."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('dataset listed', () => pm.expect(body.map(d => d.id)).to.include(pm.environment.get('dataset_id')));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "GET /projects/{{project_id}}/datasets/{{dataset_id}}",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{project_id}}/datasets/{{dataset_id}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{project_id}}",
+                "datasets",
+                "{{dataset_id}}"
+              ]
+            },
+            "description": "Read the current dataset and its selection."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('latest selection', () => pm.expect(body.selected_rows).to.eql([2]));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "GET /projects/{{project_id}}/datasets/{{dataset_id}}/versions/{{dataset_revision}}",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{project_id}}/datasets/{{dataset_id}}/versions/{{dataset_revision}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{project_id}}",
+                "datasets",
+                "{{dataset_id}}",
+                "versions",
+                "{{dataset_revision}}"
+              ]
+            },
+            "description": "Read the selected immutable dataset revision."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "const body = pm.response.json();",
+                  "pm.test('dataset revision', () => {",
+                  "  pm.expect(body.dataset_id).to.eql(pm.environment.get('dataset_id'));",
+                  "  pm.expect(body.revision).to.eql(Number(pm.environment.get('dataset_revision')));",
+                  "  pm.expect(body.selected_rows).to.eql([2]);",
+                  "});"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "ai-configs",
       "description": "Owner-scoped LLM provider catalog and encrypted credential management (FR-AIC-001, FR-AIC-002, FR-AIC-005). Inherits collection Bearer {{accessToken}} auth.\n\nContract: docs/api/contracts/ai-config.md",
       "item": [
@@ -1910,7 +2424,7 @@
             "description": "FR-EXP-001, FR-EXP-002, FR-EXP-004, FR-EXP-007. Validates AST function selection, optional CSV row selection, planned run ceiling (<= 1000), credential availability, and prompt approval readiness.\n\nContract: docs/api/contracts/experiments.md",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"source_id\": \"{{source_id}}\",\n  \"source_revision\": 1,\n  \"function_names\": [\n    \"add\"\n  ],\n  \"dataset_id\": \"{{dataset_id}}\",\n  \"dataset_revision\": 1,\n  \"selected_rows\": [\n    1\n  ],\n  \"models\": [\n    {\n      \"provider\": \"groq\",\n      \"model\": \"llama-3.3-70b-versatile\"\n    }\n  ],\n  \"strategies\": [\n    \"L1\"\n  ],\n  \"repeats\": 1,\n  \"parameters\": {\n    \"temperature\": 0.0,\n    \"max_tokens\": 2048,\n    \"top_p\": 1.0,\n    \"seed\": 42,\n    \"timeout_seconds\": 30.0\n  }\n}",
+              "raw": "{\n  \"source_id\": \"{{source_id}}\",\n  \"source_revision\": {{source_revision}},\n  \"function_names\": [\n    \"add\"\n  ],\n  \"dataset_id\": \"{{dataset_id}}\",\n  \"dataset_revision\": {{dataset_revision}},\n  \"selected_rows\": [\n    2\n  ],\n  \"models\": [\n    {\n      \"provider\": \"groq\",\n      \"model\": \"llama-3.3-70b-versatile\"\n    }\n  ],\n  \"strategies\": [\n    \"L1\"\n  ],\n  \"repeats\": 1,\n  \"parameters\": {\n    \"temperature\": 0.0,\n    \"max_tokens\": 2048,\n    \"top_p\": 1.0,\n    \"seed\": 42,\n    \"timeout_seconds\": 30.0\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -1949,7 +2463,7 @@
             "description": "FR-EXP-001, FR-EXP-002. Persists a validated experiment draft and stores {{experiment_id}} in the Postman environment.\n\nContract: docs/api/contracts/experiments.md",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"name\": \"Local Sprint 3 Experiment\",\n  \"description\": \"Manual verification draft for L1 on groq.\",\n  \"config\": {\n    \"source_id\": \"{{source_id}}\",\n    \"source_revision\": 1,\n    \"function_names\": [\n      \"add\"\n    ],\n    \"dataset_id\": \"{{dataset_id}}\",\n    \"dataset_revision\": 1,\n    \"selected_rows\": [\n      1\n    ],\n    \"models\": [\n      {\n        \"provider\": \"groq\",\n        \"model\": \"llama-3.3-70b-versatile\"\n      }\n    ],\n    \"strategies\": [\n      \"L1\"\n    ],\n    \"repeats\": 1,\n    \"parameters\": {\n      \"temperature\": 0.0,\n      \"max_tokens\": 2048,\n      \"top_p\": 1.0,\n      \"seed\": 42,\n      \"timeout_seconds\": 30.0\n    }\n  }\n}",
+              "raw": "{\n  \"name\": \"Local Sprint 3 Experiment\",\n  \"description\": \"Manual verification draft for L1 on groq.\",\n  \"config\": {\n    \"source_id\": \"{{source_id}}\",\n    \"source_revision\": {{source_revision}},\n    \"function_names\": [\n      \"add\"\n    ],\n    \"dataset_id\": \"{{dataset_id}}\",\n    \"dataset_revision\": {{dataset_revision}},\n    \"selected_rows\": [\n      2\n    ],\n    \"models\": [\n      {\n        \"provider\": \"groq\",\n        \"model\": \"llama-3.3-70b-versatile\"\n      }\n    ],\n    \"strategies\": [\n      \"L1\"\n    ],\n    \"repeats\": 1,\n    \"parameters\": {\n      \"temperature\": 0.0,\n      \"max_tokens\": 2048,\n      \"top_p\": 1.0,\n      \"seed\": 42,\n      \"timeout_seconds\": 30.0\n    }\n  }\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -2235,6 +2749,11 @@
                   "pm.test('contains dashboard keys', () => {",
                   "  const body = pm.response.json();",
                   "  pm.expect(body).to.include.all.keys('launch_enabled', 'approved_snapshots', 'jobs', 'runs');",
+                  "});",
+                  "pm.test('frozen input mode and run position', () => {",
+                  "  const dashboard = pm.response.json();",
+                  "  dashboard.approved_snapshots.forEach(s => pm.expect(s.input_mode).to.be.oneOf(['PYTHON', 'CSV_WITH_REFERENCE', 'CSV_ONLY']));",
+                  "  dashboard.runs.forEach(r => pm.expect(r.ordinal).to.be.a('number').and.above(0));",
                   "});"
                 ]
               }
@@ -2694,8 +3213,31 @@
           "request": {
             "method": "GET",
             "header": [],
-            "url": "{{baseUrl}}/projects/{{project_id}}/reports/progress",
-            "description": "FR-RPT-001 (#60): run counts per status, run positions, mismatch and unconfirmed jobs. Optional snapshot_id.\n\nContract: docs/api/contracts/reports.md"
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{project_id}}/reports/progress",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{project_id}}",
+                "reports",
+                "progress"
+              ],
+              "query": [
+                {
+                  "key": "snapshot_id",
+                  "value": "{{snapshot_id}}",
+                  "disabled": true
+                },
+                {
+                  "key": "experiment_id",
+                  "value": "{{experiment_id}}",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Enable either or both optional snapshot_id and experiment_id UUID filters to scope project progress."
           },
           "event": [
             {
@@ -2879,12 +3421,12 @@
           ]
         },
         {
-          "name": "GET /projects/{{project_id}}/reports/exports/runs.csv",
+          "name": "GET /projects/{{project_id}}/reports/exports/results.csv",
           "request": {
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/projects/{{project_id}}/reports/exports/runs.csv?status=COMPLETED&strategy=L1",
+              "raw": "{{baseUrl}}/projects/{{project_id}}/reports/exports/results.csv?status=COMPLETED&strategy=L1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -2893,7 +3435,7 @@
                 "{{project_id}}",
                 "reports",
                 "exports",
-                "runs.csv"
+                "results.csv"
               ],
               "query": [
                 {
@@ -2931,7 +3473,7 @@
                 }
               ]
             },
-            "description": "FR-RPT-005 (#62). Sanitized RFC 4180 runs CSV export with full SHA-256 provenance and formula neutralization.\n\nContract: docs/api/contracts/reports.md\n\nOptional filters: the same set as GET /reports/history (experiment_id, snapshot_id, status, strategy, provider, model, function_name, from, to) plus search. Omit status for all runs. Content-Disposition is exposed through CORS."
+            "description": "Export 137 columns for matching completed L1 runs. Clear the optional filters if needed."
           },
           "event": [
             {
@@ -2940,7 +3482,12 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200 CSV', () => { pm.response.to.have.status(200); pm.expect(pm.response.headers.get('Content-Type')).to.include('text/csv'); });",
-                  "pm.test('csv attachment', () => pm.expect(pm.response.headers.get('Content-Disposition')).to.include('attachment'));"
+                  "pm.test('csv attachment', () => pm.expect(pm.response.headers.get('Content-Disposition')).to.include('attachment'));",
+                  "pm.test('137 results columns and provenance', () => {",
+                  "  const headers = pm.response.text().split(/\\r?\\n/, 1)[0].split(',');",
+                  "  pm.expect(headers).to.have.lengthOf(137);",
+                  "  pm.expect(headers).to.include.members(['seed_omission_reason', 'timeout_seconds', 'oracle_is_ground_truth']);",
+                  "});"
                 ]
               }
             }
@@ -2963,6 +3510,98 @@
                   "pm.test('status 200 CSV', () => {",
                   "  pm.response.to.have.status(200);",
                   "  pm.expect(pm.response.headers.get('Content-Type')).to.include('text/csv');",
+                  "});",
+                  "pm.test('Appendix D aggregation columns', () => {",
+                  "  const headers = pm.response.text().split(/\\r?\\n/, 1)[0].split(',');",
+                  "  const metrics = ['structural_validity', 'syntax_validity', 'pytest_collection', 'runtime_pass_rate', 'line_coverage', 'branch_coverage', 'mutation_score', 'assertion_quality', 'execution_duration', 'generation_success_rate'];",
+                  "  const suffixes = ['mean', 'min', 'max', 'pooled', 'pooled_numerator', 'pooled_denominator', 'valid_samples', 'excluded', 'unit'];",
+                  "  metrics.forEach(metric => pm.expect(headers).to.include.members(suffixes.map(s => metric + '_' + s)));",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "GET /projects/{{project_id}}/reports/exports/results.csv - empty filter (422)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{project_id}}/reports/exports/results.csv?search=nonexistent-filter-xyz",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{project_id}}",
+                "reports",
+                "exports",
+                "results.csv"
+              ],
+              "query": [
+                {
+                  "key": "search",
+                  "value": "nonexistent-filter-xyz"
+                }
+              ]
+            },
+            "description": "No matching rows should return an input error without a CSV attachment."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 422', () => pm.response.to.have.status(422));",
+                  "const body = pm.response.json();",
+                  "pm.test('empty export rejected', () => {",
+                  "  pm.expect(body.detail.code).to.eql('INPUT_INVALID');",
+                  "  pm.expect(body.detail.message).to.eql('No matching report rows available to export');",
+                  "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "GET /projects/{{project_id}}/reports/exports/strategy-comparison.csv - empty filter (422)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/projects/{{project_id}}/reports/exports/strategy-comparison.csv?model=nonexistent-filter-xyz",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "projects",
+                "{{project_id}}",
+                "reports",
+                "exports",
+                "strategy-comparison.csv"
+              ],
+              "query": [
+                {
+                  "key": "model",
+                  "value": "nonexistent-filter-xyz"
+                }
+              ]
+            },
+            "description": "No matching rows should return an input error without a CSV attachment."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 422', () => pm.response.to.have.status(422));",
+                  "const body = pm.response.json();",
+                  "pm.test('empty export rejected', () => {",
+                  "  pm.expect(body.detail.code).to.eql('INPUT_INVALID');",
+                  "  pm.expect(body.detail.message).to.eql('No matching report rows available to export');",
                   "});"
                 ]
               }
@@ -2975,7 +3614,7 @@
             "method": "DELETE",
             "header": [],
             "url": "{{baseUrl}}/projects/{{project_id}}/reports/runs/{{run_id}}",
-            "description": "FR-RPT-006 (#62). Deletes an owned run result, associated metrics/reviews, and verified on-disk artifact, returning recomputed summary.\n\nContract: docs/api/contracts/reports.md\n\n409 RUN_INVALID_STATE for QUEUED or RUNNING runs (UC-13): nothing is deleted."
+            "description": "Deletes a terminal run and linked results. PENDING, QUEUED, RUNNING, PAUSED and CANCELLING runs or executions return 409 RUN_INVALID_STATE."
           },
           "event": [
             {

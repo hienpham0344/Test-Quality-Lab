@@ -1,3 +1,4 @@
+import { summarizeCases } from './case-evidence'
 import { CoverageVisualizationCard } from './CoverageVisualizationCard'
 import { MutationVisualizationCard } from './MutationVisualizationCard'
 import { AssertionQualityCard } from './AssertionQualityCard'
@@ -18,31 +19,34 @@ export function QualityEvaluationView({
   // Line-level details only when the backend sent them; never derived or invented from the percentage.
   const lineDetails = execution.coverage_details || null
 
-  const mutationDetails = execution.mutation_details || {
-    mutants: execution.mutants || [],
-    summary: {
-      killed: execution.mutants?.filter((m) => m.status === 'KILLED').length ?? 0,
-      survived: execution.mutants?.filter((m) => m.status === 'SURVIVED').length ?? 0,
-      timeout: execution.mutants?.filter((m) => m.status === 'TIMEOUT').length ?? 0,
-      error: execution.mutants?.filter((m) => m.status === 'ERROR').length ?? 0,
-    },
+  const mutationDetails = execution.mutation_details ?? { mutants: execution.mutants }
+  const details = execution.assertion_details ?? {
+    assertions: execution.assertions,
+    unavailable_reason: execution.assertion_unavailable_reason,
   }
-
-  const assertionDetails = execution.assertion_details || {
-    score: metrics.assertion_score,
+  const assertions = Array.isArray(details.assertions) ? details.assertions : []
+  const cases = summarizeCases(execution)
+  const complete = cases.passRate !== null && !cases.error && !cases.skipped && assertions.length > 0 &&
+    (details.summary?.total === undefined || details.summary.total === assertions.length) &&
+    assertions.every((item) => ['VERIFIED', 'FAILED', 'INEFFECTIVE'].includes(item?.status))
+  const reportedRate = details.summary?.pass_rate
+  const verified = assertions.filter((item) => item?.status === 'VERIFIED').length
+  const calculatedRate = complete ? (verified / assertions.length) * 100 : null
+  const consistent = complete && (reportedRate === undefined ||
+    (Number.isFinite(reportedRate) && reportedRate.toFixed(1) === calculatedRate.toFixed(1)))
+  const passRate = ['FAILED', 'TIMEOUT'].includes(reportedRate) ? reportedRate
+    : consistent && (verified === assertions.length || calculatedRate.toFixed(1) !== '100.0') ? calculatedRate : 'N/A'
+  const assertionDetails = {
+    ...details,
     summary: {
-      total: execution.assertions?.length ?? 0,
-      verified: execution.assertions?.filter((a) => a.status === 'VERIFIED').length ?? 0,
-      failed: execution.assertions?.filter((a) => a.status === 'FAILED').length ?? 0,
-      ineffective: execution.assertions?.filter((a) => a.status === 'INEFFECTIVE').length ?? 0,
-      density: execution.cases?.length ? (execution.assertions?.length ?? 0) / execution.cases.length : 0,
-      pass_rate: execution.assertions?.length
-        ? (execution.assertions.filter((a) => a.status === 'VERIFIED').length / execution.assertions.length) * 100
-        : 'N/A',
-      assertion_less_cases: execution.cases?.filter((c) => !c.assertions || c.assertions.length === 0).length ?? 0,
+      ...details.summary,
+      pass_rate: passRate,
+      pass_rate_reason: passRate === 'N/A'
+        ? cases.reason ?? details.unavailable_reason ?? 'Incomplete or inconsistent assertion results.'
+        : undefined,
+      density: details.summary?.density ?? (execution.cases?.length && Array.isArray(details.assertions)
+        ? assertions.length / execution.cases.length : 'N/A'),
     },
-    assertions: execution.assertions || [],
-    unavailable_reason: execution.assertion_unavailable_reason || null,
   }
 
   return (

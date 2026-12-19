@@ -138,7 +138,7 @@ export function ResultsHistoryTable({
             <tbody className="divide-y divide-carbon-700/80">
               {items.map((item) => {
                 const result = resultsById.get(item.run_id)
-                const active = ACTIVE_RUN_STATUSES.includes(item.status)
+                const active = ACTIVE_RUN_STATUSES.includes(item.status) || ACTIVE_RUN_STATUSES.includes(result?.status)
                 const csvOnly = isCsvOnlyRun(item) || isCsvOnlyRun(result)
                 const sourceSha = isValidSha256(item.source_sha256)
                   ? item.source_sha256
@@ -196,8 +196,12 @@ export function ResultsHistoryTable({
                     <td className="whitespace-nowrap px-3 py-2.5 font-mono text-[11px] text-zinc-400 tabular-nums">{item.finished_at ? formatDate(item.finished_at) : '—'}</td>
                     <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
                       <div className="inline-flex gap-1.5">
-                        {result && (
-                          <button type="button" onClick={() => onInspectRun(result)} data-testid={`inspect-run-btn-${item.run_id}`}
+                        {(result || item.execution_id || (active && item.job_id)) && (
+                          <button type="button" onClick={() => onInspectRun({
+                            id: item.run_id, suite_name: item.function_name, status: item.status, ...result,
+                            job_id: item.job_id ?? result?.job_id, run_id: item.run_id, run_status: item.status,
+                            execution_id: result?.execution_id ?? item.execution_id,
+                          })} data-testid={`inspect-run-btn-${item.run_id}`}
                             className="inline-flex min-h-8 cursor-pointer items-center gap-1.5 rounded-md border border-carbon-600 bg-carbon-800 px-2.5 py-1 text-xs text-zinc-200 hover:bg-carbon-700 hover:text-white">
                             <Eye size={13} className="text-zinc-300" aria-hidden="true" /> Inspect
                           </button>

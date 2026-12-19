@@ -28,10 +28,11 @@ async function readJson(response) {
  * `body` is sent as JSON. `rawBody` (a Blob/File) is sent unchanged with `contentType`,
  * for endpoints that read raw file bytes (e.g. CSV preview/import).
  */
-async function send(path, { method = 'GET', body, rawBody, contentType, accessToken, signal } = {}) {
+async function send(path, { method = 'GET', body, rawBody, contentType, filename, accessToken, signal } = {}) {
   const headers = {}
   if (rawBody !== undefined) headers['Content-Type'] = contentType || 'application/octet-stream'
   else if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (filename !== undefined) headers['X-Filename'] = filename
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`
   let payload
   if (rawBody !== undefined) payload = rawBody
@@ -309,6 +310,12 @@ export function linkDatasetReference(accessToken, projectId, datasetId, sourceId
 
 // --- UC-04 Sources & Python input ---
 /** UC-04: Server validates Python syntax and returns available functions. Never execute uploaded code in the browser. */
+export function uploadPythonSource(accessToken, projectId, file, signal) {
+  return request(`/projects/${encodeURIComponent(projectId)}/sources`, {
+    method: 'POST', accessToken, rawBody: file, filename: file.name, contentType: 'text/x-python', signal,
+  })
+}
+
 export function createPythonSource(accessToken, projectId, code, signal) {
   return request(`/projects/${encodeURIComponent(projectId)}/sources`, {
     method: 'POST',
@@ -620,8 +627,8 @@ export async function getProjectResults(accessToken, projectId, filtersOrSignal,
 }
 
 /** FR-RPT-001: planned vs actual runs, counts per status, UNCONFIRMED jobs and the position of every run. */
-export async function getReportProgress(accessToken, projectId, { snapshotId } = {}, signal) {
-  const data = await request(`${reportsPath(projectId)}/progress${queryString({ snapshot_id: snapshotId })}`, { accessToken, signal })
+export async function getReportProgress(accessToken, projectId, { snapshotId, experimentId } = {}, signal) {
+  const data = await request(`${reportsPath(projectId)}/progress${queryString({ snapshot_id: snapshotId, experiment_id: experimentId })}`, { accessToken, signal })
   if (!data || !Number.isInteger(data.planned_runs) || !Number.isInteger(data.total_runs) || !data.by_status ||
     !Array.isArray(data.unconfirmed_jobs) || !Array.isArray(data.runs)) {
     throw new Error('Invalid progress response')
@@ -634,10 +641,10 @@ export async function getReportProgress(accessToken, projectId, { snapshotId } =
  * Filters: experimentId, snapshotId, status, strategy, provider, model, functionName, from, to, limit (1-200), offset.
  */
 export async function getReportHistory(accessToken, projectId, filters = {}, signal) {
-  const { experimentId, snapshotId, status, strategy, provider, model, functionName, from, to, limit, offset } = filters
+  const { experimentId, snapshotId, status, strategy, provider, model, functionName, from, to, search, limit, offset } = filters
   const query = queryString({
     experiment_id: experimentId, snapshot_id: snapshotId, status, strategy, provider, model,
-    function_name: functionName, from, to, limit, offset,
+    function_name: functionName, from, to, search, limit, offset,
   })
   const { data, headers } = await requestWithHeaders(`${reportsPath(projectId)}/history${query}`, { accessToken, signal })
   if (!Array.isArray(data)) throw new Error('Invalid history response')

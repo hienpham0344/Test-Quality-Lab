@@ -12,6 +12,7 @@ import {
   getSourceVersion,
   listPythonSources,
   listSourceVersions,
+  uploadPythonSource,
   withSessionRefresh,
 } from '../../services/api'
 import { UploadedFiles, useUploadedFiles } from './UploadedFiles'
@@ -19,8 +20,8 @@ import { UploadedFiles, useUploadedFiles } from './UploadedFiles'
 const MAX_BYTES = 1024 * 1024
 const MAX_TARGET_FUNCTIONS = 500
 const formatSize = (size) => size >= 1024 * 1024
-  ? `${(size / (1024 * 1024)).toFixed(2)} MB`
-  : `${(size / 1024).toFixed(1)} KB`
+  ? `${(size / (1024 * 1024)).toFixed(2)} MiB`
+  : `${(size / 1024).toFixed(1)} KiB`
 const editorPanel = 'min-w-0 rounded-lg border border-carbon-700 bg-carbon-850'
 const action = 'inline-flex min-h-10 items-center gap-2 rounded-lg px-3.5 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7] disabled:opacity-50'
 
@@ -47,7 +48,7 @@ function PythonUploadPanel({ session, onExpire, onRefresh, projectId }) {
   const registry = useUploadedFiles(listPythonSources, session, projectId, onExpire, onRefresh)
   const item = queue.find(({ id }) => id === active)
   const code = opened?.code ?? item?.code ?? draft
-  const bytes = new TextEncoder().encode(code).length
+  const bytes = !opened && item?.file ? item.file.size : new TextEncoder().encode(code).length
   const isHistoricalRevision = Boolean(opened && opened.selectedRevision !== opened.latestRevision)
   const isRevisionChanged = Boolean(opened && !isHistoricalRevision && opened.code !== opened.originalCode)
 
@@ -66,7 +67,7 @@ function PythonUploadPanel({ session, onExpire, onRefresh, projectId }) {
       if (isHistoricalRevision) return
       setOpened((current) => current ? { ...current, code: value } : current)
     } else if (item) {
-      setQueue((current) => current.map((entry) => entry.id === item.id ? { ...entry, code: value, error: '' } : entry))
+      setQueue((current) => current.map((entry) => entry.id === item.id ? { ...entry, file: null, code: value, error: '' } : entry))
     } else {
       setDraft(value)
     }
@@ -89,8 +90,8 @@ function PythonUploadPanel({ session, onExpire, onRefresh, projectId }) {
     for (const file of files) {
       try {
         if (!file.name.toLowerCase().endsWith('.py')) throw new Error('Choose a .py file')
-        if (file.size > MAX_BYTES) throw new Error('Exceeds 1 MB')
-        entries.push({ id: ++nextFileId.current, name: file.name, code: await file.text(), error: '' })
+        if (file.size > MAX_BYTES) throw new Error('Exceeds 1 MiB')
+        entries.push({ id: ++nextFileId.current, name: file.name, file, code: await file.text(), error: '' })
       } catch (err) {
         errors.push(`${file.name}: ${err.message}`)
       }
@@ -187,9 +188,11 @@ function PythonUploadPanel({ session, onExpire, onRefresh, projectId }) {
         })
         try {
           if (!entry.code.trim()) throw new Error('Python source is empty.')
-          if (new TextEncoder().encode(entry.code).length > MAX_BYTES) throw new Error('Source exceeds the 1 MB limit.')
+          if ((entry.file?.size ?? new TextEncoder().encode(entry.code).length) > MAX_BYTES) throw new Error('Source exceeds the 1 MiB limit.')
           const result = await withSessionRefresh(batchSession, refreshSession, (token) =>
-            createPythonSource(token, projectId, entry.code)
+            entry.file
+              ? uploadPythonSource(token, projectId, entry.file)
+              : createPythonSource(token, projectId, entry.code)
           )
           const file = { id: result.source_id, filename: entry.name, current_revision: result.revision, updated_at: result.created_at, functions: result.functions }
           registry.addFile(file)
@@ -353,7 +356,7 @@ function PythonUploadPanel({ session, onExpire, onRefresh, projectId }) {
         </div>
         <div data-tour="sources-upload" className="px-4 pt-4 sm:px-5">
           <label className="flex min-h-14 cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-carbon-600 bg-carbon-900 px-4 text-sm text-zinc-300 hover:border-zinc-400 hover:text-zinc-100 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[#e4e4e7]">
-            <FileUp size={16} aria-hidden="true" /> Drop or choose .py files (max 1 MB, up to {MAX_TARGET_FUNCTIONS} functions)
+            <FileUp size={16} aria-hidden="true" /> Drop or choose .py files (max 1 MiB, up to {MAX_TARGET_FUNCTIONS} functions)
             <input type="file" multiple accept=".py,text/x-python" onChange={handleFiles} disabled={Boolean(busy)} className="sr-only" aria-label="Choose Python files" />
           </label>
         </div>
@@ -450,7 +453,7 @@ function PythonUploadPanel({ session, onExpire, onRefresh, projectId }) {
               ))}
             </section>
           )}
-          {(error || item?.error || bytes > MAX_BYTES) && <p role="alert" className="break-words text-sm text-red-300">{error || item?.error || 'Source exceeds the 1 MB limit.'}</p>}
+          {(error || item?.error || bytes > MAX_BYTES) && <p role="alert" className="break-words text-sm text-red-300">{error || item?.error || 'Source exceeds the 1 MiB limit.'}</p>}
         </div>
       </form>
       <UploadedFiles projectId={projectId} registry={registry} onOpen={openFile} activeId={opened?.id} busy={Boolean(busy)} fallbackName="Untitled source" />
@@ -465,7 +468,7 @@ export function PythonSourcePage({ session, onExpire, onRefresh }) {
   return (
     <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-8">
       <ProjectPageHeader projectId={projectId} title={title}
-        description="Static AST validation and target function discovery (up to 500 functions, 1 MB max). Untrusted Python code is never executed here." />
+        description="Static AST validation and target function discovery (up to 500 functions, 1 MiB max). Untrusted Python code is never executed here." />
       <PythonUploadPanel key={projectId} session={session} onExpire={onExpire} onRefresh={onRefresh} projectId={projectId} />
     </section>
   )

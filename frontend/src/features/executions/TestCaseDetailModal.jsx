@@ -335,7 +335,7 @@ export function TestCaseDetailModal({ testCase, executionStatus, onClose, onView
                 ) : assertionMetric.state === 'numeric' ? (
                   <div className="space-y-1">
                     <p className="font-mono text-[11px] text-emerald-300">
-                      {testCaseAssertions.length > 0
+                      {testCaseAssertions.length > 0 && testCaseAssertions.every((item) => item?.status === 'VERIFIED')
                         ? `${testCaseAssertions.length} invariant assertion${testCaseAssertions.length > 1 ? 's' : ''} verified`
                         : `Reviewed quality score: ${assertionMetric.text}`}
                     </p>
@@ -343,7 +343,7 @@ export function TestCaseDetailModal({ testCase, executionStatus, onClose, onView
                       Reviewed assertion quality recorded.
                     </p>
                   </div>
-                ) : testCaseAssertions.length === 0 && !testCase.assertion_score ? (
+                ) : Array.isArray(testCase.assertions) && testCaseAssertions.length === 0 && !testCase.assertion_score ? (
                   <p className="text-[11px] italic text-amber-300">
                     Assertion-less: 0 assertions detected in this test case.
                   </p>
@@ -363,8 +363,8 @@ export function TestCaseDetailModal({ testCase, executionStatus, onClose, onView
                 </span>
                 <div className="space-y-1.5 font-mono text-[11px]">
                   {testCaseAssertions.map((ast, idx) => {
-                    const stmt = typeof ast === 'string' ? ast : ast.statement
-                    const st = typeof ast === 'object' ? ast.status || 'VERIFIED' : 'VERIFIED'
+                    const stmt = typeof ast === 'string' ? ast : ast?.statement
+                    const st = ast?.status ?? 'UNCHECKED'
                     const statusMeta = ASSERTION_STATUS_DEFINITIONS[st] || ASSERTION_STATUS_DEFINITIONS.UNCHECKED
                     return (
                       <div

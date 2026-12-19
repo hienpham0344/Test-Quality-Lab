@@ -3,6 +3,7 @@ classification (#41, FR-GEN-005, FR-AIC-004). Uses the deterministic mock provid
 
 from __future__ import annotations
 
+import json
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
@@ -36,7 +37,7 @@ def gen_api(gen_qa_api):  # noqa: F811 — wraps the shared fixture from test_ge
     return gen_qa_api
 
 
-GOOD_TEST = "```python\nfrom module import divide\n\ndef test_divide():\n    assert divide(6, 2) == 3.0\n```\n"
+GOOD_TEST = json.dumps({"test_module": "```python\nfrom module import divide\n\ndef test_divide():\n    assert divide(6, 2) == 3.0\n```\n"})
 
 
 # ---------------------------------------------------------------- #40 static checks (unit)
@@ -136,7 +137,8 @@ def test_retry_after_parsing_and_countdown_bounds():
     assert parse_retry_after(None) is None
     assert TransientGenerationError("x").countdown == 5.0
     assert TransientGenerationError("x", retry_after=0.1).countdown == 1.0
-    assert TransientGenerationError("x", retry_after=9999).countdown == 300.0
+    assert TransientGenerationError("x", retry_after=9999).countdown == 3600.0
+    assert TransientGenerationError("x", retry_after=600).countdown == 600.0
 
 
 # ---------------------------------------------------------------- worker + API (integration)
@@ -261,7 +263,7 @@ def test_quota_exhaustion_pauses_unsent_runs_and_keeps_completed_ones(gen_api):
     assert jobs[0]["error_summary"]["unsent_runs"] == 2
 
 
-def test_rate_limit_retries_with_retry_after_then_pauses_when_exhausted(gen_api):
+def test_rate_limit_retries_with_retry_after_then_pauses_when_exhausted(gen_api, monkeypatch):
     api = gen_api
     _, job_id = _start(api, 2, "req-rate")
     limited = MockHTTPError(status_code=429, body="Rate limit reached", retry_after=12)
@@ -271,6 +273,8 @@ def test_rate_limit_retries_with_retry_after_then_pauses_when_exhausted(gen_api)
     assert retry.value.countdown == 12.0
     assert _runs(api, job_id)[0].status == "QUEUED"
 
+    from app.modules.generation.cooldown import ProviderCooldown
+    monkeypatch.setattr(ProviderCooldown, "remaining", lambda *_: 0.0)  # Retry-After elapsed
     job = _execute(api, job_id, adapter, max_attempts=2)  # second attempt: retries exhausted
     first, second = _runs(api, job_id)
     assert first.status == "FAILED" and first.error_info["code"] == "PROVIDER_RATE_LIMITED"
@@ -335,7 +339,7 @@ def test_progress_artifacts_and_cancel_work_with_empty_keyring(gen_api, monkeypa
     snap_id, finished_job = _start(gen_api, 1, "req-vault-artifact")
     secret = f"gsk_{uuid.uuid4().hex}"
     adapter = MockLLMAdapter(ProviderId.GROQ, steps=[
-        MockSuccess(content=GOOD_TEST.replace("    assert", f"    # {secret}\n    assert")),
+        MockSuccess(content=json.dumps({"test_module": json.loads(GOOD_TEST)["test_module"].replace("    assert", f"    # {secret}\n    assert")})),
     ])
     assert _execute(gen_api, finished_job, adapter).status == "COMPLETED"
     [run] = _runs(gen_api, finished_job)
@@ -443,6 +447,7 @@ def test_broker_failure_is_recorded_and_same_request_retries_enqueue(gen_api, mo
 ])
 def test_ineligible_artifacts_keep_diagnostics(gen_api,content,stage,error_stage):
     _, job_id = _start(gen_api,1,"bad-artifact")
+    content = json.dumps({"test_module": content})
     adapter = MockLLMAdapter(ProviderId.GROQ,steps=[MockSuccess(content=content)])
     assert _execute(gen_api,job_id,adapter).status == "FAILED"
     base = f"/api/v1/projects/{gen_api['proj_a_id']}/generation"

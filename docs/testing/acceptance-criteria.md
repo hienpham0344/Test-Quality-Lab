@@ -47,7 +47,16 @@ Tracks release acceptance criteria across baseline infrastructure, all `56` Func
 
 ## 5. Generation Lifecycle, Execution Lock, Anti-Spoofing & All 10 `Phụ lục D` Metrics (`FR-GEN-001`–`005`, `FR-EXE-001`–`004`, `FR-EVL-001`–`007`, `UC-07`–`10`)
 
-- [x] **`GenerationAttempt` Ledger, `PAUSED` Cooldown & Strict Static Completion Gate (`FR-GEN-001`–`005`, `FR-AIC-004`, `NFR-REL-001`/`002`)**:
+| Requirement | Application verification |
+|---|---|
+| `FR-GEN-001` | `VERIFIED (GATED BY TBD-04 & SANDBOX_DISABLED)` |
+| `FR-GEN-002` | `VERIFIED (GATED BY TBD-04 & SANDBOX_DISABLED)` |
+| `FR-GEN-003` | `VERIFIED (GATED BY TBD-04 & SANDBOX_DISABLED)` |
+| `FR-GEN-004` | `VERIFIED (GATED BY TBD-04 & SANDBOX_DISABLED)` |
+
+Verification covers project-scoped, schema-validated `USER_CUSTOM` prompts and static artifact checks. Official `L1`–`L5` campaign acceptance remains pending approval of `TBD-04` and sandbox security review.
+
+- [x] **Generation attempts, cooldown and per-run error handling (`FR-GEN-005`, `FR-AIC-004`, `NFR-REL-001`/`002`)**
   - Atomic `job -> run` claiming, `GenerationAttempt` (`PREPARED -> SENDING -> SENT / NOT_SENT / UNKNOWN`) with `rendered_prompt_redacted`, delta-seconds & HTTP-date `Retry-After`, cross-job `(owner_id, provider, model)` `PAUSED` cooldown, serialized cancellation, and strict static completion gate (syntax/structure/target-link failures end `FAILED` `ARTIFACT_INVALID`, never `COMPLETED`).
 - [x] **Execution Snapshot Lock, Safe `1 MiB` Logs & Honest Oracle (`FR-EXE-001`–`004`, `FR-EVL-002`, `BR-07`/`08`/`15`)**:
   - `POST /executions` rejects source/dataset overrides away from the frozen snapshot (`409 SNAPSHOT_IMMUTABLE`), supports `CSV_ONLY` snapshots, leaves `duration_ms = null` when unexecuted, caps logs strictly within `1 MiB` including truncation marker, preserves explicit JSON `"null"`, marks `DATASET_UNVERIFIED` and `REFERENCE_OBSERVED` `is_ground_truth: false`, and renders zero fabricated UI lines/outputs.
@@ -59,9 +68,9 @@ Tracks release acceptance criteria across baseline infrastructure, all `56` Func
 ## 6. Honest Reporting, Unified Comparison, `UC-13` Cascade Delete, `CSV_ONLY` Backup & Retention (`FR-RPT-001`–`006`, `NFR-DAT-001`/`002`, `NFR-OBS-001`, `UC-10`–`11`, `UC-13`)
 
 - [x] **Honest Filter-Scoped KPIs, Unified `StrategySummaryService` & 10-Metric CSVs (`FR-EVL-006`, `FR-RPT-001`–`005`)**:
-  - Zero fabricated pass rates or LLM-latency execution durations; shared filters (including `search`) across `/summary`, `/results`, `/history`, and `runs.csv`; single `StrategySummaryService` engine across `/strategy-summary` and `strategy-comparison.csv`; formula-safe RFC 4180 CSVs exporting all 10 metrics + fractions/units/reasons/provenance.
+  - Zero fabricated pass rates or LLM-latency execution durations; shared filters (including `search`) across `/summary`, `/results`, `/history`, and `results.csv`; single `StrategySummaryService` engine across `/strategy-summary` and `strategy-comparison.csv`; empty CSV exports return `422 INPUT_INVALID`. The dashboard disables export during search debounce and at zero matches. The 137-column results CSV and expanded comparison CSV export all 10 metrics + fractions/units/reasons/provenance.
 - [x] **Transactional `UC-13` Cascade Run Deletion (`FR-RPT-006`, `UC-13`)**:
-  - Row-locks run & linked executions, refuses active states (`409 RUN_INVALID_STATE`), enqueues `artifact_cleanup_outbox`, and cascades deletion across `AssertionReview`, run/execution `MetricRecord`s, invalidated snapshot aggregate `MetricRecord`s, `Execution`s, `GenerationAttempt`s, `GenerationRun`, and `ReportRunRecord` with `report.result_deleted`.
+  - Row-locks run & linked executions, refuses `PENDING`, `QUEUED`, `RUNNING`, `PAUSED` and `CANCELLING` states (`409 RUN_INVALID_STATE`), enqueues `artifact_cleanup_outbox`, and cascades deletion across `AssertionReview`, run/execution `MetricRecord`s, invalidated snapshot aggregate `MetricRecord`s, `Execution`s, `GenerationAttempt`s, `GenerationRun`, and `ReportRunRecord` with `report.result_deleted`.
 - [x] **`CSV_ONLY` Integrity/Backup & Daily `90d`/`30d` Celery Beat Retention (`NFR-DAT-001`/`002`, `NFR-OBS-001`)**:
   - `IntegrityService` and secret-free `BackupService` verify and round-trip `PYTHON`, `CSV_WITH_REFERENCE`, and `CSV_ONLY` snapshots (`frozen.verify_snapshot_hash`); daily `audit.run_retention` prunes `audit_events` and terminal `Execution` raw log payloads `> 90d` (preserving execution/metric rows) and regular `.json` backups `> 30d` inside validated `BACKUP_STORAGE_DIR`.
 - [ ] **Pilot-Environment Pre-Deployment Checks (`Phụ lục I`)**:

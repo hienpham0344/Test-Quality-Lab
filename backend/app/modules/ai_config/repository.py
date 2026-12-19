@@ -26,7 +26,7 @@ class AIConfigRepository:
             ProviderCredential.project_id == project_id,
             ProviderCredential.provider == provider,
         )
-        return self.db.scalar(stmt)
+        return self.db.scalar(stmt.execution_options(populate_existing=True))
 
     def lock_credential(self, project_id: uuid.UUID, provider: str) -> ProviderCredential | None:
         # The project is the stable lock when the credential does not exist yet.

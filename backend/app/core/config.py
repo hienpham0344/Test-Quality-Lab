@@ -1,10 +1,24 @@
 from functools import lru_cache
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.srs_contracts import BACKUP_RETENTION_DAYS, LOG_AUDIT_RETENTION_DAYS
+
+
+def validate_provider_url(value: str) -> str:
+    url = urlsplit(value)
+    if (not url.hostname or url.username is not None or url.password is not None
+            or "\\" in value or any(ch.isspace() for ch in value)
+            or url.query or url.fragment or url.port == 0):
+        raise ValueError("Invalid LLM provider URL")
+    if url.scheme != "https" and not (
+        url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1"}
+    ):
+        raise ValueError("LLM provider URL requires HTTPS outside local tests")
+    return value
 
 
 class Settings(BaseSettings):
@@ -13,8 +27,8 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173"
     artifact_dir: str = "/app/artifacts"
     backup_storage_dir: str | None = None
-    log_audit_retention_days: int = Field(default=LOG_AUDIT_RETENTION_DAYS, ge=1)
-    backup_retention_days: int = Field(default=BACKUP_RETENTION_DAYS, ge=1)
+    log_audit_retention_days: int = Field(default=LOG_AUDIT_RETENTION_DAYS, ge=1, le=LOG_AUDIT_RETENTION_DAYS)
+    backup_retention_days: int = Field(default=BACKUP_RETENTION_DAYS, ge=1, le=BACKUP_RETENTION_DAYS)
     smtp_host: str = "localhost"
     smtp_port: int = 1025
     smtp_security: Literal["none", "starttls", "ssl"] = "none"
@@ -33,6 +47,11 @@ class Settings(BaseSettings):
     sandbox_security_review_id: str | None = None
     sandbox_image: str = "tql-sandbox:unreviewed"
     sandbox_workdir: str = "/app/sandbox-work"
+
+    @field_validator("groq_base_url", "gemini_base_url", "openrouter_base_url")
+    @classmethod
+    def _validate_provider_url(cls, value: str) -> str:
+        return validate_provider_url(value)
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 

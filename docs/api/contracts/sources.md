@@ -8,8 +8,8 @@ All endpoints require `Authorization: Bearer <access_token>` and an owned projec
 
 - **Payload size (`NFR-SEC-004`)**: Strict UTF-8 up to **`1 MiB`** (`1,048,576` bytes; `413 INPUT_INVALID` / `SOURCE_SYNTAX` if exceeded). Empty or whitespace-only payloads are rejected (`422`).
 - **Origin tracking (`FR-PYS-001`, `FR-PYS-004`)**:
-  - `application/json` body `{"code": "...", "name": "optional.py"}` -> `origin = "PASTE"`.
-  - Raw UTF-8 file bytes (`Content-Type: text/x-python` or `application/octet-stream` with `.py` filename header) -> `origin = "FILE"` (non-`.py` filenames are rejected with `422 INPUT_INVALID`).
+  - `application/json` body `{"code": "..."}` -> `origin = "PASTE"`.
+  - Raw UTF-8 file bytes (`Content-Type: text/x-python` or `application/octet-stream` with an `X-Filename: add.py` header) -> `origin = "FILE"` (non-`.py` filenames are rejected with `422 INPUT_INVALID`).
 - **Syntax & compilation check (`FR-PYS-002`)**: Parses via `ast.parse()` and `compile(tree, "<source>", "exec")` without executing bytecode. Syntax failures return structured `422 SOURCE_SYNTAX` with line/column diagnostics in `detail.fields`.
 - **Function discovery & `500`-function ceiling (`FR-PYS-002`, `NFR-SEC-004`)**:
   - Discovers top-level synchronous `def` functions (`1..500` valid functions per source; `> 500` functions or duplicate top-level function names are rejected with `422 INPUT_INVALID`).
@@ -26,7 +26,7 @@ All endpoints require `Authorization: Bearer <access_token>` and an owned projec
 ## Endpoints
 
 - `POST /api/v1/projects/{project_id}/sources` (`201 Created`) — Validates Python payload, creates `Source` + `SourceVersion(revision=1)`, and returns source metadata, `origin`, `sha256`, and discovered `functions` (with `signature`).
-- `GET /api/v1/projects/{project_id}/sources` (`200 OK`) — Lists sources in the project with current `revision`, `sha256`, `origin`, and `functions`.
+- `GET /api/v1/projects/{project_id}/sources` (`200 OK`) — Lists source metadata (`id`, `project_id`, `current_revision`, `created_at`, `updated_at`). Use the version endpoints for hashes, origin, code and discovered functions.
 - `POST /api/v1/projects/{project_id}/sources/{source_id}/versions` (`200 OK` / `201 Created`) — Appends a new immutable `SourceVersion` (or returns current revision if UTF-8 bytes are unchanged).
 - `GET /api/v1/projects/{project_id}/sources/{source_id}/versions` (`200 OK`) — Lists immutable revision metadata (`revision`, `sha256`, `byte_size`, `origin`, `created_at`) newest-first.
 - `GET /api/v1/projects/{project_id}/sources/{source_id}/versions/{revision}` (`200 OK`) — Returns full `code`, `origin`, `sha256`, and AST `functions` (including `signature`) for a specific historical revision.

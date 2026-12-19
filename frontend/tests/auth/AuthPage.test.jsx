@@ -53,6 +53,10 @@ describe('authentication forms', () => {
     await open('/login')
     const workflow = container.querySelector('.login-workflow')
     expect(workflow).not.toBeNull()
+    expect(container.textContent).toContain('LLM Test Quality Lab')
+    expect(container.textContent).toContain('TBD-04')
+    expect(container.textContent).toContain('SANDBOX_DISABLED')
+    expect(workflow.textContent).toMatch(/Inputs & AST\/CSV Validation.*Frozen Snapshot & L1–L5 Matrix.*Controlled Generation.*Appendix D Evaluation & Reports/)
 
     await act(async () => container.querySelector(`a[href="${path}"]`).click())
     expect(container.querySelector('h1').textContent).toBe(title)

@@ -503,7 +503,7 @@ def score_execution_duration(
             reason=trace.error_message or "Execution runner failed",
             details=details,
         )
-    if trace.duration_ms is None:
+    if runner_state != "COMPLETED" or trace.duration_ms is None:
         return MetricOutcome(
             metric_name=MetricName.EXECUTION_DURATION,
             state=MetricState.NOT_APPLICABLE,
@@ -512,7 +512,7 @@ def score_execution_duration(
         )
     if isinstance(trace.duration_ms, bool) or not isinstance(trace.duration_ms, int) or trace.duration_ms < 0:
         raise ValueError(f"Invalid runner duration_ms: {trace.duration_ms!r}")
-    seconds = round(trace.duration_ms / 1000.0, 2)
+    seconds = trace.duration_ms / 1000.0
     return MetricOutcome(
         metric_name=MetricName.EXECUTION_DURATION,
         state=MetricState.MEASURED,

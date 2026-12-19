@@ -3,10 +3,10 @@ import { Pause, Play } from 'lucide-react'
 
 const trace = 'M0 50 L40 48 L80 55 L120 40 L160 42 L200 28 L240 32 L280 18 L320 24 L360 12 L400 16 L440 26 L480 20 L520 38 L560 32 L600 44'
 const stages = [
-  { label: 'Import', x: 80, y: 55, color: '#7bd0ff', labelOffset: '-translate-y-1.5' },
-  { label: 'Generate', x: 200, y: 28, color: '#c0c1ff' },
-  { label: 'Evaluate', x: 360, y: 12, color: '#7bd0ff', labelOffset: '-translate-y-4' },
-  { label: 'Review', x: 520, y: 38, color: '#00a6e0', labelOffset: 'translate-y-2.5' },
+  { label: 'Inputs', x: 80, y: 55, color: '#7bd0ff', labelOffset: '-translate-y-1.5' },
+  { label: 'Freeze', x: 200, y: 28, color: '#c0c1ff' },
+  { label: 'Generate', x: 360, y: 12, color: '#7bd0ff', labelOffset: '-translate-y-4' },
+  { label: 'Evaluate', x: 520, y: 38, color: '#00a6e0', labelOffset: 'translate-y-2.5' },
 ]
 
 export function ExperimentWorkflow() {
@@ -62,14 +62,12 @@ export function ExperimentWorkflow() {
           ))}
         </ol>
       </div>
-      <dl className="flex flex-wrap justify-between gap-x-4 gap-y-1 pt-1 font-mono text-xs text-[#c7c4d7]">
-        <div className="flex gap-1.5"><dt>Input</dt><dd className="text-indigo-200">Python / CSV</dd></div>
-        <div className="flex gap-1.5"><dt>Prompts</dt><dd className="text-indigo-200">L1–L5</dd></div>
-        <div className="flex items-center gap-1.5 text-sky-300">
-          <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
-          <dt>Review</dt><dd>Metrics &amp; AI logs</dd>
-        </div>
-      </dl>
+      <ol className="grid grid-cols-2 gap-2 pt-1 font-mono text-xs text-[#c7c4d7]">
+        <li>01 · Inputs &amp; AST/CSV Validation</li>
+        <li>02 · Frozen Snapshot &amp; L1–L5 Matrix</li>
+        <li>03 · Controlled Generation</li>
+        <li>04 · Appendix D Evaluation &amp; Reports</li>
+      </ol>
     </div>
   )
 }

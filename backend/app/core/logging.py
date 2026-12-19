@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Mapping, Sequence
@@ -35,6 +36,15 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 def redact_secrets(text: str, extra_secrets: Sequence[str] = ()) -> str:
     """Replace known credential headers, token prefixes, and caller-provided secrets."""
+    if text.lstrip().startswith(("{", "[")):
+        try:
+            parsed = json.loads(text)
+            redacted = redact_value(parsed, extra_secrets)
+            if redacted != parsed:
+                return json.dumps(redacted, ensure_ascii=False)
+            return text
+        except (ValueError, RecursionError):
+            pass
     cleaned = text
     for raw in extra_secrets:
         candidate = raw.strip()
@@ -42,19 +52,34 @@ def redact_secrets(text: str, extra_secrets: Sequence[str] = ()) -> str:
             cleaned = cleaned.replace(candidate, REDACTED)
     for pattern, replacement in _SECRET_PATTERNS:
         cleaned = pattern.sub(replacement, cleaned)
-    return cleaned
+    return _ASSIGNMENT.sub(_mask_assignment, cleaned)
 
 
-def _redact_arg(value: object) -> object:
-    return redact_secrets(value) if isinstance(value, str) else value
+_SENSITIVE = re.compile(
+    r"(?i)(?:api[_-]?key|secret|(?:access_|refresh_)?token|password|authorization|credential|x-goog-api-key)"
+)
+_ASSIGNMENT = re.compile(
+    rf"""(?i)(\b(?:{_SENSITIVE.pattern[4:]}|key)\b["']?\s*[:=]\s*)"""
+    r"""(?:(["'])(?:\\.|(?!\2)[^\\\r\n])*\2|(?:Bearer\s+|Basic\s+)?[^\s,;&|}"']+)"""
+)
 
 
-def _redacted_args(args: Any) -> Any:
-    if isinstance(args, Mapping):
-        return {key: _redact_arg(value) for key, value in args.items()}
-    if isinstance(args, tuple):
-        return tuple(_redact_arg(value) for value in args)
-    return args
+def _mask_assignment(match: re.Match[str]) -> str:
+    quote = match.group(2) or ""
+    return f"{match.group(1)}{quote}{REDACTED}{quote}"
+
+
+def redact_value(value: Any, extra_secrets: Sequence[str] = ()) -> Any:
+    if isinstance(value, str):
+        return redact_secrets(value, extra_secrets)
+    if isinstance(value, Mapping):
+        return {
+            key: REDACTED if _SENSITIVE.fullmatch(str(key)) else redact_value(item, extra_secrets)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return type(value)(redact_value(item, extra_secrets) for item in value)
+    return value
 
 
 def _scrub_message(record: logging.LogRecord) -> None:
@@ -65,10 +90,9 @@ def _scrub_message(record: logging.LogRecord) -> None:
     in the rendered message (template and argument together), fall back to the rendered,
     redacted text with empty args.
     """
-    if isinstance(record.msg, str):
-        record.msg = redact_secrets(record.msg)
+    record.msg = redact_value(record.msg)
     if record.args:
-        record.args = _redacted_args(record.args)
+        record.args = redact_value(record.args)
     try:
         rendered = record.getMessage()
     except (TypeError, ValueError, KeyError):

@@ -107,6 +107,7 @@ const mockExecutions = [
   },
   {
     id: 'exec-2',
+    ordinal: 27, queue_position: 6,
     project_id: 'proj-123',
     suite_name: 'MBPP Standard Evaluation',
     dataset_name: 'MBPP Subset',
@@ -306,6 +307,10 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
     expect(container.textContent).toContain('Regression Baseline Suite')
     expect(container.textContent).toContain('Cancelled Run Test')
     expect(container.textContent).toContain('Timeout Stress Test')
+    expect(container.textContent).toContain('1 queued')
+    expect(container.textContent).toContain('1 cancelled')
+    expect(container.textContent).toContain('Ordinal 27')
+    expect(container.textContent).toContain('Queue position 6')
 
     // Badges
     expect(container.querySelector('[data-testid="status-badge-running"]')).not.toBeNull()

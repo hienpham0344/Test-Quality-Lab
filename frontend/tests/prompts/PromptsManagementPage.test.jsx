@@ -4,7 +4,7 @@ import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { PromptsManagementPage } from '../../src/features/prompts/PromptsManagementPage'
+import { DEFAULT_OUTPUT_SCHEMA, PromptsManagementPage, validateProtocolFields } from '../../src/features/prompts/PromptsManagementPage'
 
 const base = '/api/v1/projects/project-1/prompts'
 const strategies = ['L1', 'L2', 'L3', 'L4', 'L5']
@@ -37,6 +37,7 @@ function version(strategy, number, status = 'UNAPPROVED', values = {}) {
     strategy,
     status,
     user_template: userTemplate,
+    origin: 'USER_CUSTOM', schema_version: 'pytest-module/v1', output_schema: DEFAULT_OUTPUT_SCHEMA,
     required_variables: ['function_name'],
     sha256: templateHash,
     ...values,
@@ -387,6 +388,8 @@ describe('Prompts management', () => {
 
   it('displays USER_CUSTOM + SRS TBD-04 unapproved badges, validates output_schema JSON before create, and blocks approving LEGACY_UNKNOWN versions without schema', async () => {
     history.L1 = [
+      version('L1', 3, 'UNAPPROVED', { origin: null }),
+      version('L1', 2, 'UNAPPROVED', { output_schema: {} }),
       version('L1', 1, 'UNAPPROVED', { origin: 'LEGACY_UNKNOWN', output_schema: null, schema_version: null }),
     ]
     await mount()
@@ -399,6 +402,8 @@ describe('Prompts management', () => {
     // Legacy version missing output_schema cannot be approved
     const legacyApprove = button(region('Version history'), 'Approve v1')
     expect(legacyApprove.disabled).toBe(true)
+    expect(button(region('Version history'), 'Approve v2').disabled).toBe(true)
+    expect(button(region('Version history'), 'Approve v3').disabled).toBe(true)
 
     // Invalid JSON output_schema is rejected client-side before POST
     const createSection = region('Create new version')
@@ -438,4 +443,13 @@ describe('Prompts management', () => {
       output_schema: customSchema,
     })
   })
+})
+
+it.each([
+  {}, { type: 'string' }, { type: 'object', properties: {} },
+  { ...DEFAULT_OUTPUT_SCHEMA, required: ['missing'] },
+  { ...DEFAULT_OUTPUT_SCHEMA, required: ['test_module', 'test_module'] },
+  { ...DEFAULT_OUTPUT_SCHEMA, properties: { test_module: { type: 'bogus' } } },
+])('rejects an invalid prompt protocol %j', (schema) => {
+  expect(validateProtocolFields('pytest-module/v1', JSON.stringify(schema)).error).toBeTruthy()
 })

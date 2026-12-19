@@ -415,7 +415,6 @@ def test_csv_preview_and_import_utf8_bom_and_delimiter_detection(
         (b"function_name\n", "rows"),
         (b"function_name,\nf,1\n", "headers"),
         (b"function_name, function_name \nf,g\n", "headers"),
-        (b"function_name,task_id\nf\n", "rows.2"),
         (b'function_name,task_id\n"unclosed,T1\n', "rows.2"),
     ],
 )
@@ -851,3 +850,19 @@ def test_cross_user_ownership_isolation_across_all_source_and_dataset_endpoints(
     other_datasets_base = f"/api/v1/projects/{other_project_id}/datasets"
     assert client.get(f"{other_sources_base}/{source_id}/versions").status_code == 404
     assert client.get(f"{other_datasets_base}/{dataset_id}").status_code == 404
+
+def test_csv_import_preserves_short_and_long_rows_with_reasons(boundary_api):
+    client = boundary_api["client"]
+    url = f"/api/v1/projects/{boundary_api['project_id']}/datasets"
+    data = b"name,code\nf\ng,def g(): return 1\nh,def h(): return 2,extra\n"
+    headers = {"Content-Type": "text/csv"}
+    preview = client.post(f"{url}/preview", content=data, headers=headers)
+    assert preview.status_code == 200 and preview.json()["row_count"] == 3
+    imported = client.post(f"{url}/import", content=data, headers=headers,
+                           params={"mapping": json.dumps({"function_name":"name","python_source":"code"})})
+    assert imported.status_code == 201
+    short, valid, long = imported.json()["rows"]
+    assert valid["status"] == "valid" and valid["source_origin"] == "embedded"
+    for row, line in [(short, 2), (long, 4)]:
+        assert row["row_number"] == line and row["status"] == "invalid"
+        assert "columns" in row["reasons"][0]

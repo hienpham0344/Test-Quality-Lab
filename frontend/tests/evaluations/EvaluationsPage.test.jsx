@@ -151,6 +151,8 @@ describe('EvaluationsPage', () => {
     await vi.waitFor(() => expect(button('View details')).toBeDefined())
     await act(async () => button('View details').click())
     await vi.waitFor(() => expect(text()).toContain('No test execution is linked to this run'))
+    expect(text()).toContain('Run-level evaluation')
+    expect(fetchMock.mock.calls.some(([url]) => url.includes('/executions'))).toBe(false)
     expect(get('[data-testid="provenance-structural_validity"]').textContent).toContain('100.0%')
     expect(get('[data-testid="provenance-syntax_validity"]').textContent).toContain('python-ast 3.12.4')
     expect(get('[data-testid="provenance-line_coverage"]').textContent).toContain('coverage.py (version not reported)')
@@ -166,7 +168,7 @@ describe('EvaluationsPage', () => {
     const oracle = { summary: { DATASET_VERIFIED: 2, DATASET_UNVERIFIED: 0, REFERENCE_OBSERVED: 1, QUARANTINED: 0, UNAVAILABLE: 1 }, reference_run: true, rows: [] }
     routes.push(
       ['/generation', dashboard([run('run-1')])],
-      ['/evaluations/runs/run-1', () => Response.json(evaluation)],
+      ['/evaluations/runs/run-1', () => Response.json({ ...evaluation, execution_id: 'exec-1', evaluation_scope: 'execution' })],
       ['/executions/exec-1', () => Response.json({ id: 'exec-1', status: 'BLOCKED', oracle, dataset_sha256: 'b'.repeat(64) })],
       ['/executions', () => Response.json([{ id: 'exec-1', generation_run_id: 'run-1', created_at: '2026-11-27T09:00:00' }])],
     )
@@ -175,6 +177,9 @@ describe('EvaluationsPage', () => {
     await act(async () => button('View details').click())
     await vi.waitFor(() => expect(text()).toContain('Reference function run: yes'))
     expect(text()).toContain('Dataset, verified2')
+    expect(text()).toContain('reference-observed')
+    expect(text()).toContain('Execution-level evaluation · exec-1')
+    expect(fetchMock.mock.calls.some(([url]) => url.endsWith('/executions'))).toBe(false)
   })
 
   it('maps a 404 on the project to an access message', async () => {

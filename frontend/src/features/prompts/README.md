@@ -1,8 +1,8 @@
 # Prompts registry
 
-`PromptsManagementPage` takes `session`, `onExpire`, and `onRefresh` and reads `projectId` from the workspace route. The integration point is `/projects/:projectId/prompts` under the authenticated workspace and its query provider. Registering the route and its sidebar link requires changes in the workspace router and layout.
+`PromptsManagementPage` takes `session`, `onExpire`, and `onRefresh` and reads `projectId` from the workspace route. The integration point is `/projects/:projectId/prompts` under the authenticated workspace and its query provider.
 
-The readiness banner lists approved strategies and those still awaiting approval. Select an L1–L5 slot to see its current version, approved version, and version history. Project owners can author templates, inspect version text and notes, and approve individual drafts. The required user template allows up to 32,000 characters. The optional system template and notes allow up to 16,000 and 2,000 characters respectively. Official TBD-04 templates are not bundled.
+The readiness banner lists approved strategies and those still awaiting approval. Select an L1–L5 slot to see its current version, approved version, and version history. Project owners can author templates, inspect version text and notes, and approve individual drafts. The required user template allows up to 32,000 characters. The optional system template and notes allow up to 16,000 and 2,000 characters respectively. Official TBD-04 templates remain unapproved. Approval requires a USER_CUSTOM version with a valid schema version and an object schema. The form checks nonempty properties, unique declared required keys and nested schema positions before submission.
 
 The renderer substitutes `{function_name}`, `{function_signature}`, `{function_code}`, `{module_code}`, `{csv_cases}`, and `{docstring}`. Double braces escape literal braces. Render preview uses the approved version and shows both rendered messages and their associated template and render digests. Use synthetic values for the requested context fields.
 

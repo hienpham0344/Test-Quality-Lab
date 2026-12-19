@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { AlertCircle, Download, Loader2, RefreshCw } from 'lucide-react'
-import { STRATEGY_KEYS } from './report-metrics'
+import { STRATEGY_KEYS, metricLabel } from './report-metrics'
 import { StrategyComparabilityNotice } from './StrategyComparabilityNotice'
 import { StrategyComparisonCharts } from './StrategyComparisonCharts'
 import { StrategyComparisonMatrix } from './StrategyComparisonMatrix'
@@ -11,8 +11,8 @@ const selectClass =
 /**
  * FR-EVL-006 / FR-RPT-004 / FE-03 / BR-11: renders `GET /reports/strategy-summary` as returned. One block per
  * (provider, model, function) group with the server's comparability status, the methodology note, the table
- * and (for COMPARABLE groups only) charts. Neutral filter controls align displayed groups/strategies 1:1 with
- * the exported strategy CSV. Nothing here computes, compares or ranks strategies.
+ * and charts for metrics with at least two comparable samples from distinct strategies.
+ * Function and metric selectors narrow the display within the server export scope.
  */
 export function StrategyComparisonView({
   summary,
@@ -27,6 +27,8 @@ export function StrategyComparisonView({
   onSnapshotChange = null,
 }) {
   const [selectedModel, setSelectedModel] = useState('ALL')
+  const [selectedFunction, setSelectedFunction] = useState('ALL')
+  const [selectedMetric, setSelectedMetric] = useState('ALL')
   const [baselineStrategy, setBaselineStrategy] = useState('L1')
   const [selectedStrategies, setSelectedStrategies] = useState(STRATEGY_KEYS)
 
@@ -38,20 +40,37 @@ export function StrategyComparisonView({
   const effectiveModel =
     selectedModel !== 'ALL' && uniqueModels.includes(selectedModel) ? selectedModel : 'ALL'
 
-  const filteredGroups = useMemo(() => {
-    const groups = summary?.groups ?? []
-    const modelScoped =
-      effectiveModel === 'ALL' ? groups : groups.filter((group) => group.model === effectiveModel)
-    return modelScoped.map((group) => ({
-      ...group,
-      strategies: (group.strategies ?? []).filter((row) => selectedStrategies.includes(row.strategy)),
+  const modelGroups = (summary?.groups ?? []).filter((group) => effectiveModel === 'ALL' || group.model === effectiveModel)
+  const functions = [...new Set(modelGroups.map((group) => group.function_name))]
+  const effectiveFunction = functions.includes(selectedFunction) ? selectedFunction : 'ALL'
+  const functionGroups = modelGroups.filter((group) => effectiveFunction === 'ALL' || group.function_name === effectiveFunction)
+  const metrics = [...new Set(functionGroups.flatMap((group) =>
+    (group.strategies ?? []).flatMap((row) => (row.metrics ?? []).map((cell) => cell.metric))))]
+  const effectiveMetric = metrics.includes(selectedMetric) ? selectedMetric : 'ALL'
+  const filteredGroups = functionGroups.map((group) => {
+    const strategies = (group.strategies ?? []).filter((row) => selectedStrategies.includes(row.strategy)).map((row) => ({
+      ...row,
+      metrics: (row.metrics ?? []).filter((cell) => effectiveMetric === 'ALL' || cell.metric === effectiveMetric),
     }))
-  }, [summary?.groups, effectiveModel, selectedStrategies])
-
-  const visibleStrategiesCount = useMemo(
-    () => filteredGroups.reduce((acc, group) => acc + group.strategies.length, 0),
-    [filteredGroups],
-  )
+    const eligible = strategies.filter((row) =>
+      (!group.strategies_with_valid_samples || group.strategies_with_valid_samples.includes(row.strategy)) &&
+      row.metrics.some((cell) => Number.isFinite(cell.mean) && cell.valid_samples > 0))
+    const comparableMetrics = metrics.filter((name) => {
+      const valid = eligible.filter((row) => row.metrics.some((cell) =>
+        cell.metric === name && Number.isFinite(cell.mean) && cell.valid_samples > 0))
+      return new Set(valid.map((row) => row.strategy)).size >= 2
+    })
+    if (group.status !== 'COMPARABLE') return { ...group, strategies }
+    return {
+      ...group, strategies, comparableMetrics,
+      comparableStrategies: eligible.filter((row) =>
+        row.metrics.some((cell) => comparableMetrics.includes(cell.metric) && cell.valid_samples > 0 && Number.isFinite(cell.mean))
+      ).map((row) => row.strategy),
+    }
+  })
+  const eligibleStrategies = [...new Set(filteredGroups.flatMap((group) => group.comparableStrategies ?? []))]
+  const effectiveBaseline = eligibleStrategies.includes(baselineStrategy) ? baselineStrategy : eligibleStrategies[0]
+  const visibleStrategiesCount = filteredGroups.reduce((sum, group) => sum + group.strategies.length, 0)
 
   function toggleStrategy(strategyKey) {
     setSelectedStrategies((prev) => {
@@ -66,9 +85,10 @@ export function StrategyComparisonView({
   }
 
   function handleExportClick() {
+    if (exportDisabled) return
     onExportCsv({
       model: effectiveModel === 'ALL' ? undefined : effectiveModel,
-      baselineStrategy,
+      baselineStrategy: effectiveBaseline,
       strategies: selectedStrategies,
     })
   }
@@ -159,6 +179,20 @@ export function StrategyComparisonView({
             </select>
           </div>
 
+          <label className="grid gap-1">Function
+            <select data-testid="strategy-function-filter" value={effectiveFunction} className={selectClass}
+              onChange={(event) => setSelectedFunction(event.target.value)}>
+              <option value="ALL">All functions</option>
+              {functions.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+          </label>
+          <label className="grid gap-1">Metric
+            <select data-testid="strategy-metric-filter" value={effectiveMetric} className={selectClass}
+              onChange={(event) => setSelectedMetric(event.target.value)}>
+              <option value="ALL">All metrics</option>
+              {metrics.map((name) => <option key={name} value={name}>{metricLabel(name)}</option>)}
+            </select>
+          </label>
           <div>
             <label htmlFor="strategy-baseline-select" className="mb-1 block text-[11px] font-medium text-zinc-400">
               Reference strategy
@@ -166,11 +200,12 @@ export function StrategyComparisonView({
             <select
               id="strategy-baseline-select"
               data-testid="strategy-baseline-select"
-              value={baselineStrategy}
+              value={effectiveBaseline ?? ''} disabled={!effectiveBaseline}
               onChange={(event) => setBaselineStrategy(event.target.value)}
               className={selectClass}
             >
-              {STRATEGY_KEYS.map((key) => (
+              {!effectiveBaseline && <option value="">N/A</option>}
+              {eligibleStrategies.map((key) => (
                 <option key={key} value={key}>
                   {key}
                 </option>
@@ -210,6 +245,9 @@ export function StrategyComparisonView({
         >
           <span className="font-semibold text-zinc-300">Methodology: </span>
           {summary.methodology}
+          {(effectiveFunction !== 'ALL' || effectiveMetric !== 'ALL') && (
+            <span className="block">Function and metric filters apply to this view. CSV includes all functions and metrics for the selected models and strategies.</span>
+          )}
         </p>
 
         {visibleStrategiesCount === 0 ? (
@@ -243,9 +281,7 @@ export function StrategyComparisonView({
   }
 
   const exportDisabled =
-    exporting ||
-    !summary?.total_runs ||
-    (Boolean(summary?.groups?.length) && visibleStrategiesCount === 0)
+    exporting || isLoading || Boolean(error) || !summary?.total_runs || eligibleStrategies.length < 2
 
   return (
     <section

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import CredentialVault
 from app.infrastructure.database.session import get_db
-from app.modules.ai_config.dependencies import get_vault
+from app.modules.ai_config.dependencies import get_vault, require_owned_project
 from app.modules.ai_config.schemas import (
     ProviderCatalogEntry,
     ProviderCredentialInput,
@@ -34,6 +34,7 @@ def list_configured_providers(
     project_id: uuid.UUID,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
+    _owned: None = Depends(require_owned_project),
     vault: CredentialVault = Depends(get_vault),
 ) -> list[ProviderCredentialOutput]:
     return AIConfigService(db, vault).list_configured(user.id, project_id)
@@ -46,6 +47,7 @@ def save_provider_credential(
     payload: ProviderCredentialInput,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
+    _owned: None = Depends(require_owned_project),
     vault: CredentialVault = Depends(get_vault),
 ) -> ProviderCredentialOutput:
     return AIConfigService(db, vault).upsert_credential(user.id, project_id, provider, payload)
@@ -57,6 +59,7 @@ def rotate_provider_credential_encryption(
     provider: str,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
+    _owned: None = Depends(require_owned_project),
     vault: CredentialVault = Depends(get_vault),
 ) -> ProviderCredentialOutput:
     return AIConfigService(db, vault).rotate_encryption(user.id, project_id, provider)

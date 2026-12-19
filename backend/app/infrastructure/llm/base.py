@@ -87,9 +87,9 @@ class GenerationParameters(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     temperature: float = Field(default=0.0, ge=0.0, le=2.0)
-    max_tokens: int = Field(default=2048, ge=1, le=16384)
+    max_tokens: int = Field(default=2048, strict=True, ge=1, le=16384)
     top_p: float = Field(default=1.0, ge=0.0, le=1.0)
-    seed: int | None = Field(default=None, ge=0, le=2_147_483_647)
+    seed: int | None = Field(default=None, strict=True, ge=0, le=2_147_483_647)
     timeout_seconds: float = Field(default=30.0, gt=0.0, le=120.0)
 
 

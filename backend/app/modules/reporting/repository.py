@@ -6,7 +6,7 @@ import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import sqlalchemy as sa
 from sqlalchemy import delete, func, or_, select
@@ -22,6 +22,11 @@ from app.modules.generation.models import GenerationAttempt, GenerationJob, Gene
 from app.modules.prompts.models import PromptTemplate, PromptVersion
 from app.modules.reporting.models import ReportRunRecord
 from app.modules.reporting.schemas import APPENDIX_D_METRICS, METRIC_UNITS, build_condition_key
+
+if TYPE_CHECKING:
+    from app.modules.reporting.history import RunFilter
+
+ACTIVE_FILTER_STATUSES = frozenset({"QUEUED", "PENDING", "RUNNING", "PAUSED", "CANCELLING"})
 
 RUNTIME_SCOPED_METRICS: frozenset[str] = frozenset(
     {
@@ -136,6 +141,7 @@ class UnifiedRunView:
     error_cases: int | None = None
     skipped_cases: int | None = None
     oracle_provenance: dict[str, Any] | None = None
+    timeout_seconds: int | None = None
     dataset_revision: int | None = None
     frozen_selected_rows: list[int] | None = None
     frozen_parameters: dict[str, Any] | None = None
@@ -179,6 +185,33 @@ class StrategySummaryQueryResult:
     executions_by_run: dict[uuid.UUID, list[Execution]]
     metrics_for_project: list[MetricRecord]
     prompt_meta: dict[tuple[str, int], tuple[str | None, str | None]]
+
+
+def _oracle_metadata(oracle: Any) -> dict[str, Any] | None:
+    if not isinstance(oracle, dict):
+        return None
+    rows = [r for r in oracle.get("rows") or [] if isinstance(r, dict)]
+    summary = oracle.get("summary")
+    result = {k: oracle[k] for k in (
+        "source", "usable", "verified", "reason", "dataset_sha256", "is_ground_truth"
+    ) if k in oracle}
+    for key in ("source", "reason"):
+        values = list(dict.fromkeys(str(r[key]) for r in rows if r.get(key)))
+        if values:
+            result[key] = " | ".join(values)
+    if rows:
+        for key in ("usable", "verified", "is_ground_truth"):
+            result[key] = all(r.get(key) is True for r in rows)
+    elif isinstance(summary, dict) and not result.get("source"):
+        sources = [k for k, v in summary.items() if isinstance(v, int) and v > 0]
+        if sources:
+            result["source"] = " | ".join(sources)
+    if result:
+        result["is_ground_truth"] = (
+            result.get("is_ground_truth") is True
+            and "REFERENCE_OBSERVED" not in str(result.get("source")).upper().replace("-", "_")
+        )
+    return result or None
 
 
 def select_authoritative_execution(executions: list[Execution]) -> Execution | None:
@@ -288,7 +321,7 @@ def select_authoritative_metrics_for_run(
         gen_candidates.append(winning_exec_records[MetricName.GENERATION_SUCCESS_RATE.value])
     if MetricName.GENERATION_SUCCESS_RATE.value in winning_run_records:
         gen_candidates.append(winning_run_records[MetricName.GENERATION_SUCCESS_RATE.value])
-    if snapshot_id is not None and snapshot_records:
+    if not gen_candidates and snapshot_id is not None and snapshot_records:
         gen_candidates.extend(snapshot_records)
     if gen_candidates:
         chosen[MetricName.GENERATION_SUCCESS_RATE.value] = max(
@@ -502,7 +535,12 @@ class ReportingRepository:
                 unit="percent",
                 backed_by_record=True,
             )
-        if row.duration_ms is not None and has_executed_cases:
+        if row.status.upper() in {"FAILED", "TIMEOUT", "BLOCKED"}:
+            projections["execution_duration"] = MetricProjection(
+                state="N/A" if row.status.upper() == "BLOCKED" else row.status.upper(),
+                unit="seconds", reason="Execution did not complete",
+            )
+        elif row.duration_ms is not None and has_executed_cases:
             dur_sec = 0.0 if row.duration_ms == 0 else round(row.duration_ms / 1000.0, 4)
             projections["execution_duration"] = MetricProjection(
                 state="MEASURED",
@@ -688,16 +726,10 @@ class ReportingRepository:
             skipped_cases: int | None = None
             timeout_cases: int | None = None
             duration_ms: int | None = None
-            oracle_prov: dict[str, Any] | None = None
+            oracle_prov = _oracle_metadata(selected_exec.oracle) if selected_exec else None
 
             if exec_ran and selected_exec is not None:
                 duration_ms = selected_exec.duration_ms
-                if isinstance(selected_exec.oracle, dict):
-                    oracle_prov = {
-                        k: selected_exec.oracle.get(k)
-                        for k in ("source", "usable", "verified", "reason", "dataset_sha256")
-                        if k in selected_exec.oracle
-                    }
                 recorded_total = (
                     selected_exec.passed_cases
                     + selected_exec.failed_cases
@@ -778,7 +810,13 @@ class ReportingRepository:
                     backed_by_record=False,
                 )
 
-            if not projections["execution_duration"].backed_by_record:
+            if selected_exec is not None and selected_exec.status.upper() != "COMPLETED":
+                state = selected_exec.status.upper()
+                projections["execution_duration"] = MetricProjection(
+                    state=state if state in {"FAILED", "TIMEOUT"} else "N/A",
+                    unit="seconds", reason="Execution did not complete", execution_id=selected_exec.id,
+                )
+            elif not projections["execution_duration"].backed_by_record:
                 if exec_ran and duration_ms is not None and selected_exec is not None:
                     dur_sec = 0.0 if duration_ms == 0 else round(duration_ms / 1000.0, 4)
                     projections["execution_duration"] = MetricProjection(
@@ -915,6 +953,10 @@ class ReportingRepository:
                     prompt_origin=prompt_orig,
                     generation_latency_ms=row.latency_ms,
                     oracle_provenance=oracle_prov,
+                    timeout_seconds=(
+                        (selected_exec.sandbox_policy or {}).get("timeout_seconds")
+                        if selected_exec is not None else None
+                    ),
                     dataset_revision=(
                         matched_snap.dataset_revision if matched_snap is not None else None
                     ),
@@ -976,14 +1018,22 @@ class ReportingRepository:
         return sorted(by_id.values(), key=lambda r: (r.created_at, str(r.id)), reverse=True)
 
     def load_progress_records(
-        self, project_id: uuid.UUID, snapshot_id: uuid.UUID | None
+        self, project_id: uuid.UUID, snapshot_id: uuid.UUID | None,
+        experiment_id: uuid.UUID | None = None,
     ) -> tuple[ExperimentSnapshot | None, list[GenerationRun], list[GenerationJob], dict[uuid.UUID, int]]:
         runs_q = select(GenerationRun).where(GenerationRun.project_id == project_id)
         jobs_q = select(GenerationJob).where(GenerationJob.project_id == project_id)
         snap: ExperimentSnapshot | None = None
+        if experiment_id is not None:
+            ids = select(ExperimentSnapshot.id).where(
+                ExperimentSnapshot.project_id == project_id,
+                ExperimentSnapshot.experiment_id == experiment_id,
+            )
+            runs_q = runs_q.where(GenerationRun.snapshot_id.in_(ids))
+            jobs_q = jobs_q.where(GenerationJob.snapshot_id.in_(ids))
         if snapshot_id is not None:
             snap = self.get_snapshot(project_id, snapshot_id)
-            if snap is None:
+            if snap is None or (experiment_id is not None and snap.experiment_id != experiment_id):
                 return None, [], [], {}
             runs_q = runs_q.where(GenerationRun.snapshot_id == snapshot_id)
             jobs_q = jobs_q.where(GenerationJob.snapshot_id == snapshot_id)
@@ -1001,59 +1051,65 @@ class ReportingRepository:
             }
         return snap, runs, jobs, snapshot_sizes
 
-    def query_history_page(
-        self,
-        project_id: uuid.UUID,
-        *,
-        experiment_id: uuid.UUID | None,
-        snapshot_id: uuid.UUID | None,
-        status: str | None,
-        strategy: str | None,
-        provider: str | None,
-        model: str | None,
-        function_name: str | None,
-        start: datetime | None,
-        end: datetime | None,
-        search: str | None,
-        limit: int,
-        offset: int,
-    ) -> tuple[list[tuple[GenerationRun, ExperimentSnapshot, Experiment]], int]:
+    def _history_query(
+        self, project_id: uuid.UUID, filters: RunFilter
+    ) -> sa.Select[GenerationRun, ExperimentSnapshot, Experiment]:
         query = (
             select(GenerationRun, ExperimentSnapshot, Experiment)
             .join(ExperimentSnapshot, ExperimentSnapshot.id == GenerationRun.snapshot_id)
             .join(Experiment, Experiment.id == ExperimentSnapshot.experiment_id)
-            .where(GenerationRun.project_id == project_id)
+            .where(GenerationRun.project_id == project_id, ExperimentSnapshot.project_id == project_id,
+                   Experiment.project_id == project_id)
         )
-        if experiment_id is not None:
-            query = query.where(Experiment.id == experiment_id)
-        if snapshot_id is not None:
-            query = query.where(GenerationRun.snapshot_id == snapshot_id)
-        if status is not None:
-            query = query.where(GenerationRun.status == status)
-        if strategy is not None:
-            query = query.where(GenerationRun.strategy == strategy)
-        if provider is not None:
-            query = query.where(func.lower(func.trim(GenerationRun.provider)) == provider)
-        if model is not None:
-            query = query.where(func.lower(func.trim(GenerationRun.model)) == model)
-        if function_name is not None:
-            query = query.where(GenerationRun.function_name == function_name)
-        if start is not None:
-            query = query.where(GenerationRun.created_at >= start)
-        if end is not None:
-            query = query.where(GenerationRun.created_at <= end)
-        if search is not None:
-            pattern = f"%{search.lower()}%"
-            query = query.where(
-                or_(
-                    func.lower(Experiment.name).like(pattern),
-                    func.lower(GenerationRun.function_name).like(pattern),
-                    func.lower(GenerationRun.model).like(pattern),
-                    func.lower(GenerationRun.provider).like(pattern),
-                    func.lower(GenerationRun.strategy).like(pattern),
+        if filters.experiment_id is not None:
+            query = query.where(Experiment.id == filters.experiment_id)
+        if filters.snapshot_id is not None:
+            query = query.where(GenerationRun.snapshot_id == filters.snapshot_id)
+        if filters.status == "ACTIVE":
+            query = query.where(GenerationRun.status.in_(ACTIVE_FILTER_STATUSES))
+        elif filters.status is not None:
+            query = query.where(GenerationRun.status == filters.status)
+        if filters.strategy is not None:
+            query = query.where(GenerationRun.strategy == filters.strategy)
+        if filters.provider is not None:
+            query = query.where(func.lower(func.trim(GenerationRun.provider)) == filters.provider)
+        if filters.model is not None:
+            query = query.where(func.lower(func.trim(GenerationRun.model)) == filters.model)
+        if filters.function_name is not None:
+            query = query.where(GenerationRun.function_name == filters.function_name)
+        if filters.start is not None:
+            query = query.where(GenerationRun.created_at >= filters.start)
+        if filters.end is not None:
+            query = query.where(GenerationRun.created_at <= filters.end)
+        if filters.search is not None:
+            run_id: sa.ColumnElement[str] = sa.cast(GenerationRun.id, sa.String)
+            if self.db.get_bind().dialect.name == "sqlite":
+                run_id = sa.type_coerce(
+                    func.substr(run_id, 1, 8) + sa.literal("-") + func.substr(run_id, 9, 4)
+                    + "-" + func.substr(run_id, 13, 4) + "-" + func.substr(run_id, 17, 4)
+                    + "-" + func.substr(run_id, 21), sa.String
                 )
+            fields = (
+                run_id, Experiment.name,
+                Experiment.name + " #" + sa.cast(ExperimentSnapshot.snapshot_number, sa.String),
+                GenerationRun.function_name, GenerationRun.model, GenerationRun.provider,
+                GenerationRun.strategy,
             )
+            query = query.where(or_(*(
+                func.lower(field).contains(filters.search.lower(), escape="\\", autoescape=True)
+                for field in fields
+            )))
 
+        return query
+
+    def matching_generation_ids(self, project_id: uuid.UUID, filters: RunFilter) -> set[uuid.UUID]:
+        query = self._history_query(project_id, filters).with_only_columns(GenerationRun.id)
+        return set(self.db.scalars(query))
+
+    def query_history_page(
+        self, project_id: uuid.UUID, filters: RunFilter, *, limit: int, offset: int,
+    ) -> tuple[list[tuple[GenerationRun, ExperimentSnapshot, Experiment]], int]:
+        query = self._history_query(project_id, filters)
         total = self.db.scalar(select(func.count()).select_from(query.subquery())) or 0
         rows = self.db.execute(
             query.order_by(GenerationRun.created_at.desc(), GenerationRun.id.desc())
@@ -1177,6 +1233,15 @@ class ReportingRepository:
         execution_ids: list[uuid.UUID] = []
         snapshot_id: uuid.UUID | None = None
 
+        # Match the worker's job -> run -> execution lock order.
+        job_status = self.db.scalar(
+            select(GenerationJob.status).join(GenerationRun, GenerationRun.job_id == GenerationJob.id)
+            .where(GenerationRun.project_id == project_id, GenerationRun.id == run_id,
+                   GenerationJob.project_id == project_id)
+            .with_for_update(of=GenerationJob)
+        )
+        if job_status:
+            statuses.append(job_status.upper())
         gen_row = self.db.scalar(
             select(GenerationRun)
             .where(

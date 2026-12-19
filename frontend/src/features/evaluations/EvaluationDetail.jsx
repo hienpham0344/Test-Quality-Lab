@@ -77,6 +77,7 @@ export function EvaluationDetail({ run, evaluation, projectId, requestAuthed }) 
           Run evaluation: <span className="font-mono">{run.function_name}</span> · {run.strategy} · {run.model} · repeat <span className="tabular-nums">{run.repeat}</span>
         </h2>
         <p className="text-xs text-zinc-400">
+          {evaluation.execution_id ? `Execution-level evaluation · ${evaluation.execution_id}` : 'Run-level evaluation'} · {' '}
           Evaluated <time dateTime={utc(evaluation.evaluated_at)} className="font-mono tabular-nums">{formatDate(utc(evaluation.evaluated_at))}</time>
           {' · '}Source SHA-256{' '}
           {evaluation.source_sha256
@@ -92,7 +93,7 @@ export function EvaluationDetail({ run, evaluation, projectId, requestAuthed }) 
         mutationDetails={evaluation.mutation_details ?? { mutants: [], summary: {} }} />
       <AssertionQualityCard assertionScore={metricValue(metrics.assertion_quality)}
         assertionDetails={assertionDetailsForCard(evaluation.assertion_details)} />
-      <OracleProvenancePanel projectId={projectId} runId={run.id} requestAuthed={requestAuthed} />
+      <OracleProvenancePanel projectId={projectId} runId={run.id} executionId={evaluation.execution_id} requestAuthed={requestAuthed} />
     </section>
   )
 }

@@ -1,6 +1,8 @@
-# Test Quality Lab — Opaque-Box E2E Suite
+# LLM Test Quality Lab — E2E Suite
 
-Self-contained opaque-box E2E test suite running against an isolated Docker Compose stack (`compose.yaml` + `e2e_tests/compose.e2e.yaml`), `mock_llm`, Mailpit, Celery `worker`/`beat`, and headless Chromium (`@playwright/test`). Untrusted Python execution stays strictly disabled (`SANDBOX_DISABLED` -> `BLOCKED`), user-custom prompts supply validated `output_schema` / `schema_version` (`TBD-04` official templates unbundled), and public evaluation calls follow the strict SRS v1.2 anti-spoofing contract (`extra="forbid"`).
+Self-contained E2E test suite running against an isolated Docker Compose stack (`compose.yaml` + `e2e_tests/compose.e2e.yaml`), `mock_llm`, Mailpit, Celery `worker`/`beat`, and headless Chromium (`@playwright/test`). Untrusted Python execution stays strictly disabled (`SANDBOX_DISABLED` -> `BLOCKED`), user-custom prompts supply validated `output_schema` / `schema_version` (`TBD-04` official templates unbundled), and public evaluation calls follow the strict SRS v1.2 anti-spoofing contract (`extra="forbid"`).
+
+The Tier 2 and 3 metric-state tests use one controlled fixture, `runner_fault` in `api/conftest.py`. It changes only the test’s own blocked execution in the disposable Compose database to model a runner failure or timeout. Evaluation, reports and CSV are checked via HTTP. The fixture never runs user code or writes metric records.
 
 ## Prerequisites
 

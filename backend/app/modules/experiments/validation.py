@@ -227,7 +227,7 @@ def resolve_selected_rows(
         }
         if source_sha256 is None:
             try:
-                if not result.get("source_sha256"):
+                if result.get("has_embedded_source") is not True or not result.get("source_sha256"):
                     raise ValueError("Missing source digest")
                 key = target_key_from_row(row)
                 if key.target_source_sha256 not in inspected:
@@ -245,9 +245,12 @@ def resolve_selected_rows(
             targets.setdefault(key, []).append(number)
             row["target_source_sha256"] = key.target_source_sha256
         else:
+            if result.get("source_sha256") != source_sha256:
+                raise AppError(ErrorCode.INPUT_INVALID, "Dataset source digest mismatch",
+                               {"selected_rows": f"Source mismatch at row {number}"})
             row["target_source_sha256"] = source_sha256
         rows.append(row)
-    if source_sha256 is None and names - {key.function_name for key in targets}:
+    if names - {row["function_name"] for row in rows}:
         raise AppError(
             ErrorCode.INPUT_INVALID,
             "Selected functions have no CSV cases",

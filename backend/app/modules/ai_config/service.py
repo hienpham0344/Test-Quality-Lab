@@ -38,7 +38,7 @@ class AIConfigService:
     def _aad(project_id: uuid.UUID, provider: ProviderId) -> str:
         return f"{project_id}:{provider.value}"
 
-    def _require_project(self, owner_id: uuid.UUID, project_id: uuid.UUID) -> None:
+    def require_project(self, owner_id: uuid.UUID, project_id: uuid.UUID) -> None:
         if self.projects.get(owner_id, project_id) is None:
             raise AppError(ErrorCode.NOT_FOUND, "Project not found")
 
@@ -69,7 +69,7 @@ class AIConfigService:
     def list_catalog(
         self, owner_id: uuid.UUID, project_id: uuid.UUID
     ) -> list[ProviderCatalogEntry]:
-        self._require_project(owner_id, project_id)
+        self.require_project(owner_id, project_id)
         return [
             ProviderCatalogEntry(id=item.id, label=item.label, auth_scheme=item.auth_scheme)
             for item in PROVIDER_CATALOG
@@ -78,7 +78,7 @@ class AIConfigService:
     def list_configured(
         self, owner_id: uuid.UUID, project_id: uuid.UUID
     ) -> list[ProviderCredentialOutput]:
-        self._require_project(owner_id, project_id)
+        self.require_project(owner_id, project_id)
         vault = self._require_vault()
         return [self._to_output(row, vault) for row in self.repo.list_by_project(project_id)]
 
@@ -89,7 +89,7 @@ class AIConfigService:
         provider_raw: str,
         payload: ProviderCredentialInput,
     ) -> ProviderCredentialOutput:
-        self._require_project(owner_id, project_id)
+        self.require_project(owner_id, project_id)
         provider = parse_provider_id(provider_raw)
         model = validate_model_id(payload.default_model)
         if provider == ProviderId.GEMINI and ("/" in model or ":" in model):
@@ -144,7 +144,7 @@ class AIConfigService:
     def rotate_encryption(
         self, owner_id: uuid.UUID, project_id: uuid.UUID, provider_raw: str
     ) -> ProviderCredentialOutput:
-        self._require_project(owner_id, project_id)
+        self.require_project(owner_id, project_id)
         provider = parse_provider_id(provider_raw)
         vault = self._require_vault()
         record = self.repo.lock_credential(project_id, provider.value)
@@ -165,7 +165,7 @@ class AIConfigService:
     def delete_credential(
         self, owner_id: uuid.UUID, project_id: uuid.UUID, provider_raw: str
     ) -> None:
-        self._require_project(owner_id, project_id)
+        self.require_project(owner_id, project_id)
         provider = parse_provider_id(provider_raw)
         record = self.repo.lock_credential(project_id, provider.value)
         if record is None:
@@ -177,7 +177,7 @@ class AIConfigService:
     def get_credential_metadata(
         self, owner_id: uuid.UUID, project_id: uuid.UUID, provider_raw: str | ProviderId
     ) -> ProviderCredential:
-        self._require_project(owner_id, project_id)
+        self.require_project(owner_id, project_id)
         provider = (
             provider_raw
             if isinstance(provider_raw, ProviderId)
