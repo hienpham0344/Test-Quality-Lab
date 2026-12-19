@@ -57,10 +57,10 @@ export function ResetPasswordPage() {
   }
 
   return (
-    <AuthLayout title="Reset your password" description="Choose a new password for your LLM Test Quality Lab account.">
-      {token === undefined && <p role="status" className="text-sm text-zinc-300">Checking your link…</p>}
-      {token === null && <p role="alert" className="text-sm text-rose-300">This link is invalid or has expired.</p>}
-      {status === 'done' && <p role="status" className="text-sm leading-6 text-emerald-200">Password changed. You can now sign in.</p>}
+    <AuthLayout title="Reset your password" description="Choose a new password for your Test Quality Lab account.">
+      {token === undefined && <p role="status">Checking your link…</p>}
+      {token === null && <p role="alert">This link is invalid or has expired.</p>}
+      {status === 'done' && <p role="status" className="text-emerald-200">Password changed. You can now sign in.</p>}
       {token && status !== 'done' && (
         <form className="space-y-4" onSubmit={submit} noValidate>
           <AuthField name="new-password" label="New password" type="password" autoComplete="new-password"
@@ -69,9 +69,9 @@ export function ResetPasswordPage() {
           <AuthField name="confirm-password" label="Confirm password" type="password" autoComplete="new-password"
             required value={confirmation} error={mismatch ? 'Passwords do not match.' : undefined}
             onChange={(event) => setConfirmation(event.target.value)} />
-          {status === 'invalid' && <p role="alert" className="text-sm leading-6 text-rose-300">This link is invalid or has expired. Request a new reset email.</p>}
-          {status === 'error' && <p role="alert" className="text-sm leading-6 text-rose-300">Password reset is temporarily unavailable. Please try again.</p>}
-          {status === 'limited' && <p role="alert" className="text-sm leading-6 text-rose-300">Too many attempts. Wait a moment and try again.</p>}
+          {status === 'invalid' && <p role="alert" className="text-rose-300">This link is invalid or has expired. Request a new reset email.</p>}
+          {status === 'error' && <p role="alert" className="text-rose-300">Password reset is temporarily unavailable. Please try again.</p>}
+          {status === 'limited' && <p role="alert" className="text-rose-300">Too many attempts. Wait a moment and try again.</p>}
           <button className={authButton} type="submit" disabled={status === 'saving' || status === 'invalid' || mismatch}>
             {status === 'saving' ? 'Saving…' : 'Save password'}
           </button>
