@@ -49,8 +49,21 @@ All data is owner-scoped (`404 NOT_FOUND` on foreign resources). Itemized requir
 
 ```bash
 cd backend && python -m pip install -r requirements-dev.txt && pytest && ruff check app tests ../sandbox/tests
+cd backend && PYTHONPATH=. .venv/bin/pytest -q ../Lab3_AuthService_Automation.py
 cd frontend && npm ci && npm run lint && npm test -- --run && npm run build
+backend/.venv/bin/python e2e_tests/run_e2e.py --suite infra
 ```
+
+## Verification & UIT Demo Artifacts
+
+- **UIT Software Verification demo playbook (Vietnamese, 5–10 min):** [`docs/operations/uit-demo-guide.md`](docs/operations/uit-demo-guide.md) (local dev-only demo flow, Mailpit verification, CLI commands, and Q&A defense notes for `SANDBOX_DISABLED` and `TBD-04`).
+- **Testing & regression docs:** [`docs/testing/release-regression-report.md`](docs/testing/release-regression-report.md), [`docs/testing/test-strategy.md`](docs/testing/test-strategy.md), and [`docs/testing/acceptance-criteria.md`](docs/testing/acceptance-criteria.md).
+- **E2E & API collections:** [`e2e_tests/README.md`](e2e_tests/README.md) (isolated Docker Compose + Playwright suite) and [`docs/api/postman/test-quality-lab.postman_collection.json`](docs/api/postman/test-quality-lab.postman_collection.json).
+- **Lab 1–3 deliverables & baseline counts:**
+  - `Lab1_Black_Box_Test_Cases.xlsx` (`989` black-box cases)
+  - `Lab2_Unit_Test_Cases.xlsx` (`790` unit test cases)
+  - `Lab3_AuthService_Automation.py` (`90` automated tests) & `Lab3_Automation_Test_Report.xlsx` (`1,152` cases: `727` unit + `335` integration + `90` Lab 3)
+  - Current suites: `1,083` non-live backend `pytest` tests + `18` `sandbox/tests` security tests; `642` frontend Vitest tests across `54` files.
 
 ## Git workflow
 `main` <- reviewed `feature/*` pull requests. Keep migrations, app changes, security tests, traceability, and API contracts synchronized in reviewed PRs.
