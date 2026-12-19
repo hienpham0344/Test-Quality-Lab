@@ -6,6 +6,7 @@ the default launcher is disabled, so runs end ``BLOCKED`` with ``SANDBOX_DISABLE
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 import uuid
 from collections.abc import Callable
@@ -108,6 +109,7 @@ def to_output(execution: Execution, *, detail: bool) -> ExecutionOutput:
         skipped_cases=execution.skipped_cases,
         timeout_cases=execution.timeout_cases,
         duration_ms=execution.duration_ms,
+        measurement_evidence=execution.measurement_evidence if detail else None,
         cases=list(execution.cases or []) if detail else [],
         logs=list(execution.logs or []) if detail else [],
         oracle=execution.oracle if detail else None,
@@ -172,35 +174,106 @@ class ExecutionService:
                            {"generation_run_id": "Only artifacts that passed every static check can run"})
         return run
 
+    def _resolve_frozen_target(
+        self, snapshot: ExperimentSnapshot, run: GenerationRun
+    ) -> tuple[str | None, str | None, list[dict[str, Any]]]:
+        snapshot_run = (
+            self.repo.get_snapshot_run(run.snapshot_run_id)
+            if run.snapshot_run_id is not None
+            else None
+        )
+        all_rows = list(snapshot.frozen_rows or [])
+        selected = set(snapshot.frozen_selected_rows or [])
+        scoped_rows = [
+            r for r in all_rows
+            if (not selected or r.get("row_number") in selected)
+            and r.get("function_name") == run.function_name
+        ]
+        target_sha = (
+            getattr(snapshot_run, "target_source_sha256", None)
+            if snapshot_run is not None
+            else None
+        ) or snapshot.source_sha256
+
+        if snapshot.source_id is not None:
+            return snapshot.frozen_code, target_sha, scoped_rows
+
+        # CSV_ONLY mode: snapshot.source_id is None; target code lives in frozen CSV rows.
+        matched_rows: list[dict[str, Any]] = []
+        target_code: str | None = None
+        resolved_sha: str | None = target_sha
+        for row in scoped_rows or [r for r in all_rows if r.get("function_name") == run.function_name]:
+            code = row.get("python_source")
+            if not isinstance(code, str) or not code.strip():
+                continue
+            row_sha = (
+                row.get("target_source_sha256")
+                or row.get("source_sha256")
+                or hashlib.sha256(code.encode("utf-8")).hexdigest()
+            )
+            if target_sha is None or row_sha == target_sha:
+                if target_code is None:
+                    target_code = code
+                    resolved_sha = row_sha
+                matched_rows.append(row)
+        if target_code is None:
+            raise AppError(
+                ErrorCode.INPUT_INVALID,
+                "Frozen CSV_ONLY snapshot does not contain target Python source for this run",
+                {"generation_run_id": "Missing frozen target source in CSV_ONLY snapshot"},
+            )
+        return target_code, resolved_sha, (matched_rows or scoped_rows)
+
     def trigger(self, owner_id: uuid.UUID, project_id: uuid.UUID, payload: ExecutionTriggerInput) -> ExecutionOutput:
         self._require_project(owner_id, project_id)
         run = self._resolve_run(project_id, payload.generation_run_id)
-        snapshot = self.db.get(ExperimentSnapshot, run.snapshot_id)
+        snapshot = self.repo.get_snapshot(run.snapshot_id)
         if snapshot is None:
             raise AppError(ErrorCode.NOT_FOUND, "Snapshot not found")
 
-        source_id, source_rev, source_sha = snapshot.source_id, snapshot.source_revision, snapshot.source_sha256
         if payload.source_id is not None:
-            source = self.sources.source(owner_id, project_id, payload.source_id)
-            version = self.sources.version(source.id, source.current_revision) if source else None
-            if source is None or version is None:
+            if self.sources.source(owner_id, project_id, payload.source_id) is None:
                 raise AppError(ErrorCode.NOT_FOUND, "Python source not found")
-            source_id, source_rev, source_sha = source.id, version.revision, version.sha256
+            if payload.source_id != snapshot.source_id:
+                raise AppError(
+                    ErrorCode.SNAPSHOT_IMMUTABLE,
+                    "Execution cannot override the frozen snapshot Python source",
+                    {"source_id": "Must match the frozen experiment snapshot"},
+                )
+        if payload.source_revision is not None and payload.source_revision != snapshot.source_revision:
+            raise AppError(
+                ErrorCode.SNAPSHOT_IMMUTABLE,
+                "Execution cannot override the frozen snapshot Python source revision",
+                {"source_revision": "Must match the frozen experiment snapshot"},
+            )
 
-        dataset_id, dataset_rev, dataset_sha = snapshot.dataset_id, snapshot.dataset_revision, snapshot.dataset_sha256
-        rows: list[dict[str, Any]] = list(snapshot.frozen_rows or [])
         if payload.dataset_id is not None:
-            dataset = self.datasets.dataset(owner_id, project_id, payload.dataset_id)
-            dversion = self.datasets.version(dataset.id, dataset.current_revision) if dataset else None
-            if dataset is None or dversion is None:
+            if self.datasets.dataset(owner_id, project_id, payload.dataset_id) is None:
                 raise AppError(ErrorCode.NOT_FOUND, "Dataset not found")
-            dataset_id, dataset_rev, dataset_sha = dataset.id, dversion.revision, dversion.sha256
-            selected = set(dversion.selected_rows or [])
-            rows = [r for r in dversion.rows if not selected or r.get("row_number") in selected]
+            if payload.dataset_id != snapshot.dataset_id:
+                raise AppError(
+                    ErrorCode.SNAPSHOT_IMMUTABLE,
+                    "Execution cannot override the frozen snapshot dataset",
+                    {"dataset_id": "Must match the frozen experiment snapshot"},
+                )
+        if payload.dataset_revision is not None and payload.dataset_revision != snapshot.dataset_revision:
+            raise AppError(
+                ErrorCode.SNAPSHOT_IMMUTABLE,
+                "Execution cannot override the frozen snapshot dataset revision",
+                {"dataset_revision": "Must match the frozen experiment snapshot"},
+            )
+
+        source_id, source_rev = snapshot.source_id, snapshot.source_revision
+        _, source_sha, oracle_rows = self._resolve_frozen_target(snapshot, run)
+        dataset_id, dataset_rev, dataset_sha = (
+            snapshot.dataset_id,
+            snapshot.dataset_revision,
+            snapshot.dataset_sha256,
+        )
 
         # FR-EVL-002: expected outputs with provenance; no reference run until the sandbox is approved.
         oracle = resolve_rows(
-            [r for r in rows if r.get("function_name") == run.function_name],
+            oracle_rows,
             references=None,
             dataset_id=str(dataset_id) if dataset_id else None,
             dataset_revision=dataset_rev,
@@ -303,14 +376,36 @@ class ExecutionWorker:
         self.repo = ExecutionRepository(db)
         self.sources = SourceRepository(db)
 
-    def _resolve_target_code(self, execution: Execution, snapshot: ExperimentSnapshot) -> str:
-        if (
-            execution.source_id is None
-            or (
-                execution.source_id == snapshot.source_id
-                and execution.source_revision == snapshot.source_revision
-                and (execution.source_sha256 is None or execution.source_sha256 == snapshot.source_sha256)
+    def _resolve_target_code(
+        self, execution: Execution, snapshot: ExperimentSnapshot, run: GenerationRun
+    ) -> str:
+        if execution.source_id is None:
+            if snapshot.frozen_code:
+                return snapshot.frozen_code
+            snapshot_run = (
+                self.repo.get_snapshot_run(run.snapshot_run_id)
+                if run.snapshot_run_id is not None
+                else None
             )
+            expected_sha = (
+                execution.source_sha256
+                or (getattr(snapshot_run, "target_source_sha256", None) if snapshot_run else None)
+            )
+            for row in snapshot.frozen_rows or []:
+                if row.get("function_name") != run.function_name:
+                    continue
+                code = row.get("python_source")
+                if not isinstance(code, str) or not code.strip():
+                    continue
+                digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
+                if expected_sha is None or digest == expected_sha:
+                    return code
+            raise AppError(ErrorCode.NOT_FOUND, "Frozen CSV_ONLY target Python source is unavailable")
+        if (
+            execution.source_id == snapshot.source_id
+            and execution.source_revision == snapshot.source_revision
+            and (execution.source_sha256 is None or execution.source_sha256 == snapshot.source_sha256)
+            and snapshot.frozen_code is not None
         ):
             return snapshot.frozen_code
         if execution.source_revision is None:
@@ -357,8 +452,6 @@ class ExecutionWorker:
         execution.updated_at = at
         if status == ExecutionStatus.CANCELLED:
             execution.cancelled_at = at
-        if execution.started_at is not None:
-            execution.duration_ms = execution.duration_ms or int((at - execution.started_at).total_seconds() * 1000)
 
     def _stale_cutoff(self) -> datetime:
         return utcnow() - timedelta(seconds=self.launcher.policy.timeout_seconds + STALE_GRACE_SECONDS)
@@ -409,8 +502,8 @@ class ExecutionWorker:
             self.db.commit()
             return execution
 
-        run = self.db.get(GenerationRun, execution.generation_run_id) if execution.generation_run_id else None
-        snapshot = self.db.get(ExperimentSnapshot, run.snapshot_id) if run else None
+        run = self.repo.get_run(execution.generation_run_id) if execution.generation_run_id else None
+        snapshot = self.repo.get_snapshot(run.snapshot_id) if run else None
         now = utcnow()
         execution.status, execution.started_at, execution.updated_at = ExecutionStatus.PENDING.value, now, now
         self.db.commit()
@@ -423,7 +516,7 @@ class ExecutionWorker:
                 raise SandboxDisabledError("Sandbox execution is disabled until the sandbox security review passes")
             if run is None or snapshot is None or not run.parsed_code:
                 raise AppError(ErrorCode.NOT_FOUND, "Generated test artifact is no longer available")
-            target_code = self._resolve_target_code(execution, snapshot)
+            target_code = self._resolve_target_code(execution, snapshot, run)
             try:
                 workspace = self._workspace(execution, run, target_code)
             except OSError as exc:
@@ -482,16 +575,24 @@ class ExecutionWorker:
     def _record(self, execution: Execution, run: GenerationRun, result: LaunchResult, *, host_paths: list[str]) -> None:
         at = utcnow()
         policy = self.launcher.policy
-        execution.duration_ms = result.duration_ms
         execution.logs = [
             *execution.logs,
             *sanitize_logs(result.stdout, result.stderr, host_paths=host_paths, limit_bytes=policy.log_limit_bytes),
         ]
         collected = list((run.validation or {}).get("collected_tests") or [])
+        if result.exit_code == RUNNER_DISABLED_EXIT_CODE:
+            execution.duration_ms = None
+            execution.measurement_evidence = None
+            execution.error_info = _error("sandbox", "SANDBOX_DISABLED",
+                                          "Sandbox runner is fail-closed pending the security review", at)
+            self._finish(execution, ExecutionStatus.BLOCKED, at)
+            return
         if result.cancelled:
+            execution.duration_ms = None
             execution.logs = [*execution.logs, _system_log("WARN", "Sandbox stopped after cancel request")]
             self._finish(execution, ExecutionStatus.CANCELLED, at)
             return
+        execution.duration_ms = result.duration_ms
         if result.timed_out or result.oom_killed:
             # No valid pass/fail, coverage or mutation data from a stopped run (FR-EXE-004).
             execution.cases = [
@@ -506,11 +607,6 @@ class ExecutionWorker:
             execution.error_info = _error("runner", "RUNNER_TIMEOUT",
                                           f"Suite exceeded {limit}", at)
             self._finish(execution, ExecutionStatus.TIMEOUT, at)
-            return
-        if result.exit_code == RUNNER_DISABLED_EXIT_CODE:
-            execution.error_info = _error("sandbox", "SANDBOX_DISABLED",
-                                          "Sandbox runner is fail-closed pending the security review", at)
-            self._finish(execution, ExecutionStatus.BLOCKED, at)
             return
         try:
             junit = extract_junit(result.stdout)
@@ -533,8 +629,46 @@ class ExecutionWorker:
         if suite.problem:
             execution.logs = [*execution.logs, _system_log("WARN", suite.problem)]
         if result.exit_code in (0, 1):
+            execution.measurement_evidence = {
+                "verified": True,
+                "source_sha256": execution.source_sha256,
+                "artifact_sha256": execution.artifact_sha256,
+                "runner": {
+                    "status": "COMPLETED",
+                    "duration_ms": result.duration_ms,
+                    "exit_code": result.exit_code,
+                },
+                "collection": {
+                    "status": "COMPLETED",
+                    "collection_passed": True,
+                    "collected_count": len(suite.cases),
+                },
+                "runtime": {
+                    "status": "COMPLETED",
+                    "passed": counts["PASSED"],
+                    "failed": counts["FAILED"],
+                    "error": counts["ERROR"],
+                    "skipped": counts["SKIPPED"],
+                    "timeout": 0,
+                },
+            }
             self._finish(execution, ExecutionStatus.COMPLETED, at)
         elif result.exit_code == PYTEST_EXIT_NO_TESTS:
+            execution.measurement_evidence = {
+                "verified": True,
+                "source_sha256": execution.source_sha256,
+                "artifact_sha256": execution.artifact_sha256,
+                "runner": {
+                    "status": "COMPLETED",
+                    "duration_ms": result.duration_ms,
+                    "exit_code": result.exit_code,
+                },
+                "collection": {
+                    "status": "COMPLETED",
+                    "collection_passed": False,
+                    "collected_count": 0,
+                },
+            }
             execution.error_info = _error("runner", "NO_TESTS_COLLECTED", "pytest collected no tests", at)
             self._finish(execution, ExecutionStatus.FAILED, at)
         else:

@@ -4,7 +4,9 @@ from types import SimpleNamespace
 import pytest
 from pydantic import SecretStr
 
+from app.infrastructure.email import queue
 from app.infrastructure.email import smtp as email_adapter
+from app.modules.auth.link_service import AuthLinkService
 
 
 def test_verification_link_sends_token_in_fragment(monkeypatch):
@@ -104,3 +106,20 @@ def test_remote_smtp_uses_tls_authentication_and_configured_sender(monkeypatch):
 )
 def test_link_validity_is_described_for_humans(valid_for, text):
     assert email_adapter.describe_validity(valid_for) == text
+
+
+def test_final_smtp_error_records_failure_and_keeps_reset_link(auth, db, monkeypatch):
+    user = auth.register_verified()
+    auth.accounts.request_password_reset_email(user.email)
+    previous = auth.latest_link("reset")
+    task = SimpleNamespace(request=SimpleNamespace(retries=3), max_retries=3)
+    monkeypatch.setattr(queue, "current_task", task)
+
+    def unavailable(*_):
+        raise email_adapter.smtplib.SMTPException("unavailable")
+
+    links = AuthLinkService(db, unavailable)
+    with pytest.raises(email_adapter.smtplib.SMTPException):
+        links.send_password_reset(user.email)
+    assert links.repo.last_delivery_failure(user.id, "reset") is not None
+    auth.accounts.reset_password(previous, "replacement-password")

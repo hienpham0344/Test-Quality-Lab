@@ -107,13 +107,16 @@ def test_trigger_records_oracle_policy_and_blocks_while_sandbox_disabled(exec_ap
     assert body["total_cases"] == 2 and body["artifact_sha256"] == run.artifact_sha256
     assert body["sandbox_policy"]["network"] == "none" and body["sandbox_policy"]["timeout_seconds"] == 60
     assert body["sandbox_policy"]["memory"] == "1 GiB" and body["sandbox_policy"]["cpus"] == 1.0
-    # FR-EVL-002: dataset expected value is traceable but not verified (no reference run yet).
+    # FR-EVL-002: dataset expected value is traceable but not verified (no reference run yet -> usable=False).
     [row] = body["oracle"]["rows"]
     assert row["source"] == "DATASET_UNVERIFIED" and row["expected_output"] == "3.0"
+    assert row["usable"] is False and row["is_ground_truth"] is False and row["verified"] is False
     assert row["provenance"]["dataset_sha256"] and api["queued"] == [uuid.UUID(body["id"])]
 
     finished = _work(api, body["id"])  # default launcher: disabled
     assert finished.status == "BLOCKED"
+    assert finished.duration_ms is None
+    assert finished.measurement_evidence is None
     assert finished.error_info["code"] == "SANDBOX_DISABLED"
     assert finished.passed_cases == finished.failed_cases == 0 and finished.cases == []
     assert not Path(api["settings"].sandbox_workdir).exists()  # nothing staged on the host
@@ -386,17 +389,32 @@ def test_recover_stale_task_is_scheduled_and_uses_the_disabled_launcher(exec_api
     assert celery_app.conf.beat_schedule["execution-recover-stale"]["task"] == "execution.recover_stale"
 
 
-def test_trigger_can_override_the_frozen_source_and_dataset(exec_api):
+def test_trigger_locks_frozen_source_and_dataset_and_rejects_overrides(exec_api):
     api = exec_api
     _eligible_run(api)
     url = f"/api/v1/projects/{api['proj_a_id']}/executions"
-    created = api["client"].post(url, json={"source_id": str(api["src_a_id"]), "dataset_id": str(api["ds_a_id"])})
+    # Passing exact frozen IDs is allowed and binds the frozen snapshot revisions
+    created = api["client"].post(
+        url,
+        json={"source_id": str(api["src_a_id"]), "dataset_id": str(api["ds_a_id"])},
+    )
     assert created.status_code == 201
     body = created.json()
     assert body["source_id"] == str(api["src_a_id"]) and body["dataset_id"] == str(api["ds_a_id"])
     assert body["source_sha256"] and body["dataset_sha256"]
+
+    # Nonexistent IDs still return 404
     missing = api["client"].post(url, json={"dataset_id": str(uuid.uuid4())})
     assert missing.status_code == 404 and missing.json()["detail"]["code"] == "NOT_FOUND"
+
+    # Revision override attempts are rejected with 409 SNAPSHOT_IMMUTABLE
+    bad_src_rev = api["client"].post(url, json={"source_revision": 99})
+    assert bad_src_rev.status_code == 409
+    assert bad_src_rev.json()["detail"]["code"] == "SNAPSHOT_IMMUTABLE"
+
+    bad_ds_rev = api["client"].post(url, json={"dataset_revision": 99})
+    assert bad_ds_rev.status_code == 409
+    assert bad_ds_rev.json()["detail"]["code"] == "SNAPSHOT_IMMUTABLE"
 
 
 def test_trigger_explicit_generation_run_id_binds_selected_older_run(exec_api):
@@ -497,7 +515,12 @@ def test_default_trigger_preserves_frozen_snapshot_after_source_and_dataset_edit
     assert staged_targets == [frozen_code]
 
 
-def test_source_id_override_stages_overridden_code_and_respects_disabled_sandbox(exec_api):
+def test_source_and_dataset_override_rejected_and_csv_only_supported(exec_api):
+    import hashlib
+
+    from app.modules.experiments.models import Experiment, ExperimentSnapshot, ExperimentSnapshotRun
+    from app.modules.generation.models import GenerationJob
+
     api = exec_api
     client, proj_id = api["client"], api["proj_a_id"]
     run = _eligible_run(api, request_id="req-override")
@@ -508,34 +531,151 @@ def test_source_id_override_stages_overridden_code_and_respects_disabled_sandbox
         "        raise ValueError('zero')\n"
         "    return (a / b) * 2.0\n"
     )
-    later_code = (
-        "def divide(a: float, b: float) -> float:\n"
-        "    return 999.0\n"
-    )
     with Session(api["engine"]) as db:
         second_src = SourceService(db).create(api["owner_a"], proj_id, override_code.encode("utf-8"))
         assert second_src is not None
         second_src_id = second_src.source_id
-        override_sha = second_src.sha256
+
+        second_ds = DatasetService(db).create(
+            api["owner_a"],
+            proj_id,
+            [{"row_number": 2, "task_id": "d2", "function_name": "divide", "input_data": "[4, 2]", "expected_output": "2.0"}],
+        )
+        assert second_ds is not None
+        second_ds_id = second_ds.dataset_id
 
     url = f"/api/v1/projects/{proj_id}/executions"
-    created = client.post(
+    rejected_src = client.post(
         url,
         json={"generation_run_id": str(run.id), "source_id": str(second_src_id)},
     )
-    assert created.status_code == 201, created.text
-    body = created.json()
-    assert body["source_id"] == str(second_src_id)
-    assert body["source_sha256"] == override_sha
-    [oracle_row] = body["oracle"]["rows"]
-    assert oracle_row["provenance"]["reference_source_sha256"] == override_sha
+    assert rejected_src.status_code == 409
+    assert rejected_src.json()["detail"]["code"] == "SNAPSHOT_IMMUTABLE"
 
-    # Advance the overridden source to revision 2 before the worker runs;
-    # worker must still stage revision 1 matching execution.source_revision / source_sha256.
+    rejected_ds = client.post(
+        url,
+        json={"generation_run_id": str(run.id), "dataset_id": str(second_ds_id)},
+    )
+    assert rejected_ds.status_code == 409
+    assert rejected_ds.json()["detail"]["code"] == "SNAPSHOT_IMMUTABLE"
+
+    # CSV_ONLY snapshot (source_id=None) resolves target Python code from frozen CSV rows and blocks overrides
+    csv_code = "def divide(a: float, b: float) -> float:\n    return a / b\n"
+    csv_sha = hashlib.sha256(csv_code.encode("utf-8")).hexdigest()
+    now = utcnow()
+    csv_run_id = uuid.uuid4()
     with Session(api["engine"]) as db:
-        SourceService(db).add_version(
-            api["owner_a"], proj_id, second_src_id, later_code.encode("utf-8")
+        exp = Experiment(
+            id=uuid.uuid4(),
+            project_id=proj_id,
+            name="CSV Only Exec Exp",
+            description=None,
+            draft_config={"strategies": ["L1"]},
+            latest_snapshot_number=1,
+            created_at=now,
+            updated_at=now,
         )
+        snap = ExperimentSnapshot(
+            id=uuid.uuid4(),
+            experiment_id=exp.id,
+            project_id=proj_id,
+            snapshot_number=1,
+            source_id=None,
+            source_revision=None,
+            source_sha256=None,
+            frozen_code=None,
+            frozen_functions=[{"name": "divide", "line": 1, "target_source_sha256": csv_sha}],
+            dataset_id=api["ds_a_id"],
+            dataset_revision=api["ds_a_rev"],
+            dataset_sha256="c" * 64,
+            frozen_rows=[
+                {
+                    "row_number": 2,
+                    "task_id": "csv-null-1",
+                    "function_name": "divide",
+                    "python_source": csv_code,
+                    "target_source_sha256": csv_sha,
+                    "input_data": "[6, 2]",
+                    "expected_output": None,
+                    "expected_output_provenance": "csv",
+                }
+            ],
+            frozen_selected_rows=[2],
+            frozen_models=[{"provider": "groq", "model": "llama"}],
+            frozen_parameters={},
+            frozen_prompts={"L1": {"version": 1}},
+            repeats=1,
+            run_count=1,
+            snapshot_sha256="e" * 64,
+            created_at=now,
+        )
+        srun = ExperimentSnapshotRun(
+            id=uuid.uuid4(),
+            snapshot_id=snap.id,
+            ordinal=1,
+            target_source_sha256=csv_sha,
+            function_name="divide",
+            function_line=1,
+            provider="groq",
+            model="llama",
+            strategy="L1",
+            prompt_version=1,
+            prompt_sha256="p" * 64,
+            rendered_prompt_sha256="r" * 64,
+            repeat_index=1,
+            run_hash="h" * 64,
+        )
+        job = GenerationJob(
+            id=uuid.uuid4(),
+            project_id=proj_id,
+            snapshot_id=snap.id,
+            request_id="req-csv-only-exec",
+            status="COMPLETED",
+            created_at=now,
+            updated_at=now,
+        )
+        grun = GenerationRun(
+            id=csv_run_id,
+            job_id=job.id,
+            project_id=proj_id,
+            snapshot_id=snap.id,
+            snapshot_run_id=srun.id,
+            ordinal=1,
+            function_name="divide",
+            provider="groq",
+            model="llama",
+            strategy="L1",
+            repeat_index=1,
+            status="COMPLETED",
+            generated_code=GOOD_TEST,
+            parsed_code=GOOD_TEST,
+            artifact_sha256=hashlib.sha256(GOOD_TEST.encode("utf-8")).hexdigest(),
+            validation={"eligible": True, "collected_tests": ["test_divide", "test_zero"]},
+            created_at=now,
+            updated_at=now,
+        )
+        for row in (exp, snap, srun, job, grun):
+            db.add(row)
+            db.flush()
+        db.commit()
+
+    # Overriding CSV_ONLY source_id=None with an owned source_id is rejected
+    csv_override = client.post(
+        url,
+        json={"generation_run_id": str(csv_run_id), "source_id": str(api["src_a_id"])},
+    )
+    assert csv_override.status_code == 409
+    assert csv_override.json()["detail"]["code"] == "SNAPSHOT_IMMUTABLE"
+
+    # Triggering CSV_ONLY run without override succeeds, preserves JSON null oracle, and stages frozen CSV code
+    csv_created = client.post(url, json={"generation_run_id": str(csv_run_id)})
+    assert csv_created.status_code == 201, csv_created.text
+    csv_body = csv_created.json()
+    assert csv_body["source_id"] is None
+    assert csv_body["source_sha256"] == csv_sha
+    [csv_oracle_row] = csv_body["oracle"]["rows"]
+    assert csv_oracle_row["expected_output"] == "null"
+    assert csv_oracle_row["usable"] is False and csv_oracle_row["is_ground_truth"] is False
 
     staged_targets: list[str] = []
 
@@ -543,17 +683,16 @@ def test_source_id_override_stages_overridden_code_and_respects_disabled_sandbox
         staged_targets.append((Path(req.workspace_host_path) / "target.py").read_text(encoding="utf-8"))
         return LaunchResult(1, f"{JUNIT_BEGIN}{JUNIT_OK}{JUNIT_END}", "", 12)
 
-    finished = _work(api, body["id"], FakeLauncher(capture_target))
+    finished = _work(api, csv_body["id"], FakeLauncher(capture_target))
     assert finished.status == "COMPLETED"
-    assert staged_targets == [override_code]
+    assert staged_targets == [csv_code]
+    assert finished.measurement_evidence is not None and finished.measurement_evidence["verified"] is True
 
-    # Disabled launcher still fails closed before any disk writes even on source_id override
-    blocked_req = client.post(
-        url,
-        json={"generation_run_id": str(run.id), "source_id": str(second_src_id)},
-    )
-    assert blocked_req.status_code == 201
-    blocked = _work(api, blocked_req.json()["id"])
+    # Disabled launcher blocks CSV_ONLY run with duration_ms=None and no staged files
+    csv_blocked_req = client.post(url, json={"generation_run_id": str(csv_run_id)})
+    assert csv_blocked_req.status_code == 201
+    blocked = _work(api, csv_blocked_req.json()["id"])
     assert blocked.status == "BLOCKED"
+    assert blocked.duration_ms is None
     assert blocked.error_info["code"] == "SANDBOX_DISABLED"
     assert not any(Path(api["settings"].sandbox_workdir).iterdir())

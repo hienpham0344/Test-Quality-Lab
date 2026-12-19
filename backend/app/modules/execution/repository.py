@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.modules.execution.models import STARTED_STATUSES, Execution
+from app.modules.experiments.models import ExperimentSnapshot, ExperimentSnapshotRun
 from app.modules.generation.models import GenerationRun, GenerationRunStatus
 
 
@@ -51,6 +52,15 @@ class ExecutionRepository:
         return self.db.scalar(
             select(GenerationRun).where(GenerationRun.id == run_id, GenerationRun.project_id == project_id)
         )
+
+    def get_run(self, run_id: uuid.UUID) -> GenerationRun | None:
+        return self.db.get(GenerationRun, run_id)
+
+    def get_snapshot(self, snapshot_id: uuid.UUID) -> ExperimentSnapshot | None:
+        return self.db.get(ExperimentSnapshot, snapshot_id)
+
+    def get_snapshot_run(self, snapshot_run_id: uuid.UUID) -> ExperimentSnapshotRun | None:
+        return self.db.get(ExperimentSnapshotRun, snapshot_run_id)
 
     def latest_eligible_run(self, project_id: uuid.UUID) -> GenerationRun | None:
         """Newest COMPLETED generation run whose artifact passed every static check (FR-GEN-004)."""

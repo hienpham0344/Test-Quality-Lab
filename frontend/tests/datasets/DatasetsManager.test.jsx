@@ -192,7 +192,7 @@ describe('DatasetsManager: server CSV preview -> mapping -> server import (FR-CS
   })
 
   it.each([
-    [413, 'CSV_SCHEMA', 'The file is larger than the 25 MiB upload limit.'],
+    [413, 'CSV_SCHEMA', 'The file is larger than the 20 MiB upload limit.'],
     [415, 'CSV_SCHEMA', 'The server only accepts raw CSV file uploads.'],
     [404, 'NOT_FOUND', 'This project or dataset was not found'],
   ])('maps preview status %i / %s to a plain message', async (status, code, text) => {
@@ -470,5 +470,54 @@ describe('DatasetsManager: server CSV preview -> mapping -> server import (FR-CS
       expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
       expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
     })
+  })
+
+  it('enforces 20 MiB client upload limit before calling preview and blocks import on duplicate mapping, while surfacing original_sha256 and schema_version', async () => {
+    const importedWithMeta = {
+      ...IMPORTED,
+      original_sha256: 'f'.repeat(64),
+      schema_version: 'csv-dataset/v1',
+    }
+    fetchMock.mockImplementation(async (url, options) => {
+      if (url.includes('/datasets/preview')) return jsonResponse(PREVIEW)
+      if (url.includes('/datasets/import') && options?.method === 'POST') return jsonResponse(importedWithMeta, 201)
+      return jsonResponse([])
+    })
+
+    await renderDatasetsManager()
+    expect(container.textContent).toContain('up to 20 MiB')
+
+    // Client-side > 20 MiB rejection without sending bytes to /datasets/preview
+    const input = container.querySelector('#csv-file-input')
+    const oversized = new File(['x'], 'huge.csv', { type: 'text/csv' })
+    Object.defineProperty(oversized, 'size', { value: 20 * 1024 * 1024 + 1 })
+    Object.defineProperty(input, 'files', { value: [oversized], configurable: true })
+    await act(async () => input.dispatchEvent(new Event('change', { bubbles: true })))
+    await vi.waitFor(() => expect(container.textContent).toContain('The file is larger than the 20 MiB upload limit.'))
+    expect(calls('/datasets/preview')).toHaveLength(0)
+
+    // Restart upload wizard cleanly to test duplicate mapping block
+    await act(async () => buttonWithText('Import CSV Dataset').click())
+    await vi.waitFor(() => expect(container.querySelector('#csv-file-input')).not.toBeNull())
+    await uploadFile()
+    await vi.waitFor(() => expect(buttonWithText('Import dataset')).toBeDefined())
+    const taskSelect = container.querySelector('#mapping-task_id')
+    await act(async () => {
+      taskSelect.value = 'func_name'
+      taskSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(container.querySelector('[data-testid="mapping-duplicates"]')).not.toBeNull()
+    expect(buttonWithText('Import dataset').disabled).toBe(true)
+
+    // Resolve duplicate -> import succeeds and renders original_sha256 + schema_version
+    await act(async () => {
+      taskSelect.value = 'task_id'
+      taskSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    expect(buttonWithText('Import dataset').disabled).toBe(false)
+    await act(async () => buttonWithText('Import dataset').click())
+    await vi.waitFor(() => expect(container.textContent).toContain('Dataset Snapshot'))
+    expect(container.textContent).toContain('csv-dataset/v1')
+    expect(container.textContent).toContain('f'.repeat(64))
   })
 })

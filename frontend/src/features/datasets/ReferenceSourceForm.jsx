@@ -103,33 +103,33 @@ export function ReferenceSourceForm({ dataset, projectId, session, onExpire, onR
   }
 
   return (
-    <form onSubmit={handleSubmit} aria-labelledby="reference-form-title" className="rounded-xl border border-indigo-900/50 bg-indigo-950/20 p-4 space-y-3">
-      <h3 id="reference-form-title" className="text-sm font-semibold text-white">Link Python Reference Source</h3>
-      <p className="text-xs text-slate-300">
+    <form onSubmit={handleSubmit} aria-labelledby="reference-form-title" className="rounded-lg border border-zinc-500 bg-carbon-800 p-4 space-y-3">
+      <h3 id="reference-form-title" className="text-sm font-semibold text-zinc-100">Link Python Reference Source</h3>
+      <p className="text-xs text-zinc-300">
         Pick one of this project&apos;s Python sources. Rows marked <code className="text-amber-300 font-mono">preview_only</code> are
         checked statically against its functions. Nothing is run.
       </p>
 
-      {error && <p role="alert" className="text-xs text-rose-300 bg-rose-950/50 border border-rose-800 p-2 rounded">{error}</p>}
+      {error && <p role="alert" className="text-xs text-red-300 bg-red-950/50 border border-red-800 p-2 rounded">{error}</p>}
       {success && <p role="status" className="text-xs text-emerald-300 bg-emerald-950/50 border border-emerald-800 p-2 rounded">{success}</p>}
 
       {sources.status === 'loading' && (
-        <p role="status" className="flex items-center gap-2 text-xs text-slate-400">
+        <p role="status" className="flex items-center gap-2 text-xs text-zinc-400">
           <Loader2 size={12} className="animate-spin" aria-hidden="true" /> Loading Python sources…
         </p>
       )}
 
       {sources.status === 'error' && (
-        <div role="alert" className="flex items-center justify-between gap-2 text-xs text-rose-300 bg-rose-950/50 border border-rose-800 p-2 rounded">
+        <div role="alert" className="flex items-center justify-between gap-2 text-xs text-red-300 bg-red-950/50 border border-red-800 p-2 rounded">
           <span>Could not load Python sources. {sources.error}</span>
-          <button type="button" onClick={sources.retry} className="inline-flex items-center gap-1 rounded border border-rose-700 px-2 py-0.5">
+          <button type="button" onClick={sources.retry} className="inline-flex items-center gap-1 rounded border border-red-700 px-2 py-0.5">
             <RotateCcw size={12} aria-hidden="true" /> Retry
           </button>
         </div>
       )}
 
       {sources.status === 'success' && sources.sources.length === 0 && (
-        <p className="text-xs text-slate-400">
+        <p className="text-xs text-zinc-400">
           This project has no Python sources yet. Upload one on the Python source page first.
         </p>
       )}
@@ -138,13 +138,13 @@ export function ReferenceSourceForm({ dataset, projectId, session, onExpire, onR
         <>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="sm:col-span-2 space-y-1">
-              <label htmlFor="reference-source-select" className="text-xs font-medium text-slate-300">Python source</label>
+              <label htmlFor="reference-source-select" className="text-xs font-medium text-zinc-300">Python source</label>
               <select
                 id="reference-source-select"
                 required
                 value={sourceId}
                 onChange={(event) => handleSourceChange(event.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500"
+                className="w-full rounded-lg border border-carbon-700 bg-carbon-850 px-3 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-zinc-300"
               >
                 <option value="">Choose a source…</option>
                 {sources.sources.map((source) => (
@@ -153,14 +153,14 @@ export function ReferenceSourceForm({ dataset, projectId, session, onExpire, onR
               </select>
             </div>
             <div className="space-y-1">
-              <label htmlFor="reference-revision-select" className="text-xs font-medium text-slate-300">Revision</label>
+              <label htmlFor="reference-revision-select" className="text-xs font-medium text-zinc-300">Revision</label>
               <select
                 id="reference-revision-select"
                 required
                 disabled={!selected}
                 value={revision}
                 onChange={(event) => setRevision(event.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-indigo-500 disabled:opacity-50"
+                className="w-full rounded-lg border border-carbon-700 bg-carbon-850 px-3 py-1.5 text-xs text-zinc-200 focus:outline-none focus:border-zinc-300 disabled:opacity-50"
               >
                 {!selected && <option value="">—</option>}
                 {revisions.map((value) => (
@@ -173,7 +173,7 @@ export function ReferenceSourceForm({ dataset, projectId, session, onExpire, onR
             <button
               type="submit"
               disabled={linking || !selected || !revision}
-              className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+              className="rounded-lg bg-zinc-100 px-4 py-1.5 text-xs font-medium text-zinc-950 hover:bg-white disabled:opacity-50"
             >
               {linking ? 'Linking and checking rows…' : 'Link reference & check rows'}
             </button>

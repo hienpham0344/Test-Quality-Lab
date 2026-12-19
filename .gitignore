@@ -23,3 +23,5 @@ artifacts/
 *.log
 .tmp_chrome_profile_exec/
 .tmp_*
+outputs/
+.~lock.*

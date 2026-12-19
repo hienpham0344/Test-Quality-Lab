@@ -46,6 +46,7 @@ describe('workspace navigation', () => {
     expect(link.getAttribute('href')).toBe('/audit')
     expect(link.getAttribute('aria-current')).toBe('page')
     expect(container.querySelector('[data-tour="nav-evaluations"]')).toBeNull()
+    expect(container.querySelector('nav[aria-label="Workspace"] section')).toBeNull()
   })
 
   it('links project evaluations inside a project with its tour anchor', async () => {
@@ -53,5 +54,34 @@ describe('workspace navigation', () => {
     const link = container.querySelector('[data-tour="nav-evaluations"]')
     expect(link.getAttribute('href')).toBe('/projects/p%201/evaluations')
     expect(link.getAttribute('aria-current')).toBe('page')
+  })
+
+  it('groups the eleven project links in one sidebar and keeps generation active for a run', async () => {
+    await renderAt('/projects/p%201/generation/runs/run-1')
+    const sidebars = container.querySelectorAll('nav[aria-label="Workspace"]')
+    expect(sidebars).toHaveLength(1)
+    const nav = sidebars[0]
+    const groups = [...nav.querySelectorAll('section')]
+    expect(groups.map((group) => group.querySelector('h3').textContent)).toEqual([
+      'Inputs', 'Configuration', 'Pipeline', 'Evaluation & Reports',
+    ])
+    expect(groups.map((group) => [...group.querySelectorAll('a')].map((link) => link.textContent))).toEqual([
+      ['Project details', 'Python source', 'Datasets'],
+      ['AI configuration', 'Prompts', 'Experiments', 'Set up experiment'],
+      ['Generation', 'Executions'],
+      ['Evaluations', 'Results & Reports'],
+    ])
+    const links = [...nav.querySelectorAll('a')]
+    expect(links.map((link) => link.getAttribute('href'))).toEqual([
+      '/workspace', '/projects', '/audit',
+      ...['', '/sources/new', '/datasets', '/ai-config', '/prompts', '/experiments', '/experiments/new',
+        '/generation', '/executions', '/evaluations', '/results'].map((path) => '/projects/p%201' + path),
+    ])
+    for (const link of links) {
+      expect(link.dataset.tour).toMatch(/^nav-/)
+      expect(container.querySelectorAll(`[data-tour="${link.dataset.tour}"]`)).toHaveLength(1)
+    }
+    expect(nav.querySelector('[data-tour="nav-generation"]').getAttribute('aria-current')).toBe('page')
+    expect(nav.querySelector('[data-tour="nav-project"]').hasAttribute('aria-current')).toBe(false)
   })
 })

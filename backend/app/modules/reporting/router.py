@@ -24,26 +24,51 @@ from app.modules.reporting.strategy_summary import StrategySummaryOutput, Strate
 router = APIRouter(prefix="/projects/{project_id}/reports", tags=["reports"])
 
 
+def run_filter_params(
+    experiment_id: uuid.UUID | None = Query(default=None),
+    snapshot_id: uuid.UUID | None = Query(default=None),
+    status: str | None = Query(default=None, max_length=16),
+    strategy: str | None = Query(default=None, max_length=16),
+    provider: str | None = Query(default=None, max_length=32),
+    model: str | None = Query(default=None, max_length=120),
+    function_name: str | None = Query(default=None, max_length=128),
+    created_from: str | None = Query(default=None, alias="from", max_length=40),
+    created_to: str | None = Query(default=None, alias="to", max_length=40),
+    search: str | None = Query(default=None, max_length=200),
+) -> HistoryFilters:
+    """Shared normalized filter set across `/summary`, `/results`, `/history`, and `/exports/runs.csv`."""
+    return HistoryFilters(
+        experiment_id=experiment_id,
+        snapshot_id=snapshot_id,
+        status=status,
+        strategy=strategy,
+        provider=provider,
+        model=model,
+        function_name=function_name,
+        created_from=created_from,
+        created_to=created_to,
+        search=search,
+    )
+
+
 @router.get("/summary", response_model=ReportSummaryOutput)
 def get_project_report_summary(
     project_id: uuid.UUID,
+    filters: HistoryFilters = Depends(run_filter_params),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> ReportSummaryOutput:
     return ReportingService(db, artifact_dir=settings.artifact_dir).get_summary(
-        user.id, project_id
+        user.id, project_id, filters=filters
     )
 
 
 @router.get("/results", response_model=ReportResultsOutput)
 def get_project_report_results(
     project_id: uuid.UUID,
-    status: str | None = Query(default=None),
-    strategy: str | None = Query(default=None),
-    model: str | None = Query(default=None),
+    filters: HistoryFilters = Depends(run_filter_params),
     quality: str | None = Query(default=None),
-    search: str | None = Query(default=None),
     sort_by: str = Query(default="date"),
     sort_dir: str = Query(default="desc"),
     user: User = Depends(current_user),
@@ -53,32 +78,10 @@ def get_project_report_results(
     return ReportingService(db, artifact_dir=settings.artifact_dir).get_results(
         user.id,
         project_id,
-        status=status,
-        strategy=strategy,
-        model=model,
+        filters=filters,
         quality=quality,
-        search=search,
         sort_by=sort_by,
         sort_dir=sort_dir,
-    )
-
-
-def run_filter_params(
-    experiment_id: uuid.UUID | None = Query(default=None),
-    snapshot_id: uuid.UUID | None = Query(default=None),
-    status: str | None = Query(default=None, max_length=16),
-    strategy: str | None = Query(default=None, max_length=8),
-    provider: str | None = Query(default=None, max_length=32),
-    model: str | None = Query(default=None, max_length=120),
-    function_name: str | None = Query(default=None, max_length=128),
-    created_from: str | None = Query(default=None, alias="from", max_length=40),
-    created_to: str | None = Query(default=None, alias="to", max_length=40),
-) -> HistoryFilters:
-    """The run filter set shared by `/history` and `/exports/runs.csv` (FR-RPT-003/005)."""
-    return HistoryFilters(
-        experiment_id=experiment_id, snapshot_id=snapshot_id, status=status, strategy=strategy,
-        provider=provider, model=model, function_name=function_name, created_from=created_from,
-        created_to=created_to,
     )
 
 
@@ -86,14 +89,13 @@ def run_filter_params(
 def export_project_runs_csv(
     project_id: uuid.UUID,
     filters: HistoryFilters = Depends(run_filter_params),
-    search: str | None = Query(default=None, max_length=200),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_settings),
 ) -> Response:
     """FR-RPT-005: same rows as `/history` with the same filters, as formula-safe RFC 4180 CSV."""
     csv_body = ReportingService(db, artifact_dir=settings.artifact_dir).export_runs_csv(
-        user.id, project_id, filters, search=search
+        user.id, project_id, filters
     )
     return Response(
         content=csv_body.encode("utf-8"),

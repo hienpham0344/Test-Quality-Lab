@@ -27,14 +27,14 @@ function UnsavedChangesDialog({ onKeepEditing, onDiscard }) {
 
   return (
     <Modal labelledBy="unsaved-heading" describedBy="unsaved-description" onClose={onKeepEditing}
-      initialFocusRef={keepEditing} className="max-w-md border-slate-700 p-5 sm:p-6">
-      <h2 id="unsaved-heading" className="text-base font-semibold text-white">Discard unsaved changes?</h2>
-      <p id="unsaved-description" className="mt-2 text-sm text-slate-300">Your edits to this project have not been saved.</p>
+      initialFocusRef={keepEditing} className="max-w-md border-carbon-700 bg-carbon-850 p-5">
+      <h2 id="unsaved-heading" className="text-base font-semibold text-zinc-100">Discard unsaved changes?</h2>
+      <p id="unsaved-description" className="mt-2 text-sm text-zinc-300">Your edits to this project have not been saved.</p>
       <div className="mt-5 flex flex-wrap justify-end gap-2">
         <button ref={keepEditing} type="button" onClick={onKeepEditing}
-          className="min-h-11 rounded-lg border border-slate-700 px-3 text-sm font-medium hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-300">Keep editing</button>
+          className="min-h-10 rounded-lg border border-carbon-600 bg-carbon-900 px-3.5 text-sm font-medium text-zinc-200 hover:bg-carbon-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]">Keep editing</button>
         <button type="button" onClick={onDiscard}
-          className="min-h-11 rounded-lg bg-rose-700 px-3 text-sm font-medium text-white hover:bg-rose-600 focus-visible:outline-2 focus-visible:outline-rose-300">Discard changes</button>
+          className="min-h-10 rounded-lg border border-red-800 bg-red-950 px-3.5 text-sm font-medium text-red-100 hover:bg-red-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]">Discard changes</button>
       </div>
     </Modal>
   )
@@ -109,17 +109,20 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
     }
   }, [projectQuery.data, mode, projectId, hydratedProjectId])
 
-  // Validation
+  // Validation (Unicode code-point counting unified with ProjectCreateModal - M04)
   const trimmedName = name.trim()
+  const trimmedDescription = description.trim()
+  const nameLength = Array.from(trimmedName).length
+  const descriptionLength = Array.from(trimmedDescription).length
   const nameError = nameTouched && (!trimmedName
     ? 'Project name is required (1 to 120 characters).'
-    : trimmedName.length > 120
+    : nameLength > 120
       ? 'Project name cannot exceed 120 characters.'
       : null) || (saveStatus === 'error' ? saveFieldErrors.name : null) || null
-  const descriptionError = (description.length > 2000
+  const descriptionError = (descriptionLength > 2000
     ? 'Description cannot exceed 2000 characters.'
     : null) || (saveStatus === 'error' ? saveFieldErrors.description : null) || null
-  const isValid = trimmedName.length >= 1 && trimmedName.length <= 120 && description.length <= 2000
+  const isValid = nameLength >= 1 && nameLength <= 120 && descriptionLength <= 2000
 
   // Change detection for edit mode
   const isChanged = mode === 'edit'
@@ -170,7 +173,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
     const submittedName = String(formData.get('name') ?? name).trim()
     const submittedDesc = String(formData.get('description') ?? description).trim()
 
-    if (!submittedName || submittedName.length > 120 || submittedDesc.length > 2000 || savingInProgress.current || saveStatus === 'saving') return
+    if (!submittedName || Array.from(submittedName).length > 120 || Array.from(submittedDesc).length > 2000 || savingInProgress.current || saveStatus === 'saving') return
 
     savingInProgress.current = true
     setSaveStatus('saving')
@@ -240,23 +243,23 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
   if (mode === 'edit') {
     if (projectQuery.isPending || expired) {
       return (
-        <section className="mx-auto max-w-4xl space-y-6 px-6 py-10">
-          <p role="status" className="text-slate-300">Loading project details…</p>
+        <section className="mx-auto max-w-4xl space-y-5 px-6 py-8">
+          <p role="status" className="text-sm text-zinc-300">Loading project details…</p>
         </section>
       )
     }
 
     if (projectQuery.isError && projectQuery.error?.status === 404) {
       return (
-        <section className="mx-auto max-w-4xl space-y-6 px-6 py-10">
-          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-8 space-y-4 text-center">
-            <h1 className="text-2xl font-bold text-white">Project not found</h1>
-            <p role="alert" className="text-slate-300 max-w-md mx-auto">
+        <section className="mx-auto max-w-4xl space-y-5 px-6 py-8">
+          <div className="space-y-4 rounded-lg border border-carbon-700 bg-carbon-850 p-6 text-center">
+            <h1 className="text-xl font-semibold text-zinc-100">Project not found</h1>
+            <p role="alert" className="mx-auto max-w-md text-sm text-zinc-300">
               Project not found or you don’t have access to it.
             </p>
             <Link
               to="/projects"
-              className="inline-flex min-h-11 items-center justify-center rounded-lg bg-indigo-600 px-5 text-sm font-medium text-white hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-indigo-300"
+              className="inline-flex min-h-10 items-center justify-center rounded-lg bg-zinc-100 px-4 text-sm font-medium text-zinc-950 hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]"
             >
               Back to projects
             </Link>
@@ -267,12 +270,12 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
 
     if (projectQuery.isError && !expired) {
       return (
-        <section className="mx-auto max-w-4xl space-y-6 px-6 py-10">
-          <div className="space-y-3">
-            <p role="alert" className="text-slate-300">We couldn’t load this project. Please try again.</p>
+        <section className="mx-auto max-w-4xl space-y-5 px-6 py-8">
+          <div className="space-y-3 rounded-lg border border-carbon-700 bg-carbon-850 p-5">
+            <p role="alert" className="text-sm text-red-300">We couldn’t load this project. Please try again.</p>
             <button
               type="button"
-              className="inline-flex min-h-11 cursor-pointer rounded-lg border border-slate-600 px-4 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-300 items-center gap-2"
+              className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-carbon-600 bg-carbon-900 px-4 text-sm text-zinc-200 hover:bg-carbon-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]"
               onClick={() => { void projectQuery.refetch() }}
             >
               <RotateCcw size={16} aria-hidden="true" className="shrink-0" />
@@ -287,16 +290,16 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
   const project = projectQuery.data
 
   return (
-    <section className={'mx-auto space-y-6 px-4 py-7 sm:px-8 lg:py-10 ' + (project ? 'max-w-7xl' : 'max-w-3xl')}>
+    <section className={'mx-auto space-y-5 px-4 py-6 sm:px-8 lg:py-8 ' + (project ? 'max-w-7xl' : 'max-w-3xl')}>
       <ProjectBackLink />
       {pendingNavigation && <UnsavedChangesDialog onKeepEditing={() => setPendingNavigation(null)} onDiscard={discardChanges} />}
       {showCreatedNotice && (
-        <div className="fixed right-4 bottom-4 z-30 flex max-w-[calc(100%-2rem)] items-center gap-3 rounded-xl border border-emerald-700/60 bg-slate-900 py-2 pr-2 pl-4 text-sm text-emerald-200 shadow-lg sm:right-8 sm:bottom-8">
+        <div className="fixed right-4 bottom-4 z-30 flex max-w-[calc(100%-2rem)] items-center gap-3 rounded-lg border border-emerald-800 bg-carbon-850 py-2 pr-2 pl-4 text-sm text-emerald-200 shadow-lg sm:right-8 sm:bottom-8">
           <Check size={17} aria-hidden="true" />
           <span role="status">Project created successfully.</span>
           <button type="button" aria-label="Dismiss success message"
             onClick={() => navigate({ pathname, search, hash }, { replace: true, state: null })}
-            className="grid size-9 place-items-center rounded-lg text-slate-300 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-300">
+            className="grid size-8 place-items-center rounded-md text-zinc-300 hover:bg-carbon-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]">
             <X size={16} aria-hidden="true" />
           </button>
         </div>
@@ -304,26 +307,26 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
 
       <header className="min-w-0 space-y-2">
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-semibold tracking-tight text-white">
+          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">
             {mode === 'create' ? 'Create new project' : (project?.name || 'Project details')}
           </h1>
-          {project && <Badge variant="info">Revision {project.current_revision}</Badge>}
+          {project && <Badge variant="neutral" className="font-mono">Revision {project.current_revision}</Badge>}
         </div>
-        {mode === 'create' && <p className="max-w-xl text-sm leading-6 text-slate-400">
-          Set up a workspace to evaluate and benchmark your Python test suites.
+        {mode === 'create' && <p className="max-w-xl text-sm leading-6 text-zinc-400">
+          Create a workspace for Python target functions, datasets, and test-quality evaluations.
         </p>}
-        {mode === 'edit' && project && <p className="max-w-2xl text-sm leading-6 text-slate-400">
-          Edit the project name and description, see every saved revision, and jump to the project&apos;s sources, datasets and experiments.
+        {mode === 'edit' && project && <p className="max-w-2xl text-sm leading-6 text-zinc-400">
+          Update metadata, inspect revision history, and access project inputs and experiments.
         </p>}
         {project && (
-          <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
+          <dl className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-xs tabular-nums text-zinc-400">
             {[
               ['Created', project.created_at],
               ['Last modified', project.updated_at],
             ].filter(([, date]) => date).map(([label, date]) => (
               <div key={label} className="flex flex-wrap gap-x-1.5">
                 <dt>{label}</dt>
-                <dd className="text-slate-200"><time dateTime={date}>{formatDate(date)}</time></dd>
+                <dd className="text-zinc-200"><time dateTime={date}>{formatDate(date)}</time></dd>
               </div>
             ))}
           </dl>
@@ -332,7 +335,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
 
       {/* Mode navigation tabs for edit mode */}
       {mode === 'edit' && (
-        <div role="tablist" aria-label="Project details" data-tour="project-tabs" className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-2">
+        <div role="tablist" aria-label="Project details" data-tour="project-tabs" className="flex flex-wrap items-center gap-2 border-b border-carbon-700 pb-2">
           {projectTabs.map(([tab, label], index) => (
             <button key={tab} id={`project-tab-${tab}`} type="button" role="tab"
               aria-selected={activeTab === tab} aria-controls={`project-panel-${tab}`}
@@ -345,7 +348,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
                 document.getElementById(`project-tab-${next}`)?.focus()
                 handleTabChange(next)
               }}
-              className={`min-h-10 rounded-lg px-4 py-2 text-sm font-medium focus-visible:outline-2 focus-visible:outline-indigo-300 ${activeTab === tab ? 'bg-slate-800 text-white' : 'text-slate-400 hover:bg-slate-900'}`}>
+              className={`min-h-9 rounded-lg px-3.5 py-1.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7] ${activeTab === tab ? 'border border-carbon-600 bg-carbon-800 text-zinc-100' : 'text-zinc-400 hover:bg-carbon-850 hover:text-zinc-200'}`}>
               {label}
             </button>
           ))}
@@ -355,9 +358,9 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
       {mode === 'edit' && activeTab !== 'history' && <div id="project-panel-history" role="tabpanel" aria-labelledby="project-tab-history" hidden />}
       {mode === 'edit' && activeTab !== 'settings' && <div id="project-panel-settings" role="tabpanel" aria-labelledby="project-tab-settings" hidden />}
       {mode === 'edit' && activeTab === 'history' && (
-        <section role="tabpanel" id="project-panel-history" aria-labelledby="project-tab-history" data-tour="project-history" className="rounded-xl border border-slate-800 bg-slate-900">
-          <h2 id="revision-history-title" className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">
-            <History size={17} aria-hidden="true" className="text-indigo-300" /> Revision history
+        <section role="tabpanel" id="project-panel-history" aria-labelledby="project-tab-history" data-tour="project-history" className="rounded-lg border border-carbon-700 bg-carbon-850">
+          <h2 id="revision-history-title" className="flex items-center gap-2.5 border-b border-carbon-700 px-4 py-3.5 text-base font-semibold text-zinc-100 sm:px-5">
+            <History size={16} aria-hidden="true" className="text-zinc-400" /> Revision history
           </h2>
           <div className="p-4 sm:p-5">
             <ProjectHistoryList key={projectId}
@@ -374,26 +377,26 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
       {(mode === 'create' || activeTab === 'settings') && (
         <div role={mode === 'edit' ? 'tabpanel' : undefined} id={mode === 'edit' ? 'project-panel-settings' : undefined}
           aria-labelledby={mode === 'edit' ? 'project-tab-settings' : undefined} className={project ? 'grid items-start gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]' : ''}>
-          <section aria-labelledby="project-settings-title" data-tour="project-settings" className="min-w-0 rounded-xl border border-slate-800 bg-slate-900">
-            <h2 id="project-settings-title" className="flex items-center gap-2.5 border-b border-slate-800 px-4 py-4 text-base font-semibold text-white sm:px-5">
+          <section aria-labelledby="project-settings-title" data-tour="project-settings" className="min-w-0 rounded-lg border border-carbon-700 bg-carbon-850">
+            <h2 id="project-settings-title" className="flex items-center gap-2.5 border-b border-carbon-700 px-4 py-3.5 text-base font-semibold text-zinc-100 sm:px-5">
               {mode === 'create'
-                ? <><Folder size={17} aria-hidden="true" className="text-indigo-300" /> Basic information</>
-                : <><Settings2 size={17} aria-hidden="true" className="text-indigo-300" /> Project settings</>}
+                ? <><Folder size={16} aria-hidden="true" className="text-zinc-400" /> Basic information</>
+                : <><Settings2 size={16} aria-hidden="true" className="text-zinc-400" /> Project settings</>}
             </h2>
-            <div className="space-y-5 p-4 sm:p-5">
+            <div className="space-y-4 p-4 sm:p-5">
               {saveStatus === 'saved' && (
-                <p role="status" className="rounded-lg border border-emerald-800/80 bg-emerald-950/50 p-3 text-sm text-emerald-300">
+                <p role="status" className="rounded-lg border border-emerald-800 bg-emerald-950/60 p-3 text-sm text-emerald-200">
                   Project updated successfully.
                 </p>
               )}
 
               {saveStatus === 'error' && (
-                <p role="alert" className="rounded-lg border border-rose-800/80 bg-rose-950/50 p-3 text-sm text-rose-300">
+                <p role="alert" className="rounded-lg border border-red-800 bg-red-950/60 p-3 text-sm text-red-200">
                   {saveErrorMessage || 'Failed to save project.'}
                 </p>
               )}
 
-              <form onSubmit={handleSubmit} className="space-y-5" onKeyDown={mode === 'create' ? (event) => {
+              <form onSubmit={handleSubmit} className="space-y-4" onKeyDown={mode === 'create' ? (event) => {
                 if (event.defaultPrevented || event.repeat || event.nativeEvent.isComposing || event.key !== 'Enter' ||
                   (!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey ||
                   !event.target.matches('[name="name"], [name="description"]')) return
@@ -402,7 +405,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
               } : undefined}>
                 {mode === 'create' && (
                   <fieldset data-tour="project-templates" className="space-y-2">
-                    <legend className="text-sm font-medium text-slate-200">Quick templates</legend>
+                    <legend className="text-sm font-medium text-zinc-200">Quick templates</legend>
                     <div className="grid gap-2 sm:grid-cols-3">
                       {projectPresets.map((preset) => (
                         <button key={preset.name} type="button" disabled={saveStatus === 'saving'}
@@ -414,8 +417,8 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
                             setSaveErrorMessage(null)
                             setSaveStatus('idle')
                           }}
-                          className="flex min-h-11 items-center gap-2 rounded-lg border border-slate-700 bg-slate-950/60 px-3 py-2 text-left text-sm text-slate-200 hover:border-indigo-500 hover:text-white focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-50">
-                          <FlaskConical size={15} aria-hidden="true" className="shrink-0 text-indigo-300" />
+                          className="flex min-h-10 items-center gap-2 rounded-lg border border-carbon-600 bg-carbon-900 px-3 py-2 text-left text-sm text-zinc-200 hover:border-zinc-400 hover:bg-carbon-800 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7] disabled:opacity-50">
+                          <FlaskConical size={15} aria-hidden="true" className="shrink-0 text-zinc-400" />
                           {preset.name}
                         </button>
                       ))}
@@ -423,12 +426,12 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
                   </fieldset>
                 )}
                 <div className="space-y-1.5">
-                  <div className="flex justify-between items-center">
-                    <label htmlFor="edit-project-name" className="text-sm font-medium text-slate-200">
-                      Project name <span className="text-rose-400">*</span>
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="edit-project-name" className="text-sm font-medium text-zinc-200">
+                      Project name <span className="text-red-400">*</span>
                     </label>
-                    <span className="text-xs text-slate-400">
-                      {trimmedName.length} / 120
+                    <span className="font-mono text-xs tabular-nums text-zinc-400">
+                      {nameLength} / 120
                     </span>
                   </div>
                   <input
@@ -436,7 +439,6 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
                     name="name"
                     type="text"
                     required
-                    maxLength={120}
                     placeholder="e.g. LLM Python Test Evaluator"
                     value={name}
                     aria-invalid={nameError ? 'true' : undefined}
@@ -446,29 +448,28 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
                       setNameTouched(true)
                       if (saveStatus !== 'idle') setSaveStatus('idle')
                     }}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    className="w-full rounded-lg border border-carbon-600 bg-carbon-900 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:border-zinc-300 focus:outline-none"
                   />
                   {nameError && (
-                    <p id="edit-project-name-error" role="alert" className="text-xs text-rose-400">{nameError}</p>
+                    <p id="edit-project-name-error" role="alert" className="text-xs text-red-300">{nameError}</p>
                   )}
                 </div>
 
                 <div className="space-y-1.5">
-                  <div className="flex justify-between items-center">
-                    <label htmlFor="edit-project-description" className="text-sm font-medium text-slate-200">
-                      Description <span className="text-xs text-slate-400">(optional)</span>
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="edit-project-description" className="text-sm font-medium text-zinc-200">
+                      Description <span className="text-xs text-zinc-400">(optional)</span>
                     </label>
-                    <span className="text-xs text-slate-400">
-                      {description.length} / 2000
+                    <span className="font-mono text-xs tabular-nums text-zinc-400">
+                      {descriptionLength} / 2000
                     </span>
                   </div>
                   <textarea
                     id="edit-project-description"
                     ref={descriptionInput}
                     name="description"
-                    rows={6}
-                    maxLength={2000}
-                    placeholder="Describe the scope, datasets, or evaluation objectives..."
+                    rows={5}
+                    placeholder="Scope, target modules, or evaluation criteria..."
                     value={description}
                     aria-invalid={descriptionError ? 'true' : undefined}
                     aria-describedby={descriptionError ? 'edit-project-description-error' : undefined}
@@ -476,41 +477,41 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
                       setDescription(e.target.value)
                       if (saveStatus !== 'idle') setSaveStatus('idle')
                     }}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                    className="w-full rounded-lg border border-carbon-600 bg-carbon-900 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:border-zinc-300 focus:outline-none"
                   />
                   {descriptionError && (
-                    <p id="edit-project-description-error" role="alert" className="text-xs text-rose-400">{descriptionError}</p>
+                    <p id="edit-project-description-error" role="alert" className="text-xs text-red-300">{descriptionError}</p>
                   )}
                 </div>
 
                 {mode === 'create' && (
-                  <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-800 bg-slate-950/40 p-3 text-sm text-slate-200">
+                  <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-carbon-700 bg-carbon-900 p-3 text-sm text-zinc-200">
                     <input name="open-source" type="checkbox" defaultChecked disabled={saveStatus === 'saving'}
-                      className="mt-0.5 size-4 shrink-0 accent-indigo-500 focus-visible:outline-2 focus-visible:outline-indigo-300" />
+                      className="mt-0.5 size-4 shrink-0 accent-zinc-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]" />
                     Go directly to Python source after creating
                   </label>
                 )}
                 {mode === 'edit' && (
-                  <p className="flex items-start gap-2 text-xs text-slate-400">
-                    <Info size={15} aria-hidden="true" className="shrink-0 text-indigo-300" />
+                  <p className="flex items-start gap-2 text-xs text-zinc-400">
+                    <Info size={15} aria-hidden="true" className="shrink-0 text-zinc-400" />
                     Editing project metadata does not change existing experiment snapshots.
                   </p>
                 )}
-                <div className="flex flex-wrap items-center justify-end gap-3 border-t border-slate-800 pt-4">
+                <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-carbon-700 pt-4">
                   {mode === 'edit' && isChanged && <span className="self-center text-sm text-amber-200">Unsaved changes</span>}
                   {mode === 'edit' ? (
                     <button
                       type="button"
                       onClick={handleReset}
                       disabled={!isChanged || saveStatus === 'saving'}
-                      className="inline-flex min-h-11 rounded-lg border border-slate-600 px-4 text-sm font-medium text-slate-300 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-40 items-center gap-2"
+                      className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-carbon-600 bg-carbon-900 px-4 text-sm font-medium text-zinc-200 hover:bg-carbon-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7] disabled:opacity-40"
                     >
                       <RotateCcw size={16} aria-hidden="true" className="shrink-0" />Reset
                     </button>
                   ) : (
                     <Link
                       to="/projects"
-                      className="inline-flex min-h-11 items-center rounded-lg border border-slate-600 px-4 text-sm font-medium text-slate-300 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-300 gap-2"
+                      className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-carbon-600 bg-carbon-900 px-4 text-sm font-medium text-zinc-200 hover:bg-carbon-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]"
                     >
                       Cancel
                     </Link>
@@ -520,7 +521,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
                     data-tour="project-save"
                     aria-keyshortcuts={mode === 'create' ? 'Control+Enter Meta+Enter' : undefined}
                     disabled={!isValid || !isChanged || saveStatus === 'saving'}
-                    className="inline-flex min-h-11 rounded-lg bg-indigo-600 px-5 text-sm font-medium text-white hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-50 items-center gap-2"
+                    className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-zinc-100 px-4 text-sm font-medium text-zinc-950 hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7] disabled:opacity-50"
                   >
                     {mode === 'create' ? <Plus size={16} aria-hidden="true" /> : <Save size={16} aria-hidden="true" />}
                     {saveStatus === 'saving'
@@ -528,7 +529,7 @@ export function ProjectEditorPage({ session, onExpire, onRefresh, mode = 'edit' 
                       : mode === 'create'
                         ? 'Create project'
                         : 'Save changes'}
-                    {mode === 'create' && <kbd aria-hidden="true" className="rounded border border-white/25 bg-black/10 px-1.5 py-0.5 font-sans text-[11px]">
+                    {mode === 'create' && <kbd aria-hidden="true" className="rounded border border-zinc-400 bg-zinc-200 px-1.5 py-0.5 font-mono text-[11px] text-zinc-800">
                       Ctrl/⌘ + Enter
                     </kbd>}
                   </button>

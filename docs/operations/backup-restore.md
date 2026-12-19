@@ -1,19 +1,22 @@
-# Operational Runbook: Backup, Restore, Integrity Verification & Artifact Retention
+# Operational Runbook: Backup, Restore, Integrity Verification & `90d`/`30d` Retention
 
-Covers Sprint 7 Issue #63 (`NFR-DAT` / `NFR-OBS`): deterministic secret-free project backups, tamper-evident restore, SHA-256 integrity auditing, orphan artifact cleanup, and owner-scoped audit event inspection.
+Covers deterministic secret-free project backups (including `PYTHON`, `CSV_WITH_REFERENCE`, and independent **`CSV_ONLY`** snapshots), tamper-evident restore, SHA-256 integrity auditing, orphan artifact cleanup, owner-scoped audit inspection, and automated daily Celery Beat `90-day` / `30-day` retention (`SRS v1.2 §4.5`, `NFR-DAT-001`, `NFR-DAT-002`, `NFR-OBS-001`).
 
 ---
 
 ## 1. Security & Data-Protection Invariants
 
-1. **Zero-Secret Exports**: Project backup bundles (`POST /api/v1/projects/{project_id}/audit/backup-export`) **strictly omit** the `provider_credentials` table (neither plaintext keys, encrypted ciphertexts, key IDs, nor vault envelopes are exported). Every string field in the exported JSON passes through `redact_secrets()`, replacing any accidental bearer tokens or provider token patterns with `[REDACTED]`.
-2. **Fail-Closed Checksum Verification**: Restore (`POST /api/v1/audit/backup-restore`) recomputes the canonical outer `bundle_sha256` **and** every embedded `SourceVersion`, `DatasetVersion`, `PromptVersion`, and `ExperimentSnapshot` SHA-256 digest before opening a write transaction. Any mismatch, unknown placeholder, or Python source policy violation aborts with `422 INPUT_INVALID`.
-3. **Path-Traversal & Symlink Defense**: Artifact verification, orphan cleanup, and run deletion resolve every candidate path under `settings.artifact_dir`, rejecting absolute paths, `..` traversal segments, symlinked directories, and symlinked files (`resolved.is_relative_to(artifact_root)` and `not candidate.is_symlink()`), failing closed with `403 ACCESS_DENIED`.
-4. **Owner Isolation & Auditability**: All project operations enforce ownership (`404 NOT_FOUND` on unowned resources) and append immutable `AuditEvent` records (`report.result_deleted`, `system.artifact_cleanup`, `system.backup_exported`, `system.backup_restored`).
+1. **Zero-Secret Exports (`BR-12`, `NFR-SEC-003`)**: Project backup bundles (`POST /api/v1/projects/{project_id}/audit/backup-export`) **strictly omit** the `provider_credentials` table (neither plaintext keys, encrypted ciphertexts, key IDs, nor vault envelopes are exported). Every string field in the exported JSON passes through `redact_secrets()`, replacing any accidental bearer tokens or provider key patterns with `[REDACTED]`.
+2. **Fail-Closed Checksum & Nullable-UUID Verification (`NFR-DAT-001`)**:
+   - Restore (`POST /api/v1/audit/backup-restore`) recomputes the canonical outer `bundle_sha256` **and** every embedded `SourceVersion`, `Dataset.original_sha256` + `DatasetVersion`, `PromptVersion`, and `ExperimentSnapshot` digest (via `app.modules.experiments.frozen.verify_snapshot_hash`, supporting v2 `CSV_ONLY`, v2 Python-source, and v1 legacy snapshots) before opening a write transaction.
+   - Nullable UUID references (`source_id: null`, `source_revision_id: null` on `CSV_ONLY` experiments/snapshots, `run_id: null` on snapshot-level metrics, `execution_id: null` on static metrics) round-trip cleanly as JSON `null`, while malformed UUID strings such as `"None"` fail closed with `422 INPUT_INVALID`.
+   - Any checksum mismatch, invalid `output_schema` on an `APPROVED` prompt (`ck_prompt_versions_approved_schema`), unknown placeholder, or Python AST safety violation aborts restore with `422 INPUT_INVALID`.
+3. **Path-Traversal & Symlink Defense**: Artifact verification, orphan cleanup, run deletion, and `BACKUP_STORAGE_DIR` pruning resolve every candidate path canonically, rejecting symlinks (`is_symlink()`) and paths outside the configured root (`is_relative_to()`), failing closed without following symlinks.
+4. **Owner Isolation & Auditability**: All project operations enforce ownership (`404 NOT_FOUND` on unowned resources) and append `AuditEvent` records (`report.result_deleted`, `system.artifact_cleanup`, `system.backup_exported`, `system.backup_restored`).
 
 ---
 
-## 2. Application-Level Project Backup & Restore
+## 2. Application-Level Project Backup & Restore (`PYTHON`, `CSV_WITH_REFERENCE`, and `CSV_ONLY`)
 
 ### 2.1 Export a Project Backup Bundle
 
@@ -24,18 +27,19 @@ curl -sS -X POST \
   -o project-backup.json
 ```
 
-**Bundle structure (`schema_version: "1.0"`)**:
+**Bundle structure (`schema_version: "1.0"`, compatible with Alembic head `20261218_0017`)**:
 - `project` & `project_history`: Project metadata and append-only revision history.
-- `sources`: All `Source` and `SourceVersion` rows with UTF-8 `code`, `byte_size`, and `sha256`.
-- `datasets`: All `Dataset` and `DatasetVersion` rows (`input_rows`, `rows`, `selected_rows`, `sha256`).
-- `prompts`: All `PromptTemplate` and `PromptVersion` rows (`strategy`, `system_template`, `user_template`, `required_variables`, `sha256`).
-- `experiments` & `snapshots`: Draft configurations and immutable `ExperimentSnapshot` + `ExperimentSnapshotRun` matrices.
-- `artifact_checksums`: Manifest of referenced run artifact relative paths, expected SHA-256 digests, and on-disk SHA-256 digests.
-- `bundle_sha256`: Canonical SHA-256 over the entire JSON payload (sorted keys, compact `,` / `:` separators).
+- `sources`: All `Source` and `SourceVersion` rows (`code`, `byte_size`, `origin` `PASTE | FILE`, `sha256`). Empty `[]` is valid for pure `CSV_ONLY` projects.
+- `datasets`: All `Dataset` (`original_sha256`) and `DatasetVersion` rows (`mapping`, `delimiter`, `schema_version`, `input_rows`, `rows`, `selected_rows`, `sha256`).
+- `prompts`: All `PromptTemplate` and `PromptVersion` rows (`strategy`, `origin` `USER_CUSTOM | LEGACY_UNKNOWN`, `schema_version`, `output_schema`, `system_template`, `user_template`, `required_variables`, `sha256`).
+- `experiments` & `snapshots`: Draft configurations (`input_mode` `PYTHON | CSV_WITH_REFERENCE | CSV_ONLY`, nullable `source_id`) and immutable `ExperimentSnapshot` + `ExperimentSnapshotRun` matrices (including frozen `CSV_ONLY` per-row `(target_source_sha256, function_name, python_source)` payloads and canonical `snapshot_sha256`).
+- `generation_jobs`, `generation_runs` & `generation_attempts`: Job/run lifecycle records and redacted prompt/attempt ledgers.
+- `executions`, `metric_records` & `assertion_reviews`: Execution records, append-only `evaluation_key` metric batches (`snapshot_id`, `run_id`, `execution_id`, `unit`, `provenance`), and human assertion reviews.
+- `artifact_checksums` & `bundle_sha256`: Manifest of referenced `.py` artifact relative paths/SHA-256 digests and outer canonical SHA-256 checksum.
 
 ### 2.2 Restore a Project Backup Bundle
 
-Restoring creates a **new** project owned by the authenticated user with freshly remapped entity UUIDs so it never collides with existing projects in the same database.
+Restoring creates a **new** project owned by the authenticated user with freshly remapped entity UUIDs so it never collides with existing projects in the same database:
 
 ```bash
 curl -sS -X POST \
@@ -47,14 +51,14 @@ curl -sS -X POST \
 
 **Post-Restore Checklist**:
 1. Record the returned `project_id` (`201 Created`).
-2. Re-configure LLM provider API keys for the restored project via `PUT /api/v1/projects/{new_project_id}/ai-configs/{provider}` (since credentials are intentionally omitted from backups).
-3. Run an immediate integrity check (`GET /api/v1/projects/{new_project_id}/audit/integrity`) and confirm `"ok": true`.
+2. Re-configure LLM provider API keys for the restored project via `PUT /api/v1/projects/{new_project_id}/ai-configs/{provider}` (credentials are never included in backups).
+3. Run an immediate integrity check (`GET /api/v1/projects/{new_project_id}/audit/integrity`) and confirm `"ok": true` and `"violations": []`.
 
 ---
 
 ## 3. Infrastructure-Level PostgreSQL + Artifact Volume Backup
 
-When performing full-instance disaster-recovery backups, snapshot PostgreSQL and `ARTIFACT_DIR` together in maintenance/quiesced order:
+When performing full-instance disaster-recovery backups (`NFR-AVL-001`), snapshot PostgreSQL and `ARTIFACT_DIR` together in maintenance/quiesced order:
 
 ### 3.1 Consistent Instance Backup
 
@@ -80,8 +84,8 @@ tar --no-dereference -czf "${BACKUP_DIR}/artifacts.tar.gz" -C /app artifacts
    ```bash
    (cd "${BACKUP_DIR}" && sha256sum --check SHA256SUMS)
    ```
-2. Stop API and Celery worker containers so no concurrent writes occur.
-3. Restore PostgreSQL database and verify Alembic schema head:
+2. Stop API, worker, and beat containers so no concurrent writes occur.
+3. Restore PostgreSQL database and verify Alembic schema head (`20261218_0017`):
    ```bash
    pg_restore --clean --if-exists --no-owner --dbname="${DATABASE_URL}" "${BACKUP_DIR}/postgres.dump"
    cd backend && alembic current && alembic upgrade head
@@ -113,10 +117,8 @@ curl -sS \
 }
 ```
 
-**Violation Categories & Remediation**:
-- `hash_mismatch` (`source_version`, `dataset_version`, `prompt_version`, `experiment_snapshot`): Database content was altered outside application immutability guards. Quarantine the environment, audit database access logs, and restore from the last verified backup.
-- `artifact_missing` / `artifact_hash_mismatch`: Artifact storage volume is out of sync or corrupted. Restore `/app/artifacts` from the matching timestamped archive or delete invalid run results (`DELETE /api/v1/projects/{project_id}/reports/runs/{run_id}`).
-- `artifact_unsafe_path`: A stored `artifact_relpath` attempted traversal or pointed to a symlink. Investigate database integrity immediately; do not manually unlink symlink targets.
+- `IntegrityService` verifies `SourceVersion.sha256`, `Dataset.original_sha256`, `DatasetVersion.sha256`, `PromptVersion.sha256`, `ExperimentSnapshot.snapshot_sha256` (using `frozen.verify_snapshot_hash` across Python-source, `CSV_ONLY`, and legacy v1 snapshots), and on-disk artifact files.
+- Violation categories: `hash_mismatch`, `artifact_missing`, `artifact_hash_mismatch`, and `artifact_unsafe_path`.
 
 ---
 
@@ -127,14 +129,10 @@ curl -sS \
 Always preview unreferenced files with `dry_run=true` before deleting with `dry_run=false`:
 
 ```bash
-# Step 1: Preview unreferenced files under <artifact_dir>/<project_id>
-curl -sS -X POST \
-  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+curl -sS -X POST -H "Authorization: Bearer <ACCESS_TOKEN>" \
   "http://localhost:8000/api/v1/projects/<PROJECT_ID>/audit/cleanup-orphans?dry_run=true"
 
-# Step 2: Delete verified orphan files and record system.artifact_cleanup audit event
-curl -sS -X POST \
-  -H "Authorization: Bearer <ACCESS_TOKEN>" \
+curl -sS -X POST -H "Authorization: Bearer <ACCESS_TOKEN>" \
   "http://localhost:8000/api/v1/projects/<PROJECT_ID>/audit/cleanup-orphans?dry_run=false"
 ```
 
@@ -143,8 +141,25 @@ curl -sS -X POST \
 ```bash
 curl -sS \
   -H "Authorization: Bearer <ACCESS_TOKEN>" \
-  "http://localhost:8000/api/v1/audit-events?action=system.backup_exported&from=2026-11-01&to=2026-11-30&limit=50&offset=0"
+  "http://localhost:8000/api/v1/audit-events?action=system.backup_exported&from=2026-12-01&to=2026-12-31&limit=50&offset=0"
 ```
 
-- Returns **only** the authenticated user's own `AuditEvent` rows ordered newest-first (`created_at DESC`).
-- Supports `action`, inclusive `from` / `to` (`YYYY-MM-DD` or ISO 8601 UTC datetime; `422 INPUT_INVALID` if `from > to`), `limit` (`1..200`), and `offset` (`>= 0`).
+---
+
+## 6. Automated `90-Day` Log/Audit & `30-Day` Backup Retention (`NFR-OBS-001`, `NFR-DAT-002`)
+
+Per SRS v1.2 §4.5 (`Lưu giữ dữ liệu`), `NFR-OBS-001`, and `NFR-DAT-002`, Celery Beat runs the idempotent task `audit.run_retention` (`audit-run-retention`, daily at **`03:30 UTC`**) implemented in `backend/app/modules/audit/retention.py` (`RetentionService.run_retention_cleanup`).
+
+### 6.1 Retention Policy & Configuration
+
+| Setting (`backend/app/core/config.py`) | Default | Behavior |
+|---|---|---|
+| `LOG_AUDIT_RETENTION_DAYS` | `90` | Prunes `audit_events` rows with `created_at < now - 90 days`, and scrubs raw log payloads (`logs` / stdout / stderr) on **terminal** `Execution` rows older than `90` days while leaving `Execution` records, status, case counts, cases, oracle provenance, and `MetricRecord` batches **100% intact**. Repeat runs at the same cutoff perform `0` SQL writes. |
+| `BACKUP_RETENTION_DAYS` | `30` | Unlinks regular `.json` project backup archive files with `mtime < now - 30 days` inside `BACKUP_STORAGE_DIR` (when configured). |
+| `BACKUP_STORAGE_DIR` | `None` (unset) | Dedicated directory for stored `.json` backup archives. When unset or blank, filesystem backup pruning is a **safe no-op**. |
+
+### 6.2 Fail-Closed `BACKUP_STORAGE_DIR` Guardrails & User-Data Protection
+
+- `validate_backup_storage_dir` refuses symlinks (`is_symlink()`), root or system directories (`/`, `/etc`, `/usr`, `/var`, `/home`, `/root`, `/tmp`), the user home directory (`Path.home()`), the repository root, and any path overlapping `ARTIFACT_DIR` or `SANDBOX_WORKDIR`.
+- Inside a validated `BACKUP_STORAGE_DIR`, `RetentionService` skips symlink entries, verifies `entry.resolve().is_relative_to(base_resolved)`, and unlinks **only** regular `.json` files strictly older than `BACKUP_RETENTION_DAYS`.
+- **User domain data is never auto-expired**: Python sources, CSV datasets, prompt versions, frozen experiment snapshots, generation responses/artifacts, and evaluation metrics persist indefinitely until explicitly deleted by the owner (`UC-13`).

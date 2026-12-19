@@ -12,6 +12,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from app.core.clock import utcnow
 from app.core.config import Settings
 from app.core.security import CredentialVault
 from app.infrastructure.database.base import Base
@@ -22,6 +23,7 @@ from app.main import app
 from app.modules.ai_config.dependencies import get_vault
 from app.modules.auth.dependencies import current_user
 from app.modules.auth.models import User
+from app.modules.execution.models import Execution
 from app.modules.generation import router as generation_router
 from app.modules.generation.service import GenerationExecutionService
 
@@ -158,7 +160,11 @@ def _approve_all_l1_to_l5_prompts(client: TestClient, project_id: str) -> dict[s
             f"/api/v1/projects/{project_id}/prompts/{strategy}/versions/{ver_num}/approve"
         )
         assert approve_res.status_code == 200, approve_res.text
-        approved_versions[strategy] = approve_res.json()
+        approved_body = approve_res.json()
+        assert approved_body["origin"] == "USER_CUSTOM"
+        assert approved_body["schema_version"] == "pytest-module/v1"
+        assert approved_body["tbd04_official_approved"] is False
+        approved_versions[strategy] = approved_body
 
     readiness = client.get(f"/api/v1/projects/{project_id}/prompts/readiness")
     assert readiness.status_code == 200
@@ -334,15 +340,97 @@ def test_project_metadata_edits_never_mutate_frozen_snapshot_or_run_provenance(s
     assert first_gen_run["status"] == "COMPLETED"
     assert first_gen_run["artifact_sha256"] is not None
 
-    eval_run_res = client.post(
+    # Spoofed client fields on public evaluate endpoint are rejected fail-closed (422).
+    spoof_res = client.post(
+        f"/api/v1/projects/{project_id}/evaluations/runs/{first_run_id}/evaluate",
+        json={
+            "run_status": "COMPLETED",
+            "generated_code": "def test_spoof():\n    assert True\n",
+        },
+    )
+    assert spoof_res.status_code == 422
+    assert spoof_res.json()["detail"]["code"] == "INPUT_INVALID"
+
+    # Under SANDBOX_DISABLED (before verified runner execution), static validity is MEASURED
+    # while pytest_collection and generation_success_rate remain honestly N/A.
+    unverified_eval_res = client.post(
         f"/api/v1/projects/{project_id}/evaluations/runs/{first_run_id}/evaluate",
         json={},
+    )
+    assert unverified_eval_res.status_code == 200, unverified_eval_res.text
+    unverified_by_name = {
+        m["metric_name"]: m for m in unverified_eval_res.json()["metric_records"]
+    }
+    assert unverified_by_name["structural_validity"]["state"] == "MEASURED"
+    assert unverified_by_name["structural_validity"]["numeric_value"] == 100.0
+    assert unverified_by_name["syntax_validity"]["state"] == "MEASURED"
+    assert unverified_by_name["syntax_validity"]["numeric_value"] == 100.0
+    assert unverified_by_name["pytest_collection"]["state"] == "N/A"
+    assert unverified_by_name["pytest_collection"]["numeric_value"] is None
+    assert unverified_by_name["generation_success_rate"]["state"] == "N/A"
+    assert unverified_by_name["generation_success_rate"]["numeric_value"] is None
+
+    unverified_snap_res = client.post(
+        f"/api/v1/projects/{project_id}/evaluations/snapshots/{snapshot_id}/generation-success",
+        json={},
+    )
+    assert unverified_snap_res.status_code == 200, unverified_snap_res.text
+    unverified_snap = unverified_snap_res.json()
+    assert unverified_snap["total_planned_runs"] == 10
+    assert unverified_snap["dispatched_runs"] == 10
+    assert unverified_snap["valid_runs"] == 0
+    assert unverified_snap["metric"]["state"] == "N/A"
+    assert unverified_snap["metric"]["numeric_value"] is None
+
+    # Persist internal verified Execution.measurement_evidence for runner collection and evaluate.
+    now = utcnow()
+    first_exec_id: uuid.UUID | None = None
+    with Session(s3_env["engine"]) as db:
+        for run_row in initial_gen_dashboard["runs"]:
+            exec_id = uuid.uuid4()
+            if run_row["id"] == first_run_id:
+                first_exec_id = exec_id
+            db.add(
+                Execution(
+                    id=exec_id,
+                    project_id=uuid.UUID(project_id),
+                    generation_run_id=uuid.UUID(run_row["id"]),
+                    suite_name="Verified Collection Suite",
+                    source_sha256=source_sha256,
+                    artifact_sha256=run_row["artifact_sha256"],
+                    status="COMPLETED",
+                    duration_ms=200,
+                    measurement_evidence={
+                        "verified": True,
+                        "source_sha256": source_sha256,
+                        "artifact_sha256": run_row["artifact_sha256"],
+                        "collection": {
+                            "status": "COMPLETED",
+                            "collection_passed": True,
+                            "collected_count": 1,
+                        },
+                    },
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+        db.commit()
+    assert first_exec_id is not None
+
+    eval_run_res = client.post(
+        f"/api/v1/projects/{project_id}/evaluations/runs/{first_run_id}/evaluate",
+        json={"execution_id": str(first_exec_id)},
     )
     assert eval_run_res.status_code == 200, eval_run_res.text
     initial_run_eval = copy.deepcopy(eval_run_res.json())
     assert initial_run_eval["project_id"] == project_id
     assert initial_run_eval["snapshot_id"] == snapshot_id
     assert initial_run_eval["source_sha256"] == source_sha256
+    verified_by_name = {m["metric_name"]: m for m in initial_run_eval["metric_records"]}
+    assert verified_by_name["pytest_collection"]["state"] == "MEASURED"
+    assert verified_by_name["pytest_collection"]["numeric_value"] == 100.0
+    assert verified_by_name["generation_success_rate"]["state"] == "MEASURED"
+    assert verified_by_name["generation_success_rate"]["numeric_value"] == 100.0
 
     snap_success_res = client.post(
         f"/api/v1/projects/{project_id}/evaluations/snapshots/{snapshot_id}/generation-success",
@@ -353,6 +441,7 @@ def test_project_metadata_edits_never_mutate_frozen_snapshot_or_run_provenance(s
     assert initial_snap_eval["snapshot_id"] == snapshot_id
     assert initial_snap_eval["source_sha256"] == source_sha256
     assert initial_snap_eval["total_planned_runs"] == 10
+    assert initial_snap_eval["dispatched_runs"] == 10
     assert initial_snap_eval["evaluated_runs"] == 10
     assert initial_snap_eval["valid_runs"] == 10
     assert initial_snap_eval["metric"]["state"] == "MEASURED"
@@ -561,20 +650,41 @@ def test_interleaved_project_edits_and_multiple_snapshots_preserve_all_historica
     )
     assert snap_1["snapshot_number"] == 1
 
-    # Evaluate a manual run linked to Snapshot #1.
-    run_1_id = uuid.uuid4()
-    eval_1 = copy.deepcopy(
-        client.post(
-            f"/api/v1/projects/{project_id}/evaluations/runs/{run_1_id}/evaluate",
-            json={
-                "run_status": "COMPLETED",
-                "snapshot_id": snap_1["id"],
-                "target_function": "add",
-                "generated_code": "def test_add_v1():\n    assert add(1, 2) == 3\n",
-            },
-        ).json()
+    # Wave 0 requires a persisted generation_run for the metric FK.
+    launch = client.post(
+        f"/api/v1/projects/{project_id}/generation",
+        json={"snapshot_id": snap_1["id"], "request_id": "interleaved-snapshot-1"},
     )
+    assert launch.status_code == 202 and launch.json()["status"] == "COMPLETED"
+    run = client.get(f"/api/v1/projects/{project_id}/generation").json()["runs"][0]
+    assert run["snapshot_id"] == snap_1["id"]
+    assert run["target_source_sha256"] == snap_1["source_sha256"]
+    run_1_id = run["id"]
+    # Spoofed client fields on public evaluate endpoint fail closed with 422.
+    spoof_eval_1 = client.post(
+        f"/api/v1/projects/{project_id}/evaluations/runs/{run_1_id}/evaluate",
+        json={
+            "run_status": "COMPLETED",
+            "snapshot_id": snap_1["id"],
+            "target_function": "add",
+            "generated_code": "def test_add_v1():\n    assert add(1, 2) == 3\n",
+        },
+    )
+    assert spoof_eval_1.status_code == 422
+    assert spoof_eval_1.json()["detail"]["code"] == "INPUT_INVALID"
+
+    eval_1_res = client.post(
+        f"/api/v1/projects/{project_id}/evaluations/runs/{run_1_id}/evaluate",
+        json={},
+    )
+    assert eval_1_res.status_code == 200, eval_1_res.text
+    eval_1 = copy.deepcopy(eval_1_res.json())
     assert eval_1["source_sha256"] == snap_1["source_sha256"]
+    eval_1_metrics = {m["metric_name"]: m for m in eval_1["metric_records"]}
+    assert eval_1_metrics["structural_validity"]["state"] == "MEASURED"
+    assert eval_1_metrics["syntax_validity"]["state"] == "MEASURED"
+    assert eval_1_metrics["pytest_collection"]["state"] == "N/A"
+    assert eval_1_metrics["generation_success_rate"]["state"] == "N/A"
 
     # Edit project metadata before freezing Snapshot #2.
     assert (

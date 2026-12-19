@@ -52,7 +52,8 @@ def test_paste_upload_and_read_immutable_versions(api):
     created = client.post(base, json={"code": "def one():\n    return 1\n"})
     assert created.status_code == 201
     assert created.json()["revision"] == 1
-    assert created.json()["functions"] == [{"name": "one", "line": 1}]
+    assert created.json()["functions"] == [{"name": "one", "line": 1, "signature": "one()"}]
+    assert created.json()["origin"] == "PASTE"
     source_id = created.json()["source_id"]
 
     uploaded = client.post(
@@ -62,6 +63,7 @@ def test_paste_upload_and_read_immutable_versions(api):
     )
     assert uploaded.status_code == 201
     assert uploaded.json()["revision"] == 2
+    assert uploaded.json()["origin"] == "FILE"
     assert [item["revision"] for item in client.get(f"{base}/{source_id}/versions").json()] == [
         1,
         2,
@@ -111,3 +113,56 @@ def test_source_api_hides_other_users_projects(api):
         client.post(f"{base}/{source_id}/versions", json={"code": "def g(): pass\n"}).status_code
         == 404
     )
+
+
+@pytest.mark.parametrize("headers,status", [
+    ({"X-Filename": "example.txt"}, 422),
+    ({"Content-Disposition": 'attachment; filename="file.py.exe"'}, 422),
+    ({"X-Filename": "ok.py", "Content-Disposition": "attachment; filename=bad.txt"}, 422),
+    ({"Content-Disposition": "attachment; filename*=UTF-8''bad%2Etxt"}, 422),
+    ({"X-Filename": "ok.py"}, 201),
+    ({"Content-Disposition": 'attachment; filename="source.py"'}, 201),
+    ({}, 201),
+])
+def test_file_origin_and_optional_filename(api, headers, status):
+    client, project_id, _, _ = api
+    base = f"/api/v1/projects/{project_id}/sources"
+    response = client.post(base, content=b"def f(x, y): return x + y",
+                           headers={"Content-Type": "application/octet-stream", **headers})
+    assert response.status_code == status
+    if status == 201:
+        assert response.json()["origin"] == "FILE"
+        assert response.json()["functions"][0]["signature"] == "f(x, y)"
+    else:
+        assert response.json()["detail"]["code"] == "INPUT_INVALID"
+        assert "filename" in response.json()["detail"]["fields"]
+        assert client.get(base).json() == []
+
+
+@pytest.mark.parametrize("code,expected", [
+    ("def f(a, a): return a", "SOURCE_SYNTAX"),
+    ("def f(x=eval): return x", "SOURCE_UNSUPPORTED"),
+    ("def f(): pass\ndef f(): pass", "INPUT_INVALID"),
+    ("", "INPUT_INVALID"),
+    ("".join(f"def f{i}(): pass\n" for i in range(501)), "INPUT_INVALID"),
+])
+def test_source_errors_have_structured_fields(api, code, expected):
+    client, project_id, _, _ = api
+    base = f"/api/v1/projects/{project_id}/sources"
+    response = client.post(base, json={"code": code})
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert detail["code"] == expected and detail["message"] and detail["fields"]["code"]
+    assert client.get(base).json() == []
+
+
+@pytest.mark.parametrize("media_type,size,status", [
+    ("application/octet-stream", 1024 * 1024 + 1, 413), ("text/plain", 1, 415)
+])
+def test_source_transport_error_envelope(api, media_type, size, status):
+    client, project_id, _, _ = api
+    response = client.post(f"/api/v1/projects/{project_id}/sources", content=b"x" * size,
+                           headers={"Content-Type": media_type})
+    assert response.status_code == status
+    detail = response.json()["detail"]
+    assert detail["code"] == "INPUT_INVALID" and detail["message"] and detail["fields"]["code"]

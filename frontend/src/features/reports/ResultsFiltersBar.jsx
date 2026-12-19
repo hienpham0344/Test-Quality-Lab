@@ -2,19 +2,19 @@ import { FileSpreadsheet, Loader2, RotateCcw, Search } from 'lucide-react'
 import { RUN_STATUSES, STRATEGY_KEYS, hasActiveHistoryFilters } from './report-metrics'
 
 const selectClass =
-  'w-full rounded-lg border bg-slate-950 px-2.5 py-1.5 text-slate-200 focus:border-indigo-500 focus:outline-none'
+  'w-full rounded-md border bg-carbon-950 px-2.5 py-1.5 text-zinc-100 focus:border-zinc-400 focus:outline-none'
 const exportButtonClass =
-  'inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-50'
+  'inline-flex min-h-8 items-center gap-1.5 rounded-md border border-carbon-600 bg-carbon-800 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-carbon-700 hover:text-white transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-50'
 
 function Field({ id, label, error, children }) {
   return (
     <div>
-      <label htmlFor={id} className="mb-1 block text-[11px] font-medium text-slate-400">
+      <label htmlFor={id} className="mb-1 block text-[11px] font-medium text-zinc-400">
         {label}
       </label>
       {children}
       {error && (
-        <p id={`${id}-error`} className="mt-1 text-[11px] text-rose-300">
+        <p id={`${id}-error`} className="mt-1 text-[11px] text-red-300">
           {error}
         </p>
       )}
@@ -23,7 +23,7 @@ function Field({ id, label, error, children }) {
 }
 
 /**
- * FR-RPT-003 filters for `GET /reports/history` and FR-RPT-005 server CSV exports.
+ * FR-RPT-003 filters for `GET /reports/history`, `GET /reports/results` KPIs, and FR-RPT-005 server CSV exports.
  * `fieldErrors` are the server's 422 `fields` (status, strategy, from, to, ...), shown beside the inputs.
  */
 export function ResultsFiltersBar({
@@ -43,16 +43,16 @@ export function ResultsFiltersBar({
   total = null,
 }) {
   const set = (key) => (event) => onFilterChange({ ...filters, [key]: event.target.value })
-  const border = (key) => (fieldErrors[key] ? 'border-rose-600' : 'border-slate-700')
+  const border = (key) => (fieldErrors[key] ? 'border-red-600' : 'border-carbon-600')
   const describedBy = (key) => (fieldErrors[key] ? `filter-${key}-error` : undefined)
   const hasSnapshotFilter = Boolean(onSnapshotChange && selectedSnapshotId !== 'ALL')
 
   return (
-    <div className="space-y-3.5 rounded-xl border border-slate-800 bg-slate-900/90 p-4" data-testid="results-filters-bar">
+    <div className="space-y-3.5 rounded-lg border border-carbon-700 bg-carbon-850 p-4" data-testid="results-filters-bar">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h2 className="text-sm font-semibold text-white">Run history filters</h2>
-          <p className="text-xs text-slate-400">Filters are applied by the server to your own runs only.</p>
+          <h2 className="text-sm font-semibold text-zinc-100">Run history filters</h2>
+          <p className="text-xs text-zinc-400">Filters are applied by the server to history rows, KPI summaries, and CSV exports.</p>
         </div>
         <div className="flex flex-col items-start gap-1 sm:items-end" data-tour="reports-export">
           <div className="flex flex-wrap items-center gap-2">
@@ -82,12 +82,12 @@ export function ResultsFiltersBar({
               {exporting === 'strategy' ? (
                 <Loader2 size={14} className="animate-spin" aria-hidden="true" />
               ) : (
-                <FileSpreadsheet size={14} className="text-indigo-400" aria-hidden="true" />
+                <FileSpreadsheet size={14} className="text-zinc-300" aria-hidden="true" />
               )}
               <span>Export strategy CSV</span>
             </button>
           </div>
-          <p data-testid="export-filter-note" className="text-[11px] text-slate-500">
+          <p data-testid="export-filter-note" className="text-[11px] text-zinc-500">
             The filtered runs CSV contains only the runs that match the filters below.
           </p>
         </div>
@@ -95,14 +95,14 @@ export function ResultsFiltersBar({
 
       <div className="flex flex-col gap-2.5 sm:flex-row sm:items-end">
         <div className="relative flex-1">
-          <label htmlFor="filter-search" className="mb-1 block text-[11px] font-medium text-slate-400">
+          <label htmlFor="filter-search" className="mb-1 block text-[11px] font-medium text-zinc-400">
             Search runs
           </label>
           <div className="relative">
             <Search
               size={13}
               aria-hidden="true"
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500"
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500"
             />
             <input
               id="filter-search"
@@ -246,8 +246,8 @@ export function ResultsFiltersBar({
         </Field>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2 text-xs text-slate-400">
-        <span className="font-mono text-slate-300" data-testid="history-total" aria-live="polite">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-carbon-700 pt-2 text-xs text-zinc-400 tabular-nums">
+        <span className="font-mono text-zinc-300 tabular-nums" data-testid="history-total" aria-live="polite">
           {total === null ? 'Counting runs…' : `${total} matching run${total === 1 ? '' : 's'}`}
         </span>
         {(hasActiveHistoryFilters(filters) || hasSnapshotFilter) && (
@@ -255,7 +255,7 @@ export function ResultsFiltersBar({
             type="button"
             onClick={onResetFilters}
             data-testid="reset-filters-btn"
-            className="inline-flex cursor-pointer items-center gap-1 text-xs text-indigo-400 hover:text-indigo-300"
+            className="inline-flex cursor-pointer items-center gap-1 text-xs text-zinc-200 underline hover:text-white"
           >
             <RotateCcw size={13} aria-hidden="true" /> Reset filters
           </button>

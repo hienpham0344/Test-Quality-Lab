@@ -141,11 +141,12 @@ describe('ResultsDashboardPage (UC-11, UC-13, FE-01, FE-02, FE-03, FE-06)', () =
     expect(Object.fromEntries(historyUrl.searchParams)).toEqual({ limit: '25', offset: '0' })
   })
 
-  it('sends filters and the experiment to the server history endpoint', async () => {
+  it('sends filters and the experiment to both server history and KPI results endpoints (M21)', async () => {
     fetchMock.mockImplementation(routes())
     await renderPage('/projects/proj-1/results?experiment=exp-9')
     await vi.waitFor(() => expect(get('[data-testid="results-empty-state"]')).not.toBeNull())
     expect(new URL(calls('/reports/history')[0][0]).searchParams.get('experiment_id')).toBe('exp-9')
+    expect(new URL(calls('/reports/results')[0][0]).searchParams.get('experiment_id')).toBe('exp-9')
 
     await act(async () => change(get('[data-testid="filter-status-select"]'), 'TIMEOUT'))
     await act(async () => change(get('[data-testid="filter-strategy-select"]'), 'L4'))
@@ -153,6 +154,10 @@ describe('ResultsDashboardPage (UC-11, UC-13, FE-01, FE-02, FE-03, FE-06)', () =
       const last = new URL(calls('/reports/history').at(-1)[0]).searchParams
       expect(last.get('status')).toBe('TIMEOUT')
       expect(last.get('strategy')).toBe('L4')
+      const lastResults = new URL(calls('/reports/results').at(-1)[0]).searchParams
+      expect(lastResults.get('experiment_id')).toBe('exp-9')
+      expect(lastResults.get('status')).toBe('TIMEOUT')
+      expect(lastResults.get('strategy')).toBe('L4')
     })
     await vi.waitFor(() => expect(get('[data-testid="results-no-matches-state"]')).not.toBeNull())
   })

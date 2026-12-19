@@ -26,10 +26,11 @@ import uuid
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from app.core.clock import utcnow
 from app.core.config import Settings, get_settings
 from app.core.security import CredentialVault
 from app.infrastructure.llm import ProviderId
@@ -41,7 +42,12 @@ from app.infrastructure.llm.mock import (
 )
 from app.main import app
 from app.modules.ai_config.dependencies import get_vault
+from app.modules.audit.models import ArtifactCleanupOutbox
+from app.modules.evaluation.models import AssertionReview, MetricRecord
+from app.modules.execution.models import Execution
+from app.modules.experiments.models import ExperimentSnapshotRun
 from app.modules.generation import router as generation_router
+from app.modules.generation.models import GenerationAttempt, GenerationJob, GenerationRun
 from app.modules.generation.service import GenerationExecutionService
 from app.modules.reporting.schemas import ReportRunCreateInput
 from app.modules.reporting.service import ReportingService
@@ -90,13 +96,24 @@ def _configure_test_runtime(
     return vault, settings, enqueued_jobs
 
 
+USER_CUSTOM_OUTPUT_SCHEMA = {
+    "type": "object",
+    "properties": {"test_module": {"type": "string", "minLength": 1}},
+    "required": ["test_module"],
+    "additionalProperties": False,
+}
+
+
 def _finalize_l1_to_l5_prompts(api: Api, headers: dict[str, str], project_id: str) -> None:
-    """Create and approve non-official L1-L5 prompt versions and finalize bundle (SRS TBD-04)."""
-    # First create and approve an explicit L1 version via the version endpoint
+    """Create and approve USER_CUSTOM L1-L5 prompt versions and finalize bundle (SRS TBD-04)."""
+    # First create and approve an explicit USER_CUSTOM L1 version via the version endpoint
     v_res = api.client.post(
         f"/api/v1/projects/{project_id}/prompts/L1/versions",
         headers=headers,
         json={
+            "origin": "USER_CUSTOM",
+            "schema_version": "pytest-module/v1",
+            "output_schema": USER_CUSTOM_OUTPUT_SCHEMA,
             "system_template": "Non-official QA regression fixture (SRS TBD-04).",
             "user_template": (
                 "Generate pytest for {function_name} ({function_signature}):\n{function_code}"
@@ -105,6 +122,9 @@ def _finalize_l1_to_l5_prompts(api: Api, headers: dict[str, str], project_id: st
         },
     )
     assert v_res.status_code == 201
+    assert v_res.json()["origin"] == "USER_CUSTOM"
+    assert v_res.json()["schema_version"] == "pytest-module/v1"
+    assert v_res.json()["tbd04_official_approved"] is False
     app_res = api.client.post(
         f"/api/v1/projects/{project_id}/prompts/L1/versions/1/approve",
         headers=headers,
@@ -112,7 +132,7 @@ def _finalize_l1_to_l5_prompts(api: Api, headers: dict[str, str], project_id: st
     assert app_res.status_code == 200
     assert app_res.json()["status"] == "APPROVED"
 
-    # Finalize complete L1-L5 prompt bundle
+    # Finalize complete L1-L5 USER_CUSTOM prompt bundle
     bundle_res = api.client.post(
         f"/api/v1/projects/{project_id}/prompts/bundles/finalize",
         headers=headers,
@@ -120,6 +140,9 @@ def _finalize_l1_to_l5_prompts(api: Api, headers: dict[str, str], project_id: st
             "strategies": [
                 {
                     "strategy": code,
+                    "origin": "USER_CUSTOM",
+                    "schema_version": "pytest-module/v1",
+                    "output_schema": USER_CUSTOM_OUTPUT_SCHEMA,
                     "system_template": f"Non-official S7 regression system prompt ({code}).",
                     "user_template": (
                         f"[{code}] Target: {{function_name}} ({{function_signature}})\n"
@@ -136,7 +159,13 @@ def _finalize_l1_to_l5_prompts(api: Api, headers: dict[str, str], project_id: st
     )
     assert bundle_res.status_code == 200
     assert len(bundle_res.json()["versions"]) == 5
-    assert all(v["status"] == "APPROVED" for v in bundle_res.json()["versions"])
+    assert all(
+        v["status"] == "APPROVED"
+        and v["origin"] == "USER_CUSTOM"
+        and v["schema_version"] == "pytest-module/v1"
+        and v["tbd04_official_approved"] is False
+        for v in bundle_res.json()["versions"]
+    )
 
 
 class TestEndToEndReleaseRegressionS1ToS7:
@@ -424,88 +453,49 @@ class TestEndToEndReleaseRegressionS1ToS7:
         run_l2_id = runs_by_strategy["L2"]["id"]
 
         # ------------------------------------------------------------------
-        # S5/S6: Evaluate generated runs (fail-closed N/A vs verified-trace
-        #        0.0% and non-zero metrics), human assertion rubric review,
-        #        and snapshot generation success rate
+        # S5/S6: Evaluate generated runs (fail-closed N/A under SANDBOX_DISABLED
+        #        vs internal Execution.measurement_evidence 0.0% and non-zero
+        #        metrics), human assertion rubric review, anti-spoofing 422,
+        #        and snapshot generation success rate across all 10 metrics
         # ------------------------------------------------------------------
-        # First evaluate L1 without runtime trace -> coverage & mutation fail closed to N/A
+        # Public HTTP anti-spoofing: client-supplied coverage_trace is rejected with 422
+        spoof_res = api.client.post(
+            f"/api/v1/projects/{project_id}/evaluations/runs/{run_l1_id}/evaluate",
+            headers=owner_hdr,
+            json={"coverage_trace": {"covered_lines": 0, "total_lines": 8}},
+        )
+        assert spoof_res.status_code == 422
+        assert spoof_res.json()["detail"]["code"] == "INPUT_INVALID"
+
+        # First evaluate L1 without Execution or human AssertionReview -> all runtime metrics
+        # and unreviewed assertion_quality fail closed to N/A while static validity is MEASURED
         eval_l1_na = api.client.post(
             f"/api/v1/projects/{project_id}/evaluations/runs/{run_l1_id}/evaluate",
             headers=owner_hdr,
             json={},
         )
         assert eval_l1_na.status_code == 200
+        assert len(eval_l1_na.json()["metric_records"]) == 10
         l1_na_metrics = {m["metric_name"]: m for m in eval_l1_na.json()["metric_records"]}
+        assert l1_na_metrics["structural_validity"]["state"] == "MEASURED"
+        assert l1_na_metrics["structural_validity"]["numeric_value"] == 100.0
         assert l1_na_metrics["syntax_validity"]["state"] == "MEASURED"
         assert l1_na_metrics["syntax_validity"]["numeric_value"] == 100.0
-        assert l1_na_metrics["assertion_quality"]["state"] == "MEASURED"
-        assert l1_na_metrics["assertion_quality"]["numeric_value"] == 50.0
-        assert l1_na_metrics["line_coverage"]["state"] == "N/A"
-        assert l1_na_metrics["line_coverage"]["numeric_value"] is None
-        assert l1_na_metrics["mutation_score"]["state"] == "N/A"
-        assert l1_na_metrics["mutation_score"]["numeric_value"] is None
+        assert l1_na_metrics["assertion_quality"]["state"] == "N/A"
+        assert l1_na_metrics["assertion_quality"]["numeric_value"] is None
+        for runtime_metric in (
+            "pytest_collection",
+            "runtime_pass_rate",
+            "line_coverage",
+            "branch_coverage",
+            "mutation_score",
+            "execution_duration",
+            "generation_success_rate",
+        ):
+            assert l1_na_metrics[runtime_metric]["state"] == "N/A"
+            assert l1_na_metrics[runtime_metric]["numeric_value"] is None
 
-        # Re-evaluate L1 with verified 0.0% coverage trace (and keep mutation_score N/A)
-        eval_l1_zero = api.client.post(
-            f"/api/v1/projects/{project_id}/evaluations/runs/{run_l1_id}/evaluate",
-            headers=owner_hdr,
-            json={
-                "coverage_trace": {
-                    "covered_lines": 0,
-                    "total_lines": 8,
-                    "covered_ranges": [],
-                    "missed_ranges": ["L1-L8"],
-                }
-            },
-        )
-        assert eval_l1_zero.status_code == 200
-        l1_zero_metrics = {m["metric_name"]: m for m in eval_l1_zero.json()["metric_records"]}
-        assert l1_zero_metrics["line_coverage"]["state"] == "MEASURED"
-        assert l1_zero_metrics["line_coverage"]["numeric_value"] == 0.0
-        assert l1_zero_metrics["mutation_score"]["state"] == "N/A"
-        assert l1_zero_metrics["mutation_score"]["numeric_value"] is None
-
-        # Evaluate L2 with verified 80.0% coverage trace and 50.0% mutation report
-        eval_l2 = api.client.post(
-            f"/api/v1/projects/{project_id}/evaluations/runs/{run_l2_id}/evaluate",
-            headers=owner_hdr,
-            json={
-                "coverage_trace": {
-                    "covered_lines": 4,
-                    "total_lines": 5,
-                    "covered_ranges": ["L1-L4"],
-                    "missed_ranges": ["L5-L5"],
-                },
-                "mutation_report": {
-                    "mutants": [
-                        {
-                            "id": "MUT-01",
-                            "operator": "ROR",
-                            "line": 5,
-                            "original": "low > high",
-                            "mutated": "low >= high",
-                            "status": "KILLED",
-                        },
-                        {
-                            "id": "MUT-02",
-                            "operator": "AOR",
-                            "line": 11,
-                            "original": "val * factor",
-                            "mutated": "val + factor",
-                            "status": "SURVIVED",
-                        },
-                    ]
-                },
-            },
-        )
-        assert eval_l2.status_code == 200
-        l2_metrics = {m["metric_name"]: m for m in eval_l2.json()["metric_records"]}
-        assert l2_metrics["syntax_validity"]["numeric_value"] == 100.0
-        assert l2_metrics["assertion_quality"]["numeric_value"] == 100.0
-        assert l2_metrics["line_coverage"]["numeric_value"] == 80.0
-        assert l2_metrics["mutation_score"]["numeric_value"] == 50.0
-
-        # Human assertion rubric review on L1 with secret redaction
+        # Human assertion rubric review on L1 (1 EFFECTIVE, 1 TRIVIAL -> 50.0%) with secret redaction
         rev_put = api.client.put(
             f"/api/v1/projects/{project_id}/evaluations/runs/{run_l1_id}/assertion-reviews",
             headers=owner_hdr,
@@ -535,6 +525,190 @@ class TestEndToEndReleaseRegressionS1ToS7:
         assert rev_get.status_code == 200
         assert len(rev_get.json()["reviews"]) == 2
 
+        # Human assertion rubric review on L2 (2 EFFECTIVE -> 100.0%)
+        rev_l2 = api.client.put(
+            f"/api/v1/projects/{project_id}/evaluations/runs/{run_l2_id}/assertion-reviews",
+            headers=owner_hdr,
+            json={
+                "reviews": [
+                    {"assertion_id": "AST-01", "rubric_label": "EFFECTIVE", "notes": "Upper clamp"},
+                    {"assertion_id": "AST-02", "rubric_label": "EFFECTIVE", "notes": "Lower clamp"},
+                ]
+            },
+        )
+        assert rev_l2.status_code == 200
+
+        # Persist internal verified Execution.measurement_evidence for L1 (0.0% coverage, N/A mutation)
+        # and L2 (80.0% line coverage, 100.0% branch coverage, 50.0% mutation score)
+        now = utcnow()
+        exec_l1_id = uuid.uuid4()
+        exec_l2_id = uuid.uuid4()
+        l1_art_sha = runs_by_strategy["L1"]["artifact_sha256"]
+        l2_art_sha = runs_by_strategy["L2"]["artifact_sha256"]
+        with Session(engine) as db:
+            db.add_all(
+                [
+                    Execution(
+                        id=exec_l1_id,
+                        project_id=project_uuid,
+                        generation_run_id=uuid.UUID(run_l1_id),
+                        suite_name="L1 Verified Runner Suite",
+                        source_sha256=source_sha256,
+                        artifact_sha256=l1_art_sha,
+                        status="COMPLETED",
+                        duration_ms=500,
+                        total_cases=1,
+                        passed_cases=1,
+                        failed_cases=0,
+                        measurement_evidence={
+                            "verified": True,
+                            "source_sha256": source_sha256,
+                            "artifact_sha256": l1_art_sha,
+                            "runner": {"status": "COMPLETED", "duration_ms": 500, "exit_code": 0},
+                            "collection": {
+                                "status": "COMPLETED",
+                                "collection_passed": True,
+                                "collected_count": 1,
+                            },
+                            "runtime": {
+                                "status": "COMPLETED",
+                                "passed": 1,
+                                "failed": 0,
+                                "error": 0,
+                                "skipped": 0,
+                                "timeout": 0,
+                            },
+                            "coverage": {
+                                "runner_status": "COMPLETED",
+                                "trace": {
+                                    "covered_lines": 0,
+                                    "total_lines": 8,
+                                    "covered_ranges": [],
+                                    "missed_ranges": ["L1-L8"],
+                                    "covered_branches": 0,
+                                    "total_branches": 2,
+                                    "missing_arcs": ["L3->L4", "L3->L5"],
+                                },
+                            },
+                        },
+                        created_at=now,
+                        updated_at=now,
+                        completed_at=now,
+                    ),
+                    Execution(
+                        id=exec_l2_id,
+                        project_id=project_uuid,
+                        generation_run_id=uuid.UUID(run_l2_id),
+                        suite_name="L2 Verified Runner Suite",
+                        source_sha256=source_sha256,
+                        artifact_sha256=l2_art_sha,
+                        status="COMPLETED",
+                        duration_ms=1000,
+                        total_cases=1,
+                        passed_cases=1,
+                        failed_cases=0,
+                        measurement_evidence={
+                            "verified": True,
+                            "source_sha256": source_sha256,
+                            "artifact_sha256": l2_art_sha,
+                            "runner": {"status": "COMPLETED", "duration_ms": 1000, "exit_code": 0},
+                            "collection": {
+                                "status": "COMPLETED",
+                                "collection_passed": True,
+                                "collected_count": 1,
+                            },
+                            "runtime": {
+                                "status": "COMPLETED",
+                                "passed": 1,
+                                "failed": 0,
+                                "error": 0,
+                                "skipped": 0,
+                                "timeout": 0,
+                            },
+                            "coverage": {
+                                "runner_status": "COMPLETED",
+                                "trace": {
+                                    "covered_lines": 4,
+                                    "total_lines": 5,
+                                    "covered_ranges": ["L1-L4"],
+                                    "missed_ranges": ["L5-L5"],
+                                    "covered_branches": 2,
+                                    "total_branches": 2,
+                                    "missing_arcs": [],
+                                },
+                            },
+                            "mutation": {
+                                "runner_status": "COMPLETED",
+                                "baseline_passed": True,
+                                "mutants": [
+                                    {
+                                        "id": "MUT-01",
+                                        "operator": "ROR",
+                                        "line": 5,
+                                        "original": "low > high",
+                                        "mutated": "low >= high",
+                                        "status": "KILLED",
+                                    },
+                                    {
+                                        "id": "MUT-02",
+                                        "operator": "AOR",
+                                        "line": 11,
+                                        "original": "val * factor",
+                                        "mutated": "val + factor",
+                                        "status": "SURVIVED",
+                                    },
+                                ],
+                            },
+                        },
+                        created_at=now,
+                        updated_at=now,
+                        completed_at=now,
+                    ),
+                ]
+            )
+            db.commit()
+
+        # Re-evaluate L1 linked to internal verified Execution -> 0.0% coverage & 50.0% assertion_quality
+        eval_l1_zero = api.client.post(
+            f"/api/v1/projects/{project_id}/evaluations/runs/{run_l1_id}/evaluate",
+            headers=owner_hdr,
+            json={"execution_id": str(exec_l1_id)},
+        )
+        assert eval_l1_zero.status_code == 200
+        l1_zero_metrics = {m["metric_name"]: m for m in eval_l1_zero.json()["metric_records"]}
+        assert len(l1_zero_metrics) == 10
+        assert l1_zero_metrics["pytest_collection"]["numeric_value"] == 100.0
+        assert l1_zero_metrics["runtime_pass_rate"]["numeric_value"] == 100.0
+        assert l1_zero_metrics["line_coverage"]["state"] == "MEASURED"
+        assert l1_zero_metrics["line_coverage"]["numeric_value"] == 0.0
+        assert l1_zero_metrics["branch_coverage"]["state"] == "MEASURED"
+        assert l1_zero_metrics["branch_coverage"]["numeric_value"] == 0.0
+        assert l1_zero_metrics["mutation_score"]["state"] == "N/A"
+        assert l1_zero_metrics["mutation_score"]["numeric_value"] is None
+        assert l1_zero_metrics["assertion_quality"]["state"] == "MEASURED"
+        assert l1_zero_metrics["assertion_quality"]["numeric_value"] == 50.0
+        assert l1_zero_metrics["execution_duration"]["numeric_value"] == 0.5
+        assert l1_zero_metrics["generation_success_rate"]["numeric_value"] == 100.0
+
+        # Evaluate L2 linked to internal verified Execution -> 80.0% coverage & 50.0% mutation_score
+        eval_l2 = api.client.post(
+            f"/api/v1/projects/{project_id}/evaluations/runs/{run_l2_id}/evaluate",
+            headers=owner_hdr,
+            json={"execution_id": str(exec_l2_id)},
+        )
+        assert eval_l2.status_code == 200
+        l2_metrics = {m["metric_name"]: m for m in eval_l2.json()["metric_records"]}
+        assert len(l2_metrics) == 10
+        assert l2_metrics["syntax_validity"]["numeric_value"] == 100.0
+        assert l2_metrics["pytest_collection"]["numeric_value"] == 100.0
+        assert l2_metrics["runtime_pass_rate"]["numeric_value"] == 100.0
+        assert l2_metrics["assertion_quality"]["numeric_value"] == 100.0
+        assert l2_metrics["line_coverage"]["numeric_value"] == 80.0
+        assert l2_metrics["branch_coverage"]["numeric_value"] == 100.0
+        assert l2_metrics["mutation_score"]["numeric_value"] == 50.0
+        assert l2_metrics["execution_duration"]["numeric_value"] == 1.0
+        assert l2_metrics["generation_success_rate"]["numeric_value"] == 100.0
+
         snap_gs = api.client.post(
             f"/api/v1/projects/{project_id}/evaluations/snapshots/{snapshot_id}/generation-success",
             headers=owner_hdr,
@@ -561,6 +735,27 @@ class TestEndToEndReleaseRegressionS1ToS7:
         assert sum_body["avg_assertion_quality"] == 75.0  # (50.0 + 100.0) / 2
         assert sum_body["comparability"]["status"] == "COMPATIBLE"
 
+        # Unified strategy-summary JSON ("COMPARABLE") and strategy-comparison.csv ("COMPATIBLE") match
+        strat_sum_compat = api.client.get(
+            f"/api/v1/projects/{project_id}/reports/strategy-summary",
+            headers=owner_hdr,
+        )
+        assert strat_sum_compat.status_code == 200
+        assert strat_sum_compat.json()["groups"][0]["status"] == "COMPARABLE"
+        comp_compat_csv = api.client.get(
+            f"/api/v1/projects/{project_id}/reports/exports/strategy-comparison.csv",
+            headers=owner_hdr,
+        )
+        assert comp_compat_csv.status_code == 200
+        comp_compat_rows = {
+            r["strategy"]: r for r in csv.DictReader(io.StringIO(comp_compat_csv.text))
+        }
+        assert comp_compat_rows["L1"]["avg_coverage"] == "0.0"
+        assert comp_compat_rows["L1"]["avg_mutation_score"] == "N/A"
+        assert comp_compat_rows["L1"]["comparability_status"] == "COMPARABLE"
+        assert comp_compat_rows["L2"]["avg_coverage"] == "80.0"
+        assert comp_compat_rows["L2"]["avg_mutation_score"] == "50.0"
+
         # Filtered results query for L1 preserves numeric 0.0 coverage and N/A mutation_score
         res_l1 = api.client.get(
             f"/api/v1/projects/{project_id}/reports/results",
@@ -574,7 +769,45 @@ class TestEndToEndReleaseRegressionS1ToS7:
         assert isinstance(l1_runs[0]["metrics"]["coverage"], float)
         assert l1_runs[0]["metrics"]["mutation_score"] == "N/A"
 
-        # Add a TIMEOUT run on a different model -> comparability becomes CAUTION
+        # Add a TIMEOUT run on a different model (Snapshot #2 with identical source/dataset/schema)
+        # -> comparability transitions COMPATIBLE -> CAUTION
+        assert (
+            api.client.put(
+                f"/api/v1/projects/{project_id}/ai-configs/gemini",
+                headers=owner_hdr,
+                json={
+                    "api_key": "dummy-non-secret-gemini-regression-fixture",
+                    "default_model": "gemini-2.5-flash",
+                },
+            ).status_code
+            == 200
+        )
+        assert (
+            api.client.patch(
+                f"/api/v1/projects/{project_id}/experiments/{experiment_id}",
+                headers=owner_hdr,
+                json={
+                    "name": "=FormulaTimeoutSuite",
+                    "config": {
+                        **exp_cfg,
+                        "models": [{"provider": "gemini", "model": "gemini-2.5-flash"}],
+                        "strategies": ["L3"],
+                    },
+                },
+            ).status_code
+            == 200
+        )
+        snap2_res = api.client.post(
+            f"/api/v1/projects/{project_id}/experiments/{experiment_id}/snapshots",
+            headers=owner_hdr,
+        )
+        assert snap2_res.status_code == 201
+        snap2_uuid = uuid.UUID(snap2_res.json()["id"])
+
+        caution_run_id = uuid.uuid4()
+        caution_exec_id = uuid.uuid4()
+        caution_code = "def test_clamp_timeout():\n    assert clamp(5, 0, 10) == 5\n"
+        caution_art_sha = hashlib.sha256(caution_code.encode("utf-8")).hexdigest()
         with Session(engine) as db:
             owner_uuid = uuid.UUID(
                 str(
@@ -584,39 +817,102 @@ class TestEndToEndReleaseRegressionS1ToS7:
                     )
                 )
             )
-            rep_svc = ReportingService(db, artifact_dir=str(artifact_dir))
-            caution_run = rep_svc.record_run_result(
-                owner_uuid,
-                project_uuid,
-                ReportRunCreateInput(
-                    snapshot_id=uuid.UUID(snapshot_id),
-                    snapshot_sha256=snapshot_sha256,
-                    source_name="source_rev_1.py",
-                    source_sha256=source_sha256,
-                    dataset_name="dataset_rev_3.csv",
-                    dataset_sha256=dataset_sha256,
-                    suite_name="=FormulaTimeoutSuite",
+            srun_l3 = db.scalar(
+                select(ExperimentSnapshotRun).where(
+                    ExperimentSnapshotRun.snapshot_id == snap2_uuid
+                )
+            )
+            assert srun_l3 is not None
+            job_l3 = GenerationJob(
+                id=uuid.uuid4(),
+                project_id=project_uuid,
+                snapshot_id=snap2_uuid,
+                request_id="req-s7-caution-l3",
+                status="COMPLETED",
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(job_l3)
+            db.flush()
+            db.add(
+                GenerationRun(
+                    id=caution_run_id,
+                    job_id=job_l3.id,
+                    project_id=project_uuid,
+                    snapshot_id=snap2_uuid,
+                    snapshot_run_id=srun_l3.id,
+                    ordinal=1,
                     function_name="clamp",
                     provider="gemini",
                     model="gemini-2.5-flash",
                     strategy="L3",
-                    prompt_version=1,
-                    prompt_sha256="3" * 64,
                     repeat_index=1,
+                    status="COMPLETED",
+                    attempt_count=1,
+                    generated_code=caution_code,
+                    parsed_code=caution_code,
+                    artifact_sha256=caution_art_sha,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            db.flush()
+            db.add(
+                Execution(
+                    id=caution_exec_id,
+                    project_id=project_uuid,
+                    generation_run_id=caution_run_id,
+                    suite_name="=FormulaTimeoutSuite",
+                    source_sha256=source_sha256,
+                    artifact_sha256=caution_art_sha,
                     status="TIMEOUT",
                     duration_ms=30000,
                     total_cases=1,
-                    completed_cases=1,
                     passed_cases=0,
                     failed_cases=0,
                     timeout_cases=1,
-                    syntax_validity_state="TIMEOUT",
-                    line_coverage_state="TIMEOUT",
-                    mutation_score_state="TIMEOUT",
-                    assertion_quality_state="TIMEOUT",
-                ),
+                    measurement_evidence={
+                        "verified": True,
+                        "source_sha256": source_sha256,
+                        "artifact_sha256": caution_art_sha,
+                        "runner": {
+                            "status": "TIMEOUT",
+                            "duration_ms": 30000,
+                            "error_message": "Runner timed out",
+                        },
+                        "collection": {
+                            "status": "TIMEOUT",
+                            "collection_passed": False,
+                            "error_message": "Collection timed out",
+                        },
+                        "runtime": {
+                            "status": "TIMEOUT",
+                            "passed": 0,
+                            "failed": 0,
+                            "error": 0,
+                            "timeout": 1,
+                            "error_message": "Runtime timed out",
+                        },
+                        "coverage": {
+                            "runner_status": "TIMEOUT",
+                            "error_message": "Coverage timed out",
+                        },
+                    },
+                    created_at=now,
+                    updated_at=now,
+                    completed_at=now,
+                )
             )
-            caution_run_id = caution_run.id
+            db.commit()
+
+        assert (
+            api.client.post(
+                f"/api/v1/projects/{project_id}/evaluations/runs/{caution_run_id}/evaluate",
+                headers=owner_hdr,
+                json={"execution_id": str(caution_exec_id)},
+            ).status_code
+            == 200
+        )
 
         sum_caution = api.client.get(
             f"/api/v1/projects/{project_id}/reports/summary",
@@ -684,7 +980,7 @@ class TestEndToEndReleaseRegressionS1ToS7:
         assert runs_csv_rows["L2"]["line_coverage"] == "80.0"
         assert runs_csv_rows["L2"]["mutation_score"] == "50.0"
         assert runs_csv_rows["L3"]["line_coverage"] == "TIMEOUT"
-        assert runs_csv_rows["L3"]["suite_name"] == "'=FormulaTimeoutSuite"
+        assert runs_csv_rows["L3"]["suite_name"] == "'=FormulaTimeoutSuite #2"
         assert runs_csv_rows["L4"]["line_coverage"] == "FAILED"
         assert runs_csv_rows["L4"]["suite_name"] == "'+DivergentFailedSuite"
 
@@ -696,9 +992,10 @@ class TestEndToEndReleaseRegressionS1ToS7:
         comp_csv_rows = {
             r["strategy"]: r for r in csv.DictReader(io.StringIO(comp_csv_res.text))
         }
-        assert comp_csv_rows["L1"]["avg_coverage"] == "0.0"
-        assert comp_csv_rows["L1"]["avg_mutation_score"] == "N/A"
+        # Unified strategy comparison refuses pooling across INCOMPARABLE cohorts
         assert comp_csv_rows["L1"]["comparability_status"] == "INCOMPARABLE"
+        assert comp_csv_rows["L1"]["avg_coverage"] == ""
+        assert comp_csv_rows["L1"]["avg_mutation_score"] == ""
 
         # Delete the divergent and timeout runs -> returns to COMPATIBLE
         assert (
@@ -750,7 +1047,7 @@ class TestEndToEndReleaseRegressionS1ToS7:
         assert restored_info["restored_datasets"] == 1
         assert restored_info["restored_prompts"] == 6
         assert restored_info["restored_experiments"] == 1
-        assert restored_info["restored_snapshots"] == 1
+        assert restored_info["restored_snapshots"] == 2
 
         restored_integ = api.client.get(
             f"/api/v1/projects/{restored_project_id}/audit/integrity",
@@ -758,6 +1055,31 @@ class TestEndToEndReleaseRegressionS1ToS7:
         )
         assert restored_integ.status_code == 200
         assert restored_integ.json()["ok"] is True
+
+        # UC-13 cascade delete on L1 run removes GenerationRun, Execution, MetricRecord,
+        # AssertionReview, and enqueues durable ArtifactCleanupOutbox entry
+        uc13_del = api.client.delete(
+            f"/api/v1/projects/{project_id}/reports/runs/{run_l1_id}",
+            headers=owner_hdr,
+        )
+        assert uc13_del.status_code == 200
+        assert uc13_del.json()["total_runs"] == 1
+        with Session(engine) as db:
+            l1_uuid = uuid.UUID(run_l1_id)
+            assert db.get(GenerationRun, l1_uuid) is None
+            assert db.get(Execution, exec_l1_id) is None
+            assert (
+                db.scalar(select(MetricRecord).where(MetricRecord.run_id == l1_uuid))
+                is None
+            )
+            assert (
+                db.scalar(select(AssertionReview).where(AssertionReview.run_id == l1_uuid))
+                is None
+            )
+            outbox_row = db.scalar(
+                select(ArtifactCleanupOutbox).where(ArtifactCleanupOutbox.run_id == l1_uuid)
+            )
+            assert outbox_row is not None and outbox_row.relpath.endswith(f"{run_l1_id}.py")
 
         # Verify audit trail events recorded across S1-S7 actions
         audit_res = api.client.get("/api/v1/audit-events", headers=owner_hdr)
@@ -821,6 +1143,39 @@ class TestMetricStateAndZeroVsNaRegression:
         )
         _finalize_l1_to_l5_prompts(api, hdr, project_id)
 
+        ds_res = api.client.post(
+            f"/api/v1/projects/{project_id}/datasets",
+            headers=hdr,
+            json={
+                "rows": [
+                    {
+                        "row_number": 2,
+                        "task_id": "T-Z1",
+                        "function_name": "clamp",
+                        "input_data": "[15, 0, 10]",
+                        "expected_output": "10",
+                    }
+                ]
+            },
+        )
+        assert ds_res.status_code == 201
+        ds_id = ds_res.json()["dataset_id"]
+        assert (
+            api.client.post(
+                f"/api/v1/projects/{project_id}/datasets/{ds_id}/reference",
+                headers=hdr,
+                json={"source_id": source_id, "revision": 1},
+            ).status_code
+            == 200
+        )
+        ds_sel = api.client.post(
+            f"/api/v1/projects/{project_id}/datasets/{ds_id}/selection",
+            headers=hdr,
+            json={"row_numbers": [2]},
+        )
+        assert ds_sel.status_code == 200
+        ds_rev = ds_sel.json()["revision"]
+
         exp_res = api.client.post(
             f"/api/v1/projects/{project_id}/experiments",
             headers=hdr,
@@ -830,8 +1185,11 @@ class TestMetricStateAndZeroVsNaRegression:
                     "source_id": source_id,
                     "source_revision": 1,
                     "function_names": ["clamp"],
+                    "dataset_id": ds_id,
+                    "dataset_revision": ds_rev,
+                    "selected_rows": [2],
                     "models": [{"provider": "groq", "model": "llama-3.3-70b-versatile"}],
-                    "strategies": ["L1", "L2"],
+                    "strategies": ["L1", "L2", "L3"],
                     "repeats": 1,
                 },
             },
@@ -844,9 +1202,9 @@ class TestMetricStateAndZeroVsNaRegression:
         )
         assert snap_res.status_code == 201
         snapshot_id = snap_res.json()["id"]
-        snapshot_sha256 = snap_res.json()["snapshot_sha256"]
+        snapshot_uuid = uuid.UUID(snapshot_id)
 
-        # 1. Before any runs are evaluated, snapshot generation-success is N/A (not 0.0)
+        # 1. Before any runs are dispatched/evaluated, snapshot generation-success is N/A (not 0.0)
         gs_initial = api.client.post(
             f"/api/v1/projects/{project_id}/evaluations/snapshots/{snapshot_id}/generation-success",
             headers=hdr,
@@ -855,173 +1213,314 @@ class TestMetricStateAndZeroVsNaRegression:
         assert gs_initial.json()["metric"]["state"] == "N/A"
         assert gs_initial.json()["metric"]["numeric_value"] is None
 
-        # 2. Evaluate a COMPLETED run with only trivial assertion -> assertion_quality = 0.0 (MEASURED),
-        #    while coverage & mutation without runtime trace are N/A (None)
+        # Seed real persisted GenerationRun + GenerationAttempt rows for L1, L2, L3,
+        # plus internal Execution.measurement_evidence:
+        # - L1: COMPLETED with 0.0% runtime pass rate, 0.0% line/branch coverage, N/A mutation
+        # - L2: runner FAILED across collection/runtime/coverage/mutation
+        # - L3: runner TIMEOUT across collection/runtime/coverage/mutation
+        now = utcnow()
+        trivial_code = "def test_trivial_only():\n    assert True\n"
+        trivial_sha = hashlib.sha256(trivial_code.encode("utf-8")).hexdigest()
         run_zero_id = uuid.uuid4()
+        run_failed_id = uuid.uuid4()
+        run_timeout_id = uuid.uuid4()
+        exec_zero_id = uuid.uuid4()
+        exec_failed_id = uuid.uuid4()
+        exec_timeout_id = uuid.uuid4()
+
+        with Session(engine) as db:
+            sruns = {
+                sr.strategy: sr
+                for sr in db.scalars(
+                    select(ExperimentSnapshotRun).where(
+                        ExperimentSnapshotRun.snapshot_id == snapshot_uuid
+                    )
+                )
+            }
+            job = GenerationJob(
+                id=uuid.uuid4(),
+                project_id=project_uuid,
+                snapshot_id=snapshot_uuid,
+                request_id="req-zero-vs-na",
+                status="COMPLETED",
+                created_at=now,
+                updated_at=now,
+            )
+            db.add(job)
+            db.flush()
+
+            for rid, strat, ordinal in (
+                (run_zero_id, "L1", 1),
+                (run_failed_id, "L2", 2),
+                (run_timeout_id, "L3", 3),
+            ):
+                db.add(
+                    GenerationRun(
+                        id=rid,
+                        job_id=job.id,
+                        project_id=project_uuid,
+                        snapshot_id=snapshot_uuid,
+                        snapshot_run_id=sruns[strat].id,
+                        ordinal=ordinal,
+                        function_name="clamp",
+                        provider="groq",
+                        model="llama-3.3-70b-versatile",
+                        strategy=strat,
+                        repeat_index=1,
+                        status="COMPLETED",
+                        attempt_count=1,
+                        generated_code=trivial_code,
+                        parsed_code=trivial_code,
+                        artifact_sha256=trivial_sha,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+                db.flush()
+                db.add(
+                    GenerationAttempt(
+                        id=uuid.uuid4(),
+                        run_id=rid,
+                        attempt_no=1,
+                        dispatch_state="SENT",
+                        created_at=now,
+                        dispatched_at=now,
+                        response_received_at=now,
+                        finished_at=now,
+                        artifact_sha256=trivial_sha,
+                    )
+                )
+
+            db.add_all(
+                [
+                    Execution(
+                        id=exec_zero_id,
+                        project_id=project_uuid,
+                        generation_run_id=run_zero_id,
+                        suite_name="ZeroMeasuredSuite",
+                        source_sha256=source_sha256,
+                        artifact_sha256=trivial_sha,
+                        status="COMPLETED",
+                        duration_ms=100,
+                        total_cases=2,
+                        passed_cases=0,
+                        failed_cases=2,
+                        measurement_evidence={
+                            "verified": True,
+                            "source_sha256": source_sha256,
+                            "artifact_sha256": trivial_sha,
+                            "runner": {"status": "COMPLETED", "duration_ms": 100, "exit_code": 1},
+                            "collection": {
+                                "status": "COMPLETED",
+                                "collection_passed": True,
+                                "collected_count": 1,
+                            },
+                            "runtime": {
+                                "status": "COMPLETED",
+                                "passed": 0,
+                                "failed": 2,
+                                "error": 0,
+                                "skipped": 0,
+                                "timeout": 0,
+                            },
+                            "coverage": {
+                                "runner_status": "COMPLETED",
+                                "trace": {
+                                    "covered_lines": 0,
+                                    "total_lines": 10,
+                                    "covered_ranges": [],
+                                    "missed_ranges": ["L1-L10"],
+                                    "covered_branches": 0,
+                                    "total_branches": 2,
+                                    "missing_arcs": ["L3->L4", "L3->L5"],
+                                },
+                            },
+                        },
+                        created_at=now,
+                        updated_at=now,
+                        completed_at=now,
+                    ),
+                    Execution(
+                        id=exec_failed_id,
+                        project_id=project_uuid,
+                        generation_run_id=run_failed_id,
+                        suite_name="FailedStateSuite",
+                        source_sha256=source_sha256,
+                        artifact_sha256=trivial_sha,
+                        status="FAILED",
+                        duration_ms=50,
+                        total_cases=2,
+                        passed_cases=0,
+                        failed_cases=2,
+                        measurement_evidence={
+                            "verified": True,
+                            "source_sha256": source_sha256,
+                            "artifact_sha256": trivial_sha,
+                            "runner": {
+                                "status": "FAILED",
+                                "duration_ms": 50,
+                                "error_message": "Runner crashed",
+                            },
+                            "collection": {
+                                "status": "FAILED",
+                                "collection_passed": False,
+                                "error_message": "Collection runner crashed",
+                            },
+                            "runtime": {
+                                "status": "FAILED",
+                                "passed": 0,
+                                "failed": 0,
+                                "error": 0,
+                                "error_message": "Runtime runner crashed",
+                            },
+                            "coverage": {
+                                "runner_status": "FAILED",
+                                "error_message": "Coverage runner crashed",
+                            },
+                            "mutation": {
+                                "runner_status": "FAILED",
+                                "baseline_passed": False,
+                                "error_message": "Mutation runner crashed",
+                                "mutants": [],
+                            },
+                        },
+                        created_at=now,
+                        updated_at=now,
+                        completed_at=now,
+                    ),
+                    Execution(
+                        id=exec_timeout_id,
+                        project_id=project_uuid,
+                        generation_run_id=run_timeout_id,
+                        suite_name="TimeoutStateSuite",
+                        source_sha256=source_sha256,
+                        artifact_sha256=trivial_sha,
+                        status="TIMEOUT",
+                        duration_ms=30000,
+                        total_cases=2,
+                        passed_cases=0,
+                        failed_cases=0,
+                        timeout_cases=2,
+                        measurement_evidence={
+                            "verified": True,
+                            "source_sha256": source_sha256,
+                            "artifact_sha256": trivial_sha,
+                            "runner": {
+                                "status": "TIMEOUT",
+                                "duration_ms": 30000,
+                                "error_message": "Runner timed out after 30s",
+                            },
+                            "collection": {
+                                "status": "TIMEOUT",
+                                "collection_passed": False,
+                                "error_message": "Collection timed out",
+                            },
+                            "runtime": {
+                                "status": "TIMEOUT",
+                                "passed": 0,
+                                "failed": 0,
+                                "error": 0,
+                                "timeout": 2,
+                                "error_message": "Runtime timed out",
+                            },
+                            "coverage": {
+                                "runner_status": "TIMEOUT",
+                                "error_message": "Coverage timed out",
+                            },
+                            "mutation": {
+                                "runner_status": "TIMEOUT",
+                                "baseline_passed": False,
+                                "error_message": "Mutation timed out",
+                                "mutants": [],
+                            },
+                        },
+                        created_at=now,
+                        updated_at=now,
+                        completed_at=now,
+                    ),
+                ]
+            )
+            db.commit()
+
+        # 2. Label AST-01 as TRIVIAL via rubric review -> assertion_quality = 0.0 (MEASURED),
+        #    and evaluate L1 linked to verified 0.0% execution evidence (mutation_score = N/A)
+        rev_zero = api.client.put(
+            f"/api/v1/projects/{project_id}/evaluations/runs/{run_zero_id}/assertion-reviews",
+            headers=hdr,
+            json={"reviews": [{"assertion_id": "AST-01", "rubric_label": "TRIVIAL"}]},
+        )
+        assert rev_zero.status_code == 200
+
         eval_trivial = api.client.post(
             f"/api/v1/projects/{project_id}/evaluations/runs/{run_zero_id}/evaluate",
             headers=hdr,
-            json={
-                "run_status": "COMPLETED",
-                "snapshot_id": snapshot_id,
-                "target_function": "clamp",
-                "generated_code": "def test_trivial_only():\n    assert True\n",
-                "coverage_trace": {
-                    "covered_lines": 0,
-                    "total_lines": 10,
-                    "covered_ranges": [],
-                    "missed_ranges": ["L1-L10"],
-                },
-            },
+            json={"execution_id": str(exec_zero_id)},
         )
         assert eval_trivial.status_code == 200
         m_zero = {m["metric_name"]: m for m in eval_trivial.json()["metric_records"]}
+        assert len(m_zero) == 10
+        assert m_zero["structural_validity"]["numeric_value"] == 100.0
+        assert m_zero["syntax_validity"]["numeric_value"] == 100.0
+        assert m_zero["pytest_collection"]["numeric_value"] == 100.0
+        assert m_zero["runtime_pass_rate"]["state"] == "MEASURED"
+        assert m_zero["runtime_pass_rate"]["numeric_value"] == 0.0
         assert m_zero["assertion_quality"]["state"] == "MEASURED"
         assert m_zero["assertion_quality"]["numeric_value"] == 0.0
         assert isinstance(m_zero["assertion_quality"]["numeric_value"], float)
         assert not isinstance(m_zero["assertion_quality"]["numeric_value"], bool)
         assert m_zero["line_coverage"]["state"] == "MEASURED"
         assert m_zero["line_coverage"]["numeric_value"] == 0.0
+        assert m_zero["branch_coverage"]["state"] == "MEASURED"
+        assert m_zero["branch_coverage"]["numeric_value"] == 0.0
         assert m_zero["mutation_score"]["state"] == "N/A"
         assert m_zero["mutation_score"]["numeric_value"] is None
+        assert m_zero["execution_duration"]["numeric_value"] == 0.1
+        assert m_zero["generation_success_rate"]["numeric_value"] == 100.0
 
-        # 3. Evaluate a FAILED run -> all 4 metrics have state="FAILED" and numeric_value=None
-        run_failed_id = uuid.uuid4()
+        # 3. Evaluate L2 linked to FAILED runner execution -> all 6 runtime metrics have state="FAILED"
         eval_failed = api.client.post(
             f"/api/v1/projects/{project_id}/evaluations/runs/{run_failed_id}/evaluate",
             headers=hdr,
-            json={
-                "run_status": "FAILED",
-                "snapshot_id": snapshot_id,
-                "failure_reason": "Provider 502 upstream failure",
-            },
+            json={"execution_id": str(exec_failed_id)},
         )
         assert eval_failed.status_code == 200
-        for m in eval_failed.json()["metric_records"]:
-            assert m["state"] == "FAILED"
-            assert m["numeric_value"] is None
+        m_failed = {m["metric_name"]: m for m in eval_failed.json()["metric_records"]}
+        assert len(m_failed) == 10
+        for runtime_name in (
+            "pytest_collection",
+            "runtime_pass_rate",
+            "line_coverage",
+            "branch_coverage",
+            "mutation_score",
+            "execution_duration",
+        ):
+            assert m_failed[runtime_name]["state"] == "FAILED"
+            assert m_failed[runtime_name]["numeric_value"] is None
 
-        # 4. Evaluate a TIMEOUT run -> all 4 metrics have state="TIMEOUT" and numeric_value=None
-        run_timeout_id = uuid.uuid4()
+        # 4. Evaluate L3 linked to TIMEOUT runner execution -> collection/coverage/mutation/duration
+        #    are TIMEOUT, while runtime_pass_rate excludes Timeout cases -> denominator 0 -> N/A
         eval_timeout = api.client.post(
             f"/api/v1/projects/{project_id}/evaluations/runs/{run_timeout_id}/evaluate",
             headers=hdr,
-            json={
-                "run_status": "TIMEOUT",
-                "snapshot_id": snapshot_id,
-                "failure_reason": "Provider timed out after 30s",
-            },
+            json={"execution_id": str(exec_timeout_id)},
         )
         assert eval_timeout.status_code == 200
-        for m in eval_timeout.json()["metric_records"]:
-            assert m["state"] == "TIMEOUT"
-            assert m["numeric_value"] is None
+        m_timeout = {m["metric_name"]: m for m in eval_timeout.json()["metric_records"]}
+        assert len(m_timeout) == 10
+        assert m_timeout["runtime_pass_rate"]["state"] == "N/A"
+        assert m_timeout["runtime_pass_rate"]["numeric_value"] is None
+        for runtime_name in (
+            "pytest_collection",
+            "line_coverage",
+            "branch_coverage",
+            "mutation_score",
+            "execution_duration",
+        ):
+            assert m_timeout[runtime_name]["state"] == "TIMEOUT"
+            assert m_timeout[runtime_name]["numeric_value"] is None
 
-        # 5. Record L1 (0.0 coverage, 0.0 assertion_quality, N/A mutation),
-        #    L2 (FAILED), and L3 (TIMEOUT) in ReportingService and verify JSON + CSV
-        with Session(engine) as db:
-            owner_uuid = uuid.UUID(
-                str(
-                    db.scalar(
-                        text("SELECT owner_id FROM projects WHERE id = :pid"),
-                        {"pid": project_uuid.hex},
-                    )
-                )
-            )
-            rep_svc = ReportingService(db, artifact_dir=str(artifact_dir))
-            rep_svc.record_run_result(
-                owner_uuid,
-                project_uuid,
-                ReportRunCreateInput(
-                    id=run_zero_id,
-                    snapshot_id=uuid.UUID(snapshot_id),
-                    snapshot_sha256=snapshot_sha256,
-                    source_sha256=source_sha256,
-                    suite_name="ZeroMeasuredSuite",
-                    function_name="clamp",
-                    provider="groq",
-                    model="llama-3.3-70b-versatile",
-                    strategy="L1",
-                    prompt_version=1,
-                    prompt_sha256="1" * 64,
-                    repeat_index=1,
-                    status="COMPLETED",
-                    duration_ms=100,
-                    total_cases=2,
-                    completed_cases=2,
-                    passed_cases=0,
-                    failed_cases=2,
-                    timeout_cases=0,
-                    syntax_validity_state="MEASURED",
-                    syntax_validity_value=100.0,
-                    line_coverage_state="MEASURED",
-                    line_coverage_value=0.0,
-                    mutation_score_state="N/A",
-                    mutation_score_value=None,
-                    assertion_quality_state="MEASURED",
-                    assertion_quality_value=0.0,
-                ),
-            )
-            rep_svc.record_run_result(
-                owner_uuid,
-                project_uuid,
-                ReportRunCreateInput(
-                    id=run_failed_id,
-                    snapshot_id=uuid.UUID(snapshot_id),
-                    snapshot_sha256=snapshot_sha256,
-                    source_sha256=source_sha256,
-                    suite_name="FailedStateSuite",
-                    function_name="clamp",
-                    provider="groq",
-                    model="llama-3.3-70b-versatile",
-                    strategy="L2",
-                    prompt_version=1,
-                    prompt_sha256="2" * 64,
-                    repeat_index=1,
-                    status="FAILED",
-                    duration_ms=50,
-                    total_cases=2,
-                    completed_cases=0,
-                    passed_cases=0,
-                    failed_cases=2,
-                    timeout_cases=0,
-                    syntax_validity_state="FAILED",
-                    line_coverage_state="FAILED",
-                    mutation_score_state="FAILED",
-                    assertion_quality_state="FAILED",
-                ),
-            )
-            rep_svc.record_run_result(
-                owner_uuid,
-                project_uuid,
-                ReportRunCreateInput(
-                    id=run_timeout_id,
-                    snapshot_id=uuid.UUID(snapshot_id),
-                    snapshot_sha256=snapshot_sha256,
-                    source_sha256=source_sha256,
-                    suite_name="TimeoutStateSuite",
-                    function_name="clamp",
-                    provider="groq",
-                    model="llama-3.3-70b-versatile",
-                    strategy="L3",
-                    prompt_version=1,
-                    prompt_sha256="3" * 64,
-                    repeat_index=1,
-                    status="TIMEOUT",
-                    duration_ms=30000,
-                    total_cases=2,
-                    completed_cases=0,
-                    passed_cases=0,
-                    failed_cases=0,
-                    timeout_cases=2,
-                    syntax_validity_state="TIMEOUT",
-                    line_coverage_state="TIMEOUT",
-                    mutation_score_state="TIMEOUT",
-                    assertion_quality_state="TIMEOUT",
-                ),
-            )
-
-        # Summary JSON preserves 0.0 average coverage & 0.0 assertion quality, while mutation is N/A
+        # Summary JSON preserves 0.0 average coverage & 0.0 assertion quality, while
+        # unfiltered mutation surfaces FAILED and L1-filtered summary reports N/A
         summary_json = api.client.get(
             f"/api/v1/projects/{project_id}/reports/summary",
             headers=hdr,
@@ -1030,8 +1529,16 @@ class TestMetricStateAndZeroVsNaRegression:
         assert isinstance(summary_json["avg_coverage"], float)
         assert summary_json["avg_assertion_quality"] == 0.0
         assert isinstance(summary_json["avg_assertion_quality"], float)
-        assert summary_json["avg_mutation_score"] == "N/A"
+        assert summary_json["avg_mutation_score"] == "FAILED"
         assert summary_json["pass_rate"] == 0.0
+
+        summary_l1_json = api.client.get(
+            f"/api/v1/projects/{project_id}/reports/summary",
+            params={"strategy": "L1"},
+            headers=hdr,
+        ).json()
+        assert summary_l1_json["avg_coverage"] == 0.0
+        assert summary_l1_json["avg_mutation_score"] == "N/A"
 
         # Results JSON distinguishes 0.0, N/A, FAILED, TIMEOUT per run
         results_json = api.client.get(
@@ -1204,18 +1711,21 @@ class TestSecurityAndCrossTenantIsolationRegression:
         assert "[REDACTED]" in gen_dash.json()["runs"][0]["error"]["message"]
         assert "[REDACTED]" in gen_dash.json()["runs"][1]["error"]["message"]
 
-        # Evaluate a run under User A so evaluation endpoints have persisted state
-        eval_run_id = uuid.uuid4()
+        # Evaluate User A's persisted run without spoofed fields; spoofed fields return 422
+        eval_run_id = run_id
         assert (
             api.client.post(
                 f"/api/v1/projects/{project_id}/evaluations/runs/{eval_run_id}/evaluate",
                 headers=hdr_a,
-                json={
-                    "run_status": "COMPLETED",
-                    "snapshot_id": snapshot_id,
-                    "target_function": "clamp",
-                    "generated_code": "def test_c():\n    assert clamp(5, 0, 10) == 5\n",
-                },
+                json={"run_status": "COMPLETED", "generated_code": "def test_c(): assert True\n"},
+            ).status_code
+            == 422
+        )
+        assert (
+            api.client.post(
+                f"/api/v1/projects/{project_id}/evaluations/runs/{eval_run_id}/evaluate",
+                headers=hdr_a,
+                json={},
             ).status_code
             == 200
         )
@@ -1278,7 +1788,7 @@ class TestSecurityAndCrossTenantIsolationRegression:
             api.client.post(
                 f"/api/v1/projects/{project_id}/evaluations/runs/{eval_run_id}/evaluate",
                 headers=hdr_b,
-                json={"run_status": "COMPLETED", "generated_code": "def test_x(): assert True\n"},
+                json={},
             ).status_code
             == 404
         )

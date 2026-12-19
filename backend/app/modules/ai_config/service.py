@@ -66,7 +66,9 @@ class AIConfigService:
             updated_at=record.updated_at,
         )
 
-    def list_catalog(self, owner_id: uuid.UUID, project_id: uuid.UUID) -> list[ProviderCatalogEntry]:
+    def list_catalog(
+        self, owner_id: uuid.UUID, project_id: uuid.UUID
+    ) -> list[ProviderCatalogEntry]:
         self._require_project(owner_id, project_id)
         return [
             ProviderCatalogEntry(id=item.id, label=item.label, auth_scheme=item.auth_scheme)
@@ -97,6 +99,8 @@ class AIConfigService:
                 {"default_model": "Use model slug without slashes or colons"},
             )
         raw_secret = payload.api_key.get_secret_value().strip()
+        if raw_secret in model or not raw_secret.isascii() or not raw_secret.isprintable():
+            raise AppError(ErrorCode.INPUT_INVALID, "Invalid credential or model identifier")
         if len(raw_secret) < 8:
             raise AppError(
                 ErrorCode.INPUT_INVALID,
@@ -107,9 +111,8 @@ class AIConfigService:
         vault = self._require_vault()
         key_id, encrypted = vault.encrypt(raw_secret, aad=self._aad(project_id, provider))
         hint = mask_secret(raw_secret)
+        existing = self.repo.lock_credential(project_id, provider.value)
         now = utcnow()
-
-        existing = self.repo.get_by_provider(project_id, provider.value)
         if existing is None:
             record = ProviderCredential(
                 id=uuid.uuid4(),
@@ -134,9 +137,9 @@ class AIConfigService:
             record = existing
 
         self.audit.record(AuditAction.AI_CREDENTIAL_SAVED, owner_id)
+        result = self._to_output(record, vault)
         self.db.commit()
-        self.db.refresh(record)
-        return self._to_output(record, vault)
+        return result
 
     def rotate_encryption(
         self, owner_id: uuid.UUID, project_id: uuid.UUID, provider_raw: str
@@ -144,7 +147,7 @@ class AIConfigService:
         self._require_project(owner_id, project_id)
         provider = parse_provider_id(provider_raw)
         vault = self._require_vault()
-        record = self.repo.get_by_provider(project_id, provider.value)
+        record = self.repo.lock_credential(project_id, provider.value)
         if record is None:
             raise AppError(ErrorCode.NOT_FOUND, "Provider credential not found")
 
@@ -155,16 +158,16 @@ class AIConfigService:
         record.encrypted_secret = rewrapped
         record.updated_at = utcnow()
         self.audit.record(AuditAction.AI_CREDENTIAL_ROTATED, owner_id)
+        result = self._to_output(record, vault)
         self.db.commit()
-        self.db.refresh(record)
-        return self._to_output(record, vault)
+        return result
 
     def delete_credential(
         self, owner_id: uuid.UUID, project_id: uuid.UUID, provider_raw: str
     ) -> None:
         self._require_project(owner_id, project_id)
         provider = parse_provider_id(provider_raw)
-        record = self.repo.get_by_provider(project_id, provider.value)
+        record = self.repo.lock_credential(project_id, provider.value)
         if record is None:
             raise AppError(ErrorCode.NOT_FOUND, "Provider credential not found")
         self.repo.delete(record)
@@ -176,7 +179,9 @@ class AIConfigService:
     ) -> ProviderCredential:
         self._require_project(owner_id, project_id)
         provider = (
-            provider_raw if isinstance(provider_raw, ProviderId) else parse_provider_id(provider_raw)
+            provider_raw
+            if isinstance(provider_raw, ProviderId)
+            else parse_provider_id(provider_raw)
         )
         record = self.repo.get_by_provider(project_id, provider.value)
         if record is None:

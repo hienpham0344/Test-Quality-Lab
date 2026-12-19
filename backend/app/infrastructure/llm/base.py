@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from enum import StrEnum
 from typing import Any, Protocol
 
@@ -55,6 +57,7 @@ def validate_model_id(raw: str) -> str:
         not candidate
         or len(candidate) > 120
         or ".." in candidate
+        or redact_secrets(candidate) != candidate
         or not _MODEL_ID_RE.match(candidate)
     ):
         raise AppError(
@@ -96,6 +99,7 @@ class LLMRequest:
     user_prompt: str
     system_prompt: str | None = None
     parameters: GenerationParameters = field(default_factory=GenerationParameters)
+    target_function: str | None = None
 
 
 @dataclass(frozen=True)
@@ -125,13 +129,19 @@ class ProviderHTTPError(AppError):
 
 
 def parse_retry_after(raw: str | None) -> float | None:
-    """Seconds from a `Retry-After` header (delta-seconds form only); None when absent or invalid."""
+    """Accept delta seconds or an HTTP date, bounded to one day."""
     if raw is None:
         return None
     try:
         seconds = float(raw.strip())
     except ValueError:
-        return None
+        try:
+            date = parsedate_to_datetime(raw.strip())
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=UTC)
+            seconds = max(0.0, (date - datetime.now(UTC)).total_seconds())
+        except (TypeError, ValueError, OverflowError):
+            return None
     return seconds if 0 <= seconds <= 86_400 else None
 
 
@@ -170,7 +180,7 @@ def execute_json_post(
 
     latency_ms = max(0, int((time.perf_counter() - started) * 1000))
     if response.status_code >= 400:
-        safe_body = redact_secrets(response.text[:500], extra_secrets=[raw_secret])
+        safe_body = redact_secrets(response.text, extra_secrets=[raw_secret])[:500]
         raise ProviderHTTPError(
             f"{provider.value} returned HTTP {response.status_code}: {safe_body}",
             status_code=response.status_code,

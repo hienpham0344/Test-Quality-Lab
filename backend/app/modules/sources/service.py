@@ -4,11 +4,18 @@ import uuid
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
+from app.core.exceptions import AppError, ErrorCode
+from app.core.srs_contracts import PYTHON_SOURCE_MAX_BYTES, SourceOrigin
 from app.modules.sources.models import Source, SourceVersion
-from app.modules.sources.policy import inspect_python
+from app.modules.sources.policy import (
+    SourceInputError,
+    SourceSyntaxError,
+    SourceUnsupportedError,
+    inspect_python,
+)
 from app.modules.sources.repository import SourceRepository
 
-MAX_SOURCE_BYTES = 1024 * 1024
+MAX_SOURCE_BYTES = PYTHON_SOURCE_MAX_BYTES
 
 
 class SourceService:
@@ -18,17 +25,25 @@ class SourceService:
 
     @staticmethod
     def _validated(data: bytes) -> tuple[str, str]:
-        if not data or len(data) > MAX_SOURCE_BYTES:
-            raise ValueError(f"Source size must be 1 to {MAX_SOURCE_BYTES} bytes")
         try:
+            if not data or len(data) > MAX_SOURCE_BYTES:
+                raise SourceInputError(f"Source size must be 1 to {MAX_SOURCE_BYTES} bytes")
             code = data.decode("utf-8")
+            inspect_python(code)
         except UnicodeDecodeError as exc:
-            raise ValueError("Source must be UTF-8") from exc
-        inspect_python(code)
+            message = "Source must be UTF-8"
+            raise AppError(ErrorCode.INPUT_INVALID, message, {"code": message}) from exc
+        except SourceInputError as exc:
+            raise AppError(ErrorCode.INPUT_INVALID, str(exc), {"code": str(exc)}) from exc
+        except SourceSyntaxError as exc:
+            raise AppError(ErrorCode.SOURCE_SYNTAX, str(exc), {"code": str(exc)}) from exc
+        except SourceUnsupportedError as exc:
+            raise AppError(ErrorCode.SOURCE_UNSUPPORTED, str(exc), {"code": str(exc)}) from exc
         return code, hashlib.sha256(data).hexdigest()
 
     def create(
-        self, owner_id: uuid.UUID, project_id: uuid.UUID, data: bytes
+        self, owner_id: uuid.UUID, project_id: uuid.UUID, data: bytes,
+        *, origin: SourceOrigin = SourceOrigin.UNKNOWN,
     ) -> SourceVersion | None:
         if not self.repo.owned_project_exists(owner_id, project_id):
             return None
@@ -46,18 +61,18 @@ class SourceService:
             source_id=source.id,
             revision=1,
             sha256=digest,
+            origin=origin.value,
             byte_size=len(data),
             code=code,
             created_at=now,
         )
-        self.db.add(source)
-        self.db.flush()
-        self.db.add(version)
+        self.repo.add_source(source, version)
         self.db.commit()
         return version
 
     def add_version(
-        self, owner_id: uuid.UUID, project_id: uuid.UUID, source_id: uuid.UUID, data: bytes
+        self, owner_id: uuid.UUID, project_id: uuid.UUID, source_id: uuid.UUID, data: bytes,
+        *, origin: SourceOrigin = SourceOrigin.UNKNOWN,
     ) -> SourceVersion | None:
         source = self.repo.source(owner_id, project_id, source_id, lock=True)
         if source is None:
@@ -65,7 +80,7 @@ class SourceService:
         code, digest = self._validated(data)
         current = self.repo.version(source_id, source.current_revision)
         if current is None:
-            raise RuntimeError("Current source revision is missing")
+            raise AppError(ErrorCode.NOT_FOUND, "Source version not found")
         if current.sha256 == digest:
             return current
         now = utcnow()
@@ -76,11 +91,12 @@ class SourceService:
             source_id=source_id,
             revision=source.current_revision,
             sha256=digest,
+            origin=origin.value,
             byte_size=len(data),
             code=code,
             created_at=now,
         )
-        self.db.add(version)
+        self.repo.add_version(version)
         self.db.commit()
         return version
 

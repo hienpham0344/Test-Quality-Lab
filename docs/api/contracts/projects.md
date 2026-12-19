@@ -31,7 +31,7 @@ Base URL: `/api/v1/projects` · Machine-readable schema: `GET /openapi.json` · 
 
 | Field | Rule | Source |
 |---|---|---|
-| `name` | required; trimmed; `1..120` characters after trimming | SRS Bảng 6 |
+| `name` | required; trimmed; `1..120` Unicode code points (`len(str)` in Python / `Array.from(value).length` in JS) after trimming | SRS Bảng 3-A |
 | `description` | optional; `null` allowed; `<= 2000` characters | implementation limit (SRS sets none) |
 | `q` (list search) | optional; trimmed; `<= 120` characters; blank = no filter | #81 |
 

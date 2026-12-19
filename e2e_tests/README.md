@@ -1,6 +1,6 @@
 # Test Quality Lab — Opaque-Box E2E Suite
 
-Self-contained opaque-box E2E test suite running against an isolated Docker Compose stack (`compose.yaml` + `e2e_tests/compose.e2e.yaml`), `mock_llm`, Mailpit, Celery `worker`/`beat`, and headless Chromium (`@playwright/test`).
+Self-contained opaque-box E2E test suite running against an isolated Docker Compose stack (`compose.yaml` + `e2e_tests/compose.e2e.yaml`), `mock_llm`, Mailpit, Celery `worker`/`beat`, and headless Chromium (`@playwright/test`). Untrusted Python execution stays strictly disabled (`SANDBOX_DISABLED` -> `BLOCKED`), user-custom prompts supply validated `output_schema` / `schema_version` (`TBD-04` official templates unbundled), and public evaluation calls follow the strict SRS v1.2 anti-spoofing contract (`extra="forbid"`).
 
 ## Prerequisites
 

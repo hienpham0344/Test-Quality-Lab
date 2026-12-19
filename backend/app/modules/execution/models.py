@@ -7,7 +7,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, Uuid
+from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, Integer, String, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.infrastructure.database.base import Base
@@ -28,20 +28,38 @@ class ExecutionStatus(StrEnum):
 CANCELLABLE_STATUSES = (ExecutionStatus.QUEUED, ExecutionStatus.PENDING, ExecutionStatus.RUNNING)
 STARTED_STATUSES = (ExecutionStatus.PENDING, ExecutionStatus.RUNNING, ExecutionStatus.CANCELLING)
 TERMINAL_STATUSES = (
-    ExecutionStatus.CANCELLED, ExecutionStatus.COMPLETED, ExecutionStatus.FAILED,
-    ExecutionStatus.TIMEOUT, ExecutionStatus.BLOCKED,
+    ExecutionStatus.CANCELLED,
+    ExecutionStatus.COMPLETED,
+    ExecutionStatus.FAILED,
+    ExecutionStatus.TIMEOUT,
+    ExecutionStatus.BLOCKED,
 )
 
 
 class Execution(Base):
     __tablename__ = "executions"
+    __table_args__ = (
+        CheckConstraint("duration_ms IS NULL OR duration_ms >= 0", name="ck_executions_duration"),
+        CheckConstraint("total_cases >= 0", name="ck_executions_total"),
+        CheckConstraint("passed_cases >= 0", name="ck_executions_passed"),
+        CheckConstraint("failed_cases >= 0", name="ck_executions_failed"),
+        CheckConstraint("error_cases >= 0", name="ck_executions_error"),
+        CheckConstraint("skipped_cases >= 0", name="ck_executions_skipped"),
+        CheckConstraint("timeout_cases >= 0", name="ck_executions_timeout"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
     generation_run_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("generation_runs.id", ondelete="SET NULL"), nullable=True, index=True
+        Uuid(as_uuid=True),
+        ForeignKey("generation_runs.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
     )
     suite_name: Mapped[str] = mapped_column(String(200), nullable=False)
     source_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
@@ -62,6 +80,7 @@ class Execution(Base):
     timeout_cases: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     cases: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     logs: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    measurement_evidence: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
     oracle: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     sandbox_policy: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     error_info: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)

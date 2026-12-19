@@ -1203,7 +1203,7 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
       expect(container.textContent).toContain('82.5%')
       expect(container.textContent).toContain('0.0%')
       expect(container.textContent).toContain('90.0%')
-      expect(container.textContent).toContain('PASSED')
+      expect(container.textContent).toContain('100.0%')
       expect(container.textContent).toContain('abc123sha')
     })
   })

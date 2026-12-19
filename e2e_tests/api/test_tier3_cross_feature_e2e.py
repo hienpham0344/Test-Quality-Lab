@@ -632,19 +632,11 @@ def test_t3_fe05_fe06_older_run_selection_and_multi_execution_evaluation_isolati
     assert unscoped["evaluation_scope"] == "run"
     assert unscoped["execution_id"] is None
 
-    # Scoped evaluation isolates exec_a from exec_b
+    # Scoped evaluation isolates exec_a from exec_b without spoofed runtime fields
     scoped = client.evaluate_run(
         project_id,
         run_old["id"],
-        {
-            "execution_id": exec_a["id"],
-            "coverage_trace": {
-                "covered_lines": 1,
-                "total_lines": 2,
-                "runner_status": "COMPLETED",
-                "verified": True,
-            },
-        },
+        {"execution_id": exec_a["id"]},
     )
     assert scoped["evaluation_scope"] == "execution"
     assert scoped["execution_id"] == exec_a["id"]
@@ -743,17 +735,19 @@ def test_t3_fe05_fe02_post_freeze_revision_drift_frozen_default_vs_override_inco
     assert default_exec["source_sha256"] == snap_a["source_sha256"]
     assert default_exec["dataset_sha256"] == snap_a["dataset_sha256"]
 
-    # Explicit override resolves current revision hashes
-    override_exec = client.trigger_execution_and_wait(
-        project_id,
-        generation_run_id=run_a["id"],
-        suite_name="Explicit Override Rev2",
-        source_id=src_v1["source_id"],
-        dataset_id=ds_v1["dataset_id"],
+    # Explicit source/dataset override on frozen snapshot run is rejected (409 SNAPSHOT_IMMUTABLE)
+    override_resp = client.request(
+        "POST",
+        f"/api/v1/projects/{project_id}/executions",
+        json={
+            "generation_run_id": run_a["id"],
+            "suite_name": "Explicit Override Rev2",
+            "source_id": src_v1["source_id"],
+            "dataset_id": ds_v1["dataset_id"],
+        },
+        expected_status=409,
     )
-    assert override_exec["source_sha256"] == src_v2["sha256"]
-    assert override_exec["source_sha256"] != snap_a["source_sha256"]
-    assert override_exec["dataset_sha256"] == ds_v2["sha256"]
+    assert override_resp.json()["detail"]["code"] == "SNAPSHOT_IMMUTABLE"
 
     # Snapshot B on drifted rev 2 -> cross-snapshot strategy summary is INCOMPARABLE
     _, snap_b = client.create_experiment_and_freeze(
@@ -795,91 +789,45 @@ def test_t3_fe06_fe02_fe03_metric_states_zero_na_failed_timeout_propagate_to_rep
     snapshot = seeded["snapshot"]
     by_strat = {r["strategy"]: r for r in seeded["runs"]}
 
-    # L1: numeric 0.0 line_coverage & 0.0 mutation_score
-    client.evaluate_run(
+    # L1: numeric 0.0 assertion_quality via legitimate TRIVIAL rubric review
+    eval_l1_init = client.evaluate_run(project_id, by_strat["L1"]["id"], {})
+    l1_aids = [a["id"] for a in eval_l1_init["assertion_details"]["assertions"]]
+    client.upsert_assertion_reviews(
         project_id,
         by_strat["L1"]["id"],
-        {
-            "coverage_trace": {
-                "covered_lines": 0,
-                "total_lines": 4,
-                "runner_status": "COMPLETED",
-                "verified": True,
-            },
-            "mutation_report": {
-                "runner_status": "COMPLETED",
-                "verified": True,
-                "mutants": [
-                    {
-                        "line": 2,
-                        "original": "a + b",
-                        "mutated": "a - b",
-                        "status": "SURVIVED",
-                    }
-                ],
-            },
-        },
+        [{"assertion_id": aid, "rubric_label": "TRIVIAL"} for aid in l1_aids],
     )
-    # L2: N/A coverage & mutation
+    client.evaluate_run(project_id, by_strat["L1"]["id"], {})
+
+    # L2, L3, L4: unreviewed assertion_quality & SANDBOX_DISABLED runtime metrics stay N/A
     client.evaluate_run(project_id, by_strat["L2"]["id"], {})
-    # L3: FAILED coverage
-    client.evaluate_run(
-        project_id,
-        by_strat["L3"]["id"],
-        {
-            "coverage_trace": {
-                "covered_lines": 0,
-                "total_lines": 0,
-                "runner_status": "FAILED",
-                "error_message": "coverage runner crashed",
-                "verified": True,
-            }
-        },
-    )
-    # L4: TIMEOUT coverage
-    client.evaluate_run(
-        project_id,
-        by_strat["L4"]["id"],
-        {
-            "coverage_trace": {
-                "covered_lines": 0,
-                "total_lines": 0,
-                "runner_status": "TIMEOUT",
-                "error_message": "coverage runner timed out",
-                "verified": True,
-            }
-        },
-    )
+    client.evaluate_run(project_id, by_strat["L3"]["id"], {})
+    client.evaluate_run(project_id, by_strat["L4"]["id"], {})
 
     results = client.get_report_results(project_id)
     res_by_strat = {r["strategy"]: r for r in results["runs"]}
-    assert res_by_strat["L1"]["metrics"]["line_coverage"] == 0.0
-    assert isinstance(res_by_strat["L1"]["metrics"]["line_coverage"], float)
-    assert res_by_strat["L1"]["metrics"]["mutation_score"] == 0.0
+    assert res_by_strat["L1"]["metrics"]["assertion_quality"] == 0.0
+    assert isinstance(res_by_strat["L1"]["metrics"]["assertion_quality"], float)
+    assert res_by_strat["L1"]["metrics"]["line_coverage"] == "N/A"
+    assert res_by_strat["L2"]["metrics"]["assertion_quality"] == "N/A"
     assert res_by_strat["L2"]["metrics"]["line_coverage"] == "N/A"
-    assert res_by_strat["L3"]["metrics"]["line_coverage"] == "FAILED"
-    assert res_by_strat["L4"]["metrics"]["line_coverage"] == "TIMEOUT"
 
     summary = client.get_strategy_summary(project_id, snapshot_id=snapshot["id"])
     strat_cells = {
         s["strategy"]: {c["metric"]: c for c in s["metrics"]}
         for s in summary["groups"][0]["strategies"]
     }
-    assert strat_cells["L1"]["line_coverage"]["valid_samples"] == 1
-    assert strat_cells["L1"]["line_coverage"]["mean"] == 0.0
-    assert strat_cells["L1"]["mutation_score"]["valid_samples"] == 1
-    assert strat_cells["L1"]["mutation_score"]["mean"] == 0.0
-    assert strat_cells["L2"]["line_coverage"]["valid_samples"] == 0
+    assert strat_cells["L1"]["assertion_quality"]["valid_samples"] == 1
+    assert strat_cells["L1"]["assertion_quality"]["mean"] == 0.0
+    assert strat_cells["L2"]["assertion_quality"]["valid_samples"] == 0
+    assert strat_cells["L2"]["assertion_quality"]["excluded"].get("N/A") == 1
     assert strat_cells["L2"]["line_coverage"]["excluded"].get("N/A") == 1
-    assert strat_cells["L3"]["line_coverage"]["excluded"].get("FAILED") == 1
-    assert strat_cells["L4"]["line_coverage"]["excluded"].get("TIMEOUT") == 1
 
     _, csv_rows = parse_csv(client.export_runs_csv(project_id))
     csv_by_strat = {r["strategy"]: r for r in csv_rows}
-    assert float(csv_by_strat["L1"]["line_coverage"]) == 0.0
+    assert float(csv_by_strat["L1"]["assertion_quality"]) == 0.0
+    assert csv_by_strat["L2"]["assertion_quality"] == "N/A"
     assert csv_by_strat["L2"]["line_coverage"] == "N/A"
-    assert csv_by_strat["L3"]["line_coverage"] == "FAILED"
-    assert csv_by_strat["L4"]["line_coverage"] == "TIMEOUT"
 
 
 @pytest.mark.tier3

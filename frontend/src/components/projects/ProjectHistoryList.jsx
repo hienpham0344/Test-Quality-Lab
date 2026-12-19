@@ -5,17 +5,17 @@ import { Badge } from '../common'
 import { formatDate } from '../../lib/format-date'
 
 const pageSize = 5
-const controlClass = 'min-h-10 rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm text-slate-200 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-50'
+const controlClass = 'min-h-10 rounded-lg border border-carbon-600 bg-carbon-900 px-3 text-sm text-zinc-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7] disabled:opacity-50'
 const localDay = new Intl.DateTimeFormat('sv-SE', { year: 'numeric', month: '2-digit', day: '2-digit' })
 
 function HistoryField({ label, changed, children }) {
   return (
     <div className="min-w-0 space-y-1">
-      <dt className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-400">
+      <dt className="flex flex-wrap items-center gap-2 text-xs font-medium text-zinc-400">
         {label}
         {changed && <Badge variant="warning">Changed</Badge>}
       </dt>
-      <dd className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-slate-200">{children}</dd>
+      <dd className="whitespace-pre-wrap [overflow-wrap:anywhere] text-sm text-zinc-200">{children}</dd>
     </div>
   )
 }
@@ -31,13 +31,13 @@ export function ProjectHistoryList({ history = [], isLoading, isError, onRetry }
 
   if (isError) {
     return (
-      <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-900/60 p-4">
-        <p role="alert" className="text-sm text-rose-400">Could not load revision history.</p>
+      <div className="space-y-2 rounded-lg border border-carbon-700 bg-carbon-900 p-4">
+        <p role="alert" className="text-sm text-red-300">Could not load revision history.</p>
         {onRetry && (
           <button
             type="button"
             onClick={onRetry}
-            className="inline-flex text-xs font-medium text-indigo-400 hover:text-indigo-300 underline focus-visible:outline-2 focus-visible:outline-indigo-300 items-center gap-2"
+            className="inline-flex items-center gap-2 text-xs font-medium text-zinc-200 underline hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]"
           >
             <RotateCcw size={16} aria-hidden="true" className="shrink-0" />
             Try again
@@ -48,7 +48,7 @@ export function ProjectHistoryList({ history = [], isLoading, isError, onRetry }
   }
 
   if (!history.length) {
-    return <p className="text-sm text-slate-400">No revision history found.</p>
+    return <p className="text-sm text-zinc-400">No revision history found.</p>
   }
 
   const invalidRange = Boolean(from && to && from > to)
@@ -67,59 +67,59 @@ export function ProjectHistoryList({ history = [], isLoading, isError, onRetry }
   const offset = (currentPage - 1) * pageSize
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
       <fieldset className="flex flex-wrap items-end gap-3">
-        <legend className="mb-2 text-sm font-medium text-slate-200">Filter by date</legend>
-        <label className="grid gap-1 text-xs text-slate-300">
+        <legend className="mb-2 text-sm font-medium text-zinc-200">Filter by date</legend>
+        <label className="grid gap-1 text-xs text-zinc-300">
           From
           <input type="date" value={from} onChange={(event) => { setFrom(event.target.value); setPage(1) }}
             aria-invalid={invalidRange} aria-describedby={invalidRange ? 'history-date-error' : undefined}
-            className={controlClass + ' [color-scheme:dark]'} />
+            className={controlClass + ' font-mono tabular-nums [color-scheme:dark]'} />
         </label>
-        <label className="grid gap-1 text-xs text-slate-300">
+        <label className="grid gap-1 text-xs text-zinc-300">
           To
           <input type="date" value={to} onChange={(event) => { setTo(event.target.value); setPage(1) }}
             aria-invalid={invalidRange} aria-describedby={invalidRange ? 'history-date-error' : undefined}
-            className={controlClass + ' [color-scheme:dark]'} />
+            className={controlClass + ' font-mono tabular-nums [color-scheme:dark]'} />
         </label>
         {hasFilter && (
-          <button type="button" className={controlClass + ' hover:bg-slate-800'}
+          <button type="button" className={controlClass + ' hover:bg-carbon-800'}
             onClick={() => { setFrom(''); setTo(''); setPage(1) }}>Clear dates</button>
         )}
       </fieldset>
 
       {invalidRange ? (
-        <p id="history-date-error" role="alert" className="text-sm text-rose-300">The From date must be on or before the To date.</p>
+        <p id="history-date-error" role="alert" className="text-sm text-red-300">The From date must be on or before the To date.</p>
       ) : filtered.length === 0 ? (
-        <p role="status" className="rounded-lg border border-dashed border-slate-700 p-4 text-sm text-slate-300">No changes in this period</p>
+        <p role="status" className="rounded-lg border border-dashed border-carbon-600 p-4 text-sm text-zinc-300">No changes in this period</p>
       ) : (
         <>
-          <ol start={offset + 1} className="ml-1.5 space-y-5 border-l border-slate-700">
+          <ol start={offset + 1} className="ml-1.5 space-y-4 border-l border-carbon-600">
             {filtered.slice(offset, offset + pageSize).map(({ item, previous }) => (
               <li key={item.revision} className="relative min-w-0 pl-4">
-                <span aria-hidden="true" className={'absolute -left-[5px] top-1.5 size-2.5 rounded-full border-2 border-slate-900 ' +
-                  (item === sorted[0] ? 'bg-indigo-300' : 'bg-slate-400')} />
+                <span aria-hidden="true" className={'absolute -left-[5px] top-1.5 size-2.5 rounded-full border-2 border-carbon-850 ' +
+                  (item === sorted[0] ? 'bg-zinc-100' : 'bg-carbon-600')} />
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant={item === sorted[0] ? 'info' : 'neutral'}>Revision {item.revision}</Badge>
-                  <time dateTime={item.changed_at} className="text-xs text-slate-400">{formatDate(item.changed_at)}</time>
+                  <Badge variant={item === sorted[0] ? 'info' : 'neutral'} className="font-mono">Revision {item.revision}</Badge>
+                  <time dateTime={item.changed_at} className="font-mono text-xs tabular-nums text-zinc-400">{formatDate(item.changed_at)}</time>
                 </div>
-                <dl className="mt-3 grid gap-3 rounded-lg border border-slate-800 bg-slate-950/40 p-3 sm:grid-cols-2">
+                <dl className="mt-2.5 grid gap-3 rounded-lg border border-carbon-700 bg-carbon-900 p-3 sm:grid-cols-2">
                   <HistoryField label="Name" changed={previous && item.name !== previous.name}>{item.name}</HistoryField>
                   <HistoryField label="Description" changed={previous && (item.description ?? '') !== (previous.description ?? '')}>
-                    {item.description || <span className="text-slate-400">No description</span>}
+                    {item.description || <span className="text-zinc-500">No description</span>}
                   </HistoryField>
                 </dl>
               </li>
             ))}
           </ol>
           {pageCount > 1 && (
-            <nav aria-label="Revision history pagination" className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-4">
-              <p role="status" className="text-sm text-slate-300">Page {currentPage} of {pageCount}</p>
+            <nav aria-label="Revision history pagination" className="flex flex-wrap items-center justify-between gap-3 border-t border-carbon-700 pt-4">
+              <p role="status" className="text-sm tabular-nums text-zinc-300">Page {currentPage} of {pageCount}</p>
               <div className="flex gap-2">
                 <button type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}
-                  className={controlClass + ' enabled:hover:bg-slate-800'}>Previous</button>
+                  className={controlClass + ' enabled:hover:bg-carbon-800'}>Previous</button>
                 <button type="button" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}
-                  className={controlClass + ' enabled:hover:bg-slate-800'}>Next</button>
+                  className={controlClass + ' enabled:hover:bg-carbon-800'}>Next</button>
               </div>
             </nav>
           )}

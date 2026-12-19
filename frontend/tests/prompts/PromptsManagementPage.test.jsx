@@ -384,4 +384,58 @@ describe('Prompts management', () => {
     await waitForHistory()
     expect(container.querySelector('[role="alert"]')).toBeNull()
   })
+
+  it('displays USER_CUSTOM + SRS TBD-04 unapproved badges, validates output_schema JSON before create, and blocks approving LEGACY_UNKNOWN versions without schema', async () => {
+    history.L1 = [
+      version('L1', 1, 'UNAPPROVED', { origin: 'LEGACY_UNKNOWN', output_schema: null, schema_version: null }),
+    ]
+    await mount()
+    await waitForHistory('Version 1')
+
+    expect(container.querySelector('[data-tour="prompts-note"]').textContent).toContain('SRS TBD-04: Official templates unapproved')
+    expect(container.textContent).toContain('USER_CUSTOM')
+    expect(container.textContent).toContain('LEGACY_UNKNOWN')
+
+    // Legacy version missing output_schema cannot be approved
+    const legacyApprove = button(region('Version history'), 'Approve v1')
+    expect(legacyApprove.disabled).toBe(true)
+
+    // Invalid JSON output_schema is rejected client-side before POST
+    const createSection = region('Create new version')
+    const form = createSection.querySelector('form')
+    const schemaTextarea = createSection.querySelector('#prompt-L1-output-schema')
+    const schemaVersionInput = createSection.querySelector('#prompt-L1-schema-version')
+
+    await act(async () => {
+      typeInto(form, 'User template', userTemplate)
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(schemaTextarea, '{not-json')
+      schemaTextarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => submit(form))
+    expect(createSection.querySelector('[role="alert"]').textContent).toContain('Output schema must be valid JSON')
+    expect(requests('/L1/versions', 'POST')).toHaveLength(0)
+
+    // Valid custom schema_version + output_schema is sent in POST payload
+    const customSchema = {
+      type: 'object',
+      properties: { test_module: { type: 'string' }, notes: { type: 'string' } },
+      required: ['test_module'],
+      additionalProperties: false,
+    }
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(schemaVersionInput, 'pytest-module/v2')
+      schemaVersionInput.dispatchEvent(new Event('input', { bubbles: true }))
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(schemaTextarea, JSON.stringify(customSchema))
+      schemaTextarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => submit(form))
+    await waitForHistory('Version 2')
+    expect(JSON.parse(requests('/L1/versions', 'POST')[0][1].body)).toEqual({
+      system_template: null,
+      user_template: userTemplate,
+      notes: null,
+      schema_version: 'pytest-module/v2',
+      output_schema: customSchema,
+    })
+  })
 })

@@ -322,11 +322,35 @@ export function listPythonSources(accessToken, projectId, signal) {
   return request(`/projects/${encodeURIComponent(projectId)}/sources`, { accessToken, signal })
 }
 
-export function getPythonSource(accessToken, projectId, source, signal) {
-  return request(`/projects/${encodeURIComponent(projectId)}/sources/${source.id}/versions/${source.current_revision}`, {
+export function createSourceVersion(accessToken, projectId, sourceId, code, signal) {
+  const body = code && typeof code === 'object' ? code : { code }
+  return request(`/projects/${encodeURIComponent(projectId)}/sources/${encodeURIComponent(sourceId)}/versions`, {
+    accessToken,
+    method: 'POST',
+    body,
+    signal,
+  })
+}
+
+export function listSourceVersions(accessToken, projectId, sourceId, signal) {
+  return request(`/projects/${encodeURIComponent(projectId)}/sources/${encodeURIComponent(sourceId)}/versions`, {
     accessToken,
     signal,
   })
+}
+
+export function getSourceVersion(accessToken, projectId, sourceId, revision, signal) {
+  return request(
+    `/projects/${encodeURIComponent(projectId)}/sources/${encodeURIComponent(sourceId)}/versions/${encodeURIComponent(revision)}`,
+    {
+      accessToken,
+      signal,
+    },
+  )
+}
+
+export function getPythonSource(accessToken, projectId, source, signal) {
+  return getSourceVersion(accessToken, projectId, source.id, source.current_revision, signal)
 }
 
 export function listAiProviders(accessToken, projectId, signal) {
@@ -370,6 +394,21 @@ export function getPromptReadiness(accessToken, projectId, signal) {
   return request(`/projects/${encodeURIComponent(projectId)}/prompts/readiness`, { accessToken, signal })
 }
 
+export function normalizePromptVersion(version) {
+  if (!version || typeof version !== 'object') return version
+  return {
+    ...version,
+    origin: typeof version.origin === 'string' && version.origin ? version.origin : 'LEGACY_UNKNOWN',
+    output_schema: version.output_schema ?? null,
+    schema_version: version.schema_version ?? null,
+  }
+}
+
+function sanitizeDefinedFields(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload
+  return Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined))
+}
+
 export function listPromptVersions(accessToken, projectId, strategy, signal) {
   const path = `/projects/${encodeURIComponent(projectId)}/prompts/${encodeURIComponent(strategy)}/versions`
   return request(path, { accessToken, signal })
@@ -377,12 +416,16 @@ export function listPromptVersions(accessToken, projectId, strategy, signal) {
 
 export function createPromptVersion(accessToken, projectId, strategy, payload, signal) {
   const path = `/projects/${encodeURIComponent(projectId)}/prompts/${encodeURIComponent(strategy)}/versions`
-  return request(path, { accessToken, method: 'POST', body: payload, signal })
+  return request(path, { accessToken, method: 'POST', body: sanitizeDefinedFields(payload), signal })
 }
 
-export function approvePromptVersion(accessToken, projectId, strategy, version, signal) {
+export function approvePromptVersion(accessToken, projectId, strategy, version, payloadOrSignal, maybeSignal) {
+  const signal = isAbortSignal(payloadOrSignal) ? payloadOrSignal : maybeSignal
+  const body = !isAbortSignal(payloadOrSignal) && payloadOrSignal && typeof payloadOrSignal === 'object'
+    ? sanitizeDefinedFields(payloadOrSignal)
+    : undefined
   const path = `/projects/${encodeURIComponent(projectId)}/prompts/${encodeURIComponent(strategy)}/versions/${encodeURIComponent(version)}/approve`
-  return request(path, { accessToken, method: 'POST', signal })
+  return request(path, { accessToken, method: 'POST', body, signal })
 }
 
 export function finalizePromptBundle(accessToken, projectId, payload, signal) {
@@ -471,14 +514,37 @@ export function cancelExecution(accessToken, projectId, executionId, { reason } 
   })
 }
 
+export function normalizeExperimentConfig(config) {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return config
+  const isCsvOnly = config.input_mode === 'CSV_ONLY' || config.source_id === null
+  if (!isCsvOnly) return { ...config }
+  const normalized = { ...config, source_id: null }
+  if (Object.hasOwn(config, 'source_revision')) {
+    if (config.source_revision === '' || config.source_revision === undefined) {
+      normalized.source_revision = null
+    }
+  } else if (config.input_mode === 'CSV_ONLY') {
+    normalized.source_revision = null
+  }
+  return normalized
+}
+
+function normalizeExperimentPayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload
+  if (!Object.hasOwn(payload, 'config') || !payload.config || typeof payload.config !== 'object') {
+    return payload
+  }
+  return { ...payload, config: normalizeExperimentConfig(payload.config) }
+}
+
 export function validateExperimentConfig(accessToken, projectId, config, signal) {
   const path = `/projects/${encodeURIComponent(projectId)}/experiments/validate`
-  return request(path, { accessToken, method: 'POST', body: config, signal })
+  return request(path, { accessToken, method: 'POST', body: normalizeExperimentConfig(config), signal })
 }
 
 export function createProjectExperiment(accessToken, projectId, payload, signal) {
   const path = `/projects/${encodeURIComponent(projectId)}/experiments`
-  return request(path, { accessToken, method: 'POST', body: payload, signal })
+  return request(path, { accessToken, method: 'POST', body: normalizeExperimentPayload(payload), signal })
 }
 
 export async function listProjectExperiments(accessToken, projectId, { status, order, limit, offset }, signal) {
@@ -495,7 +561,7 @@ export function getProjectExperiment(accessToken, projectId, experimentId, signa
 
 export function patchProjectExperiment(accessToken, projectId, experimentId, payload, signal) {
   const path = `/projects/${encodeURIComponent(projectId)}/experiments/${encodeURIComponent(experimentId)}`
-  return request(path, { accessToken, method: 'PATCH', body: payload, signal })
+  return request(path, { accessToken, method: 'PATCH', body: normalizeExperimentPayload(payload), signal })
 }
 
 export function freezeExperimentSnapshot(accessToken, projectId, experimentId, signal) {
@@ -531,8 +597,24 @@ export async function getProjectRunCount(accessToken, projectId, signal) {
  * Metric values are numbers or the state strings 'N/A' | 'FAILED' | 'TIMEOUT' (never coerced to 0).
  * Errors are thrown; there is no silent fallback to other data.
  */
-export async function getProjectResults(accessToken, projectId, signal) {
-  const data = await request(`${reportsPath(projectId)}/results`, { accessToken, signal })
+export async function getProjectResults(accessToken, projectId, filtersOrSignal, maybeSignal) {
+  const signal = isAbortSignal(filtersOrSignal) ? filtersOrSignal : maybeSignal
+  const filters = !isAbortSignal(filtersOrSignal) && filtersOrSignal && typeof filtersOrSignal === 'object'
+    ? filtersOrSignal
+    : {}
+  const query = queryString({
+    experiment_id: stripAllSentinel(filters.experimentId),
+    snapshot_id: stripAllSentinel(filters.snapshotId),
+    status: stripAllSentinel(filters.status),
+    strategy: stripAllSentinel(filters.strategy),
+    provider: stripAllSentinel(filters.provider),
+    model: stripAllSentinel(filters.model),
+    function_name: filters.functionName,
+    from: filters.from,
+    to: filters.to,
+    search: filters.search,
+  })
+  const data = await request(`${reportsPath(projectId)}/results${query}`, { accessToken, signal })
   if (!data || !Array.isArray(data.runs)) throw new Error('Invalid results response')
   return data
 }
@@ -631,6 +713,62 @@ export function deleteReportRun(accessToken, projectId, runId, signal) {
 }
 
 // --- UC-10 Quality evaluation and assertion reviews (S6, FE-06, FR-EVL-001..007, NFR-REP-001) ---
+export const APPENDIX_D_METRIC_KEYS = Object.freeze([
+  'structural_validity',
+  'syntax_validity',
+  'pytest_collection',
+  'runtime_pass_rate',
+  'line_coverage',
+  'branch_coverage',
+  'mutation_score',
+  'assertion_quality',
+  'execution_duration',
+  'generation_success_rate',
+])
+
+export const METRIC_KEYS = APPENDIX_D_METRIC_KEYS
+export const METRIC_STATES = Object.freeze(['MEASURED', 'N/A', 'FAILED', 'TIMEOUT'])
+
+export function canonicalMetricName(name) {
+  if (typeof name !== 'string') return ''
+  const trimmed = name.trim()
+  if (trimmed === 'generation_success') return 'generation_success_rate'
+  return trimmed
+}
+
+export function normalizeMetricRecord(record) {
+  if (!record || typeof record !== 'object') return record
+  const canonical = canonicalMetricName(record.metric_name ?? record.metric ?? '')
+  const state = typeof record.state === 'string' && METRIC_STATES.includes(record.state)
+    ? record.state
+    : record.state
+  const numericValue = state === 'MEASURED' && typeof record.numeric_value === 'number' && Number.isFinite(record.numeric_value)
+    ? record.numeric_value
+    : null
+  return {
+    ...record,
+    canonical_metric_name: canonical,
+    numeric_value: numericValue,
+  }
+}
+
+export function indexMetricsByCanonicalName(records) {
+  const indexed = Object.fromEntries(APPENDIX_D_METRIC_KEYS.map((key) => [key, null]))
+  if (!Array.isArray(records)) return indexed
+  for (const raw of records) {
+    if (!raw || typeof raw !== 'object') continue
+    const normalized = normalizeMetricRecord(raw)
+    const key = normalized.canonical_metric_name
+    if (!key) continue
+    const rawName = typeof raw.metric_name === 'string' ? raw.metric_name.trim() : ''
+    if (key === 'generation_success_rate' && rawName === 'generation_success' && indexed[key] !== null) {
+      continue
+    }
+    indexed[key] = normalized
+  }
+  return indexed
+}
+
 function evaluationsPath(projectId) {
   return `/projects/${encodeURIComponent(projectId)}/evaluations`
 }
@@ -669,18 +807,35 @@ export function upsertAssertionReviews(accessToken, projectId, runId, reviews, s
 }
 
 /**
- * Evaluates a run with static AST analysis only (no code is executed). Without a payload the backend resolves
- * the run status, generated code and source hash from the owned generation run.
+ * Evaluates a run using trusted stored generation/execution evidence. Without a payload no request body is sent.
  */
-export async function evaluateRun(accessToken, projectId, runId, payload, signal) {
+export async function evaluateRun(accessToken, projectId, runId, payloadOrSignal, maybeSignal) {
+  const signal = isAbortSignal(payloadOrSignal) ? payloadOrSignal : maybeSignal
+  const body = !isAbortSignal(payloadOrSignal) && payloadOrSignal !== undefined && payloadOrSignal !== null
+    ? payloadOrSignal
+    : undefined
   const path = `${evaluationsPath(projectId)}/runs/${encodeURIComponent(runId)}/evaluate`
-  return assertRunEvaluation(await request(path, { accessToken, method: 'POST', body: payload ?? undefined, signal }))
+  return assertRunEvaluation(await request(path, { accessToken, method: 'POST', body, signal }))
+}
+
+/** Evaluates a frozen experiment snapshot without accepting spoofed runtime traces. */
+export function evaluateSnapshot(accessToken, projectId, snapshotId, payloadOrSignal, maybeSignal) {
+  const signal = isAbortSignal(payloadOrSignal) ? payloadOrSignal : maybeSignal
+  const body = !isAbortSignal(payloadOrSignal) && payloadOrSignal !== undefined && payloadOrSignal !== null
+    ? payloadOrSignal
+    : undefined
+  const path = `${evaluationsPath(projectId)}/snapshots/${encodeURIComponent(snapshotId)}/evaluate`
+  return request(path, { accessToken, method: 'POST', body, signal })
 }
 
 /** FR-EVL-005: recomputes the snapshot-level generation success metric from the evaluated runs. */
-export async function computeSnapshotGenerationSuccess(accessToken, projectId, snapshotId, signal) {
+export async function computeSnapshotGenerationSuccess(accessToken, projectId, snapshotId, payloadOrSignal, maybeSignal) {
+  const signal = isAbortSignal(payloadOrSignal) ? payloadOrSignal : maybeSignal
+  const body = !isAbortSignal(payloadOrSignal) && payloadOrSignal !== undefined && payloadOrSignal !== null
+    ? payloadOrSignal
+    : undefined
   const path = `${evaluationsPath(projectId)}/snapshots/${encodeURIComponent(snapshotId)}/generation-success`
-  const data = await request(path, { accessToken, method: 'POST', signal })
+  const data = await request(path, { accessToken, method: 'POST', body, signal })
   if (!data || typeof data.metric !== 'object' || data.metric === null) throw new Error('Invalid generation success response')
   return data
 }

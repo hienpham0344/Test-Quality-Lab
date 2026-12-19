@@ -8,7 +8,20 @@ EMAIL_MAX_LENGTH = 320
 PASSWORD_MIN_LENGTH = 12
 PASSWORD_MAX_LENGTH = 1024
 DISPLAY_NAME_MAX_LENGTH = 100
-_EMAIL_PATTERN = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+_LOCAL_PART = re.compile(r"[^@\s\x00-\x1f\x7f]{1,64}")
+_DOMAIN_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def _valid_tld(label: str) -> bool:
+    if label.startswith("xn--"):
+        if label[4:].isdigit():
+            return False
+        try:
+            decoded = label.encode("ascii").decode("idna")
+        except UnicodeError:
+            return False
+        return decoded.isalnum() and not decoded.isdigit()
+    return len(label) >= 2 and label.isalpha()
 
 
 def invalid_input(fields: dict[str, str]) -> AppError:
@@ -17,7 +30,19 @@ def invalid_input(fields: dict[str, str]) -> AppError:
 
 def email_error(email: str) -> str | None:
     normalized = email.strip().lower()
-    if len(normalized) > EMAIL_MAX_LENGTH or not _EMAIL_PATTERN.fullmatch(normalized):
+    local, _, domain = normalized.partition("@")
+    labels = domain.split(".")
+    if (
+        len(normalized) > EMAIL_MAX_LENGTH
+        or not _LOCAL_PART.fullmatch(local)
+        or local.startswith(".")
+        or local.endswith(".")
+        or ".." in normalized
+        or len(domain) > 255
+        or len(labels) < 2
+        or not all(_DOMAIN_LABEL.fullmatch(label) for label in labels)
+        or not _valid_tld(labels[-1])
+    ):
         return "Enter a valid email address"
     return None
 

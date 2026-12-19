@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, cast
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 
 from app.modules.experiments.models import Experiment, ExperimentSnapshot, ExperimentSnapshotRun
@@ -29,7 +29,9 @@ class ExperimentRepository:
             select(
                 ExperimentSnapshot.experiment_id,
                 func.count(GenerationRun.id),
-                func.sum(case((GenerationRun.status == GenerationRunStatus.COMPLETED.value, 1), else_=0)),
+                func.sum(
+                    case((GenerationRun.status == GenerationRunStatus.COMPLETED.value, 1), else_=0)
+                ),
                 func.sum(case((GenerationRun.status.in_(failed), 1), else_=0)),
             )
             .join(GenerationRun, GenerationRun.snapshot_id == ExperimentSnapshot.id)
@@ -59,12 +61,21 @@ class ExperimentRepository:
         return statuses
 
     def get_experiment(
-        self, project_id: uuid.UUID, experiment_id: uuid.UUID
+        self, project_id: uuid.UUID, experiment_id: uuid.UUID, *, lock: bool = False
     ) -> Experiment | None:
         stmt = select(Experiment).where(
             Experiment.id == experiment_id,
             Experiment.project_id == project_id,
         )
+        if lock:
+            if self.db.get_bind().dialect.name == "sqlite":
+                self.db.execute(
+                    update(Experiment)
+                    .where(Experiment.id == experiment_id, Experiment.project_id == project_id)
+                    .values(latest_snapshot_number=Experiment.latest_snapshot_number)
+                    .execution_options(synchronize_session=False)
+                )
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return self.db.scalar(stmt)
 
     def add_experiment(self, experiment: Experiment) -> None:

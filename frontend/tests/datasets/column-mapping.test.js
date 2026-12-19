@@ -85,15 +85,24 @@ describe('column-mapping', () => {
       expect(Object.keys(res.errors)).toHaveLength(0)
     })
 
-    it('warns when one CSV column is mapped to multiple fields', () => {
+    it('blocks duplicate target mappings when one CSV column feeds multiple fields (M07)', () => {
       const mapping = {
         function_name: 'func_name',
         task_id: 'func_name',
       }
       const res = validateMapping(mapping, headers)
 
-      expect(res.warnings.length).toBeGreaterThan(0)
-      expect(res.warnings[0]).toContain('mapped to multiple fields')
+      expect(res.isValid).toBe(false)
+      expect(res.duplicates).toEqual([{ column: 'func_name', fields: ['function_name', 'task_id'] }])
+      expect(res.errors.duplicates).toContain('mapped to multiple fields')
+      expect(res.errors.function_name).toContain('Each column can map to one field only')
+      expect(res.errors.task_id).toContain('Each column can map to one field only')
+    })
+
+    it('flags optional mappings that reference unknown CSV headers', () => {
+      const res = validateMapping({ function_name: 'func_name', task_id: 'missing_col' }, headers)
+      expect(res.isValid).toBe(false)
+      expect(res.errors.task_id).toContain('does not exist')
     })
   })
 })

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -11,9 +12,9 @@ from app.modules.evaluation.eligibility import (
     MetricOutcome,
     MetricState,
     RunLifecycleStatus,
-    check_metric_eligibility,
+    normalize_run_status,
 )
-from app.modules.evaluation.models import MetricName
+from app.modules.evaluation.models import AssertionReview, MetricName, RubricLabel
 from app.modules.evaluation.validity import (
     extract_python_code,
     is_non_empty_test_body,
@@ -409,18 +410,15 @@ def analyze_assertions(raw_output: str | None) -> AssertionAnalysis:
     cases_with_assertions = total_test_cases - assertion_less_cases
     coverage_factor = cases_with_assertions / total_test_cases
 
-    if total_assertions == 0:
-        score = 0.0
-    else:
-        score = round((effective_non_trivial / total_assertions) * coverage_factor * 100.0, 2)
-
     summary = {
         "total": total_assertions,
         "effective": effective_non_trivial,
         "verified": 0,
         "failed": 0,
         "ineffective": trivial_count,
-        "unchecked": effective_non_trivial,
+        "unchecked": total_assertions,
+        "reviewed": 0,
+        "meaningful_reviewed": 0,
         "pass_rate": None,
         "density": density,
         "assertion_less_cases": assertion_less_cases,
@@ -428,61 +426,161 @@ def analyze_assertions(raw_output: str | None) -> AssertionAnalysis:
         "coverage_factor": round(coverage_factor, 4),
     }
 
+    if total_assertions == 0:
+        return AssertionAnalysis(
+            score=None,
+            summary=summary,
+            assertions=assertions,
+            unavailable_reason="Test suite contains zero assertions",
+            numerator=0,
+            denominator=0,
+        )
+
     return AssertionAnalysis(
-        score=score,
+        score=None,
         summary=summary,
         assertions=assertions,
-        unavailable_reason=None,
-        numerator=effective_non_trivial,
-        denominator=total_assertions,
+        unavailable_reason="Assertions have not been human-reviewed yet",
+        numerator=0,
+        denominator=0,
     )
+
+
+def _extract_review_map(
+    reviews: Sequence[AssertionReview | Mapping[str, Any]] | None,
+) -> dict[str, RubricLabel]:
+    if not reviews:
+        return {}
+    by_id: dict[str, RubricLabel] = {}
+    for item in reviews:
+        if isinstance(item, Mapping):
+            raw_id = item.get("assertion_id")
+            raw_label = item.get("rubric_label")
+        else:
+            raw_id = getattr(item, "assertion_id", None)
+            raw_label = getattr(item, "rubric_label", None)
+        if not raw_id or raw_label is None:
+            continue
+        label = raw_label if isinstance(raw_label, RubricLabel) else RubricLabel(str(raw_label))
+        by_id[str(raw_id).strip()] = label
+    return by_id
 
 
 def score_assertion_quality(
     run_status: RunLifecycleStatus | str,
     raw_output: str | None,
     *,
+    reviews: Sequence[AssertionReview | Mapping[str, Any]] | None = None,
     failure_reason: str | None = None,
 ) -> MetricOutcome:
-    """Compute per-run assertion_quality preserving 0.0 for valid assertion-less tests vs N/A."""
-    gated = check_metric_eligibility(
-        MetricName.ASSERTION_QUALITY,
-        run_status,
-        failure_reason=failure_reason,
-    )
-    if gated is not None:
-        reason = gated.reason or "Run is not eligible for assertion analysis"
-        return MetricOutcome(
-            metric_name=MetricName.ASSERTION_QUALITY,
-            state=gated.state,
-            numeric_value=None,
-            reason=reason,
-            details=_unavailable_analysis(reason).to_details(),
-        )
-
-    analysis = analyze_assertions(raw_output)
-    details = analysis.to_details()
-    if analysis.score is None:
-        reason = analysis.unavailable_reason or "Generated code is ineligible for assertion analysis"
+    """Appendix D #8: meaningful_reviewed_assertions / reviewed_assertions * 100 (0 assertions or unreviewed -> N/A)."""
+    status = normalize_run_status(run_status)
+    if status in {
+        RunLifecycleStatus.QUEUED,
+        RunLifecycleStatus.PENDING,
+        RunLifecycleStatus.RUNNING,
+        RunLifecycleStatus.PAUSED,
+        RunLifecycleStatus.CANCELLING,
+        RunLifecycleStatus.CANCELLED,
+    } and not (raw_output and raw_output.strip()):
+        reason = f"Run is in state '{status.value}' and has no generated test artifact for assertion review"
         return MetricOutcome(
             metric_name=MetricName.ASSERTION_QUALITY,
             state=MetricState.NOT_APPLICABLE,
             numeric_value=None,
             reason=reason,
+            details={"unit": "percent", **_unavailable_analysis(reason).to_details()},
+        )
+
+    analysis = analyze_assertions(raw_output)
+    details = analysis.to_details()
+    details["unit"] = "percent"
+
+    if not analysis.assertions:
+        reason = (
+            analysis.unavailable_reason
+            or failure_reason
+            or "Test suite contains zero assertions"
+        )
+        details["unavailable_reason"] = reason
+        return MetricOutcome(
+            metric_name=MetricName.ASSERTION_QUALITY,
+            state=MetricState.NOT_APPLICABLE,
+            numeric_value=None,
+            numerator=0,
+            denominator=0,
+            reason=reason,
             details=details,
         )
 
-    reason_zero = (
-        "Valid test suite contains zero assertions"
-        if analysis.denominator == 0
-        else None
+    review_map = _extract_review_map(reviews)
+    annotated_assertions: list[dict[str, Any]] = []
+    matched_labels: list[RubricLabel] = []
+    for item in analysis.assertions:
+        entry = item.to_dict()
+        label = review_map.get(item.id)
+        if label is not None:
+            entry["rubric_label"] = label.value
+            entry["status"] = label.value
+            matched_labels.append(label)
+        else:
+            entry["rubric_label"] = None
+        annotated_assertions.append(entry)
+    details["assertions"] = annotated_assertions
+
+    if not matched_labels:
+        reason = "Assertions have not been human-reviewed yet"
+        details["score"] = None
+        details["unavailable_reason"] = reason
+        return MetricOutcome(
+            metric_name=MetricName.ASSERTION_QUALITY,
+            state=MetricState.NOT_APPLICABLE,
+            numeric_value=None,
+            numerator=0,
+            denominator=0,
+            reason=reason,
+            details=details,
+        )
+
+    substantive_labels = [lbl for lbl in matched_labels if lbl != RubricLabel.NOT_APPLICABLE]
+    reviewed_count = len(substantive_labels)
+    meaningful_count = sum(1 for lbl in substantive_labels if lbl == RubricLabel.EFFECTIVE)
+    na_count = len(matched_labels) - reviewed_count
+    unreviewed_count = len(analysis.assertions) - len(matched_labels)
+
+    details["summary"].update(
+        {
+            "reviewed": reviewed_count,
+            "meaningful_reviewed": meaningful_count,
+            "ineffective_reviewed": reviewed_count - meaningful_count,
+            "not_applicable_reviewed": na_count,
+            "verified": meaningful_count,
+            "unchecked": unreviewed_count,
+        }
     )
+
+    if reviewed_count == 0:
+        reason = "All reviewed assertions were marked N/A"
+        details["score"] = None
+        details["unavailable_reason"] = reason
+        return MetricOutcome(
+            metric_name=MetricName.ASSERTION_QUALITY,
+            state=MetricState.NOT_APPLICABLE,
+            numeric_value=None,
+            numerator=0,
+            denominator=0,
+            reason=reason,
+            details=details,
+        )
+
+    score = round((meaningful_count / reviewed_count) * 100.0, 2)
+    details["score"] = score
+    details["unavailable_reason"] = None
     return MetricOutcome(
         metric_name=MetricName.ASSERTION_QUALITY,
         state=MetricState.MEASURED,
-        numeric_value=analysis.score,
-        numerator=analysis.numerator,
-        denominator=analysis.denominator,
-        reason=reason_zero,
+        numeric_value=score,
+        numerator=meaningful_count,
+        denominator=reviewed_count,
         details=details,
     )

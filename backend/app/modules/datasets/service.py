@@ -13,8 +13,15 @@ import pydantic_core
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
-from app.modules.datasets.constants import CANONICAL_FIELDS, MAX_JSON_NESTING_DEPTH, MAX_ROWS
-from app.modules.datasets.csv_import import ParsedCsv, map_rows, parse_csv
+from app.core.exceptions import AppError, ErrorCode
+from app.modules.datasets.constants import (
+    CANONICAL_FIELDS,
+    DEFAULT_SCHEMA_VERSION,
+    MAX_JSON_NESTING_DEPTH,
+    MAX_ROWS,
+    MAX_STORED_CSV_BYTES,
+)
+from app.modules.datasets.csv_import import ParsedCsv, map_csv, parse_csv
 from app.modules.datasets.models import Dataset, DatasetVersion
 from app.modules.datasets.repository import DatasetRepository
 from app.modules.sources.policy import SourcePolicyError, inspect_python
@@ -244,14 +251,33 @@ class DatasetService:
 
     def import_csv(
         self, owner_id: uuid.UUID, project_id: uuid.UUID, data: bytes, mapping: dict,
-        delimiter: str | None = None,
+        delimiter: str | None = None, *, schema_version: str = DEFAULT_SCHEMA_VERSION,
     ) -> DatasetVersion | None:
-        parsed = self.preview_csv(owner_id, project_id, data, delimiter)
-        return self.create(owner_id, project_id, map_rows(parsed, mapping)) if parsed else None
-
-    def create(self, owner_id: uuid.UUID, project_id: uuid.UUID, rows: list[dict]) -> DatasetVersion | None:
         if not self.repo.owned_project_exists(owner_id, project_id):
             return None
+        parsed = parse_csv(data, delimiter, mapping=mapping)
+        resolved, rows = map_csv(parsed, mapping)
+        return self._create(
+            project_id, rows, schema_version, raw=data, mapping=resolved, delimiter=parsed.delimiter
+        )
+
+    def create(
+        self, owner_id: uuid.UUID, project_id: uuid.UUID, rows: list[dict],
+        *, schema_version: str = DEFAULT_SCHEMA_VERSION,
+    ) -> DatasetVersion | None:
+        if not self.repo.owned_project_exists(owner_id, project_id):
+            return None
+        return self._create(project_id, rows, schema_version)
+
+    def _create(
+        self, project_id: uuid.UUID, rows: list[dict], schema_version: str, *,
+        raw: bytes | None = None, mapping: dict[str, str] | None = None,
+        delimiter: str | None = None,
+    ) -> DatasetVersion:
+        schema_version = schema_version.strip()
+        if not 1 <= len(schema_version) <= 64 or "\x00" in schema_version or not _is_valid_utf8(schema_version):
+            raise AppError(ErrorCode.INPUT_INVALID, "Invalid schema version",
+                           {"schema_version": "Use 1 to 64 UTF-8 characters"})
         if not rows or len(rows) > MAX_ROWS:
             raise ValueError(f"Dataset must contain 1 to {MAX_ROWS} rows")
         numbers = [row.get("row_number") for row in rows]
@@ -267,11 +293,17 @@ class DatasetService:
         _assert_utf8_json_serializable(validated)
         sha256 = _snapshot_hash(normalized, [], None, None)
         now = utcnow()
-        dataset = Dataset(id=uuid.uuid4(), project_id=project_id, current_revision=1, created_at=now, updated_at=now)
-        version = DatasetVersion(id=uuid.uuid4(), dataset_id=dataset.id, revision=1, sha256=sha256, input_rows=normalized, rows=validated, selected_rows=[], created_at=now)
-        self.db.add(dataset)
-        self.db.flush()
-        self.db.add(version)
+        dataset = Dataset(
+            id=uuid.uuid4(), project_id=project_id, current_revision=1, created_at=now, updated_at=now,
+            original_sha256=hashlib.sha256(raw).hexdigest() if raw is not None else None,
+            original_csv=raw if raw is not None and len(raw) <= MAX_STORED_CSV_BYTES else None,
+        )
+        version = DatasetVersion(
+            id=uuid.uuid4(), dataset_id=dataset.id, revision=1, sha256=sha256,
+            input_rows=normalized, rows=validated, selected_rows=[], created_at=now,
+            mapping=mapping, delimiter=delimiter, schema_version=schema_version,
+        )
+        self.repo.add_dataset(dataset, version)
         self.db.commit()
         return version
 
@@ -294,8 +326,14 @@ class DatasetService:
         sha256 = _snapshot_hash(previous.input_rows, next_selected, next_source_id, next_source_revision)
         dataset.current_revision = next_revision
         dataset.updated_at = now
-        version = DatasetVersion(id=uuid.uuid4(), dataset_id=dataset.id, revision=next_revision, sha256=sha256, input_rows=previous.input_rows, rows=next_rows, selected_rows=next_selected, reference_source_id=next_source_id, reference_revision=next_source_revision, created_at=now)
-        self.db.add(version)
+        version = DatasetVersion(
+            id=uuid.uuid4(), dataset_id=dataset.id, revision=next_revision, sha256=sha256,
+            input_rows=previous.input_rows, rows=next_rows, selected_rows=next_selected,
+            reference_source_id=next_source_id, reference_revision=next_source_revision,
+            mapping=previous.mapping, delimiter=previous.delimiter,
+            schema_version=previous.schema_version, created_at=now,
+        )
+        self.repo.add_version(version)
         self.db.commit()
         return version
 

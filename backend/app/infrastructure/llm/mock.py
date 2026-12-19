@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class MockSuccess:
-    content: str = "def test_generated_case():\n    assert 1 + 1 == 2\n"
+    content: str | None = None
     prompt_tokens: int = 40
     completion_tokens: int = 24
     latency_ms: int = 12
@@ -124,7 +124,7 @@ class MockLLMAdapter:
             raw_body = (
                 f"{outcome.body} {raw_secret}".strip() if outcome.reflect_api_key else outcome.body
             )
-            safe_body = redact_secrets(raw_body[:500], extra_secrets=[raw_secret])
+            safe_body = redact_secrets(raw_body, extra_secrets=[raw_secret])[:500]
             raise ProviderHTTPError(
                 f"{self._provider_id.value} returned HTTP {outcome.status_code}: {safe_body}",
                 status_code=outcome.status_code,
@@ -134,11 +134,19 @@ class MockLLMAdapter:
         if outcome.on_call is not None:
             outcome.on_call(request, call_idx)
 
+        content = outcome.content
+        if content is None:
+            name = request.target_function
+            content = (
+                f"from target import {name}\n\ndef test_generated_case():\n    assert callable({name})\n"
+                if name and name.isidentifier()
+                else "def test_generated_case():\n    assert 1 + 1 == 2\n"
+            )
         total_tok = outcome.prompt_tokens + outcome.completion_tokens
         return LLMResponse(
             provider=self._provider_id,
             model=model,
-            content=outcome.content,
+            content=content,
             finish_reason=outcome.finish_reason,
             usage=LLMUsage(
                 prompt_tokens=outcome.prompt_tokens,

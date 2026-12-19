@@ -390,4 +390,45 @@ describe('Generation progress (#42)', () => {
     expect(get('a[aria-label="Run execution for run run-failed"]')).toBeNull()
     expect(get('a[aria-label="Run execution for run run-running"]')).toBeNull()
   })
+
+  it('displays PAUSED (quota cooldown) and CANCELLING states plus first failed run position (M13, M14)', async () => {
+    fetchMock.mockResolvedValueOnce(
+      progress(
+        [
+          { ...run, id: 'run-1', status: 'COMPLETED', attempt_count: 1 },
+          { ...run, id: 'run-2', status: 'PAUSED', attempt_count: 2 },
+          { ...run, id: 'run-3', status: 'CANCELLING', attempt_count: 1 },
+        ],
+        [approved],
+        [
+          {
+            ...job,
+            id: 'job-paused',
+            status: 'PAUSED',
+            error_summary: {
+              code: 'PROVIDER_QUOTA_EXHAUSTED',
+              provider: 'groq',
+              first_failed_ordinal: 2,
+              first_failed_run_id: 'run-2',
+              unsent_runs: 4,
+              retry_after_seconds: 60,
+            },
+          },
+        ],
+      ),
+    )
+
+    await renderPage()
+    await vi.waitFor(() => expect(jobsSection()?.textContent).toContain('Paused (quota cooldown)'))
+    expect(jobsSection().textContent).toContain('First failed run #2 (run-2)')
+    expect(jobsSection().textContent).toContain('4 unsent runs')
+    expect(jobsSection().textContent).toContain('Retry after 60s')
+    // PAUSED jobs remain cancellable
+    expect(jobButton('Cancel job')).toBeDefined()
+
+    expect(get('[data-tour="generation-progress"]').textContent).toContain('1 paused')
+    expect(get('tbody').textContent).toContain('Paused (quota cooldown)')
+    expect(get('tbody').textContent).toContain('Cancelling')
+    expect(get('tbody').textContent).toContain('2 attempts')
+  })
 })

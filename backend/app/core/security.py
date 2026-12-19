@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 from collections import OrderedDict
 
 from cryptography.exceptions import InvalidTag
@@ -52,7 +53,7 @@ class CredentialVault:
                 )
             key_id, secret_material = (piece.strip() for piece in entry.split(":", 1))
             if (
-                not key_id
+                not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", key_id)
                 or len(secret_material) < 16
                 or PLACEHOLDER_MARKER in secret_material
             ):
@@ -82,7 +83,9 @@ class CredentialVault:
     def encrypt(self, plaintext: str, *, aad: str) -> tuple[str, str]:
         cleaned = plaintext.strip()
         if not cleaned:
-            raise AppError(ErrorCode.INPUT_INVALID, "API key cannot be empty", {"api_key": "Required"})
+            raise AppError(
+                ErrorCode.INPUT_INVALID, "API key cannot be empty", {"api_key": "Required"}
+            )
         nonce = os.urandom(NONCE_BYTES)
         cipher = self._keys[self._active_key_id]
         ciphertext = cipher.encrypt(nonce, cleaned.encode("utf-8"), aad.encode("utf-8"))
@@ -97,7 +100,9 @@ class CredentialVault:
         try:
             raw_bytes = self._keys[key_id].decrypt(nonce, ciphertext, aad.encode("utf-8"))
         except InvalidTag as exc:
-            raise AppError(ErrorCode.ACCESS_DENIED, "Stored credential failed authentication") from exc
+            raise AppError(
+                ErrorCode.ACCESS_DENIED, "Stored credential failed authentication"
+            ) from exc
         return SecretStr(raw_bytes.decode("utf-8"))
 
     def needs_rotation(self, token: str) -> bool:
@@ -114,11 +119,21 @@ class CredentialVault:
         if len(parts) != 4:
             raise AppError(ErrorCode.ACCESS_DENIED, "Malformed encrypted credential envelope")
         version, key_id, nonce_b64, ct_b64 = parts
+        if version != ENVELOPE_VERSION or not key_id:
+            raise AppError(ErrorCode.ACCESS_DENIED, "Invalid credential envelope")
         try:
-            nonce = base64.urlsafe_b64decode(nonce_b64.encode("ascii"))
-            ciphertext = base64.urlsafe_b64decode(ct_b64.encode("ascii"))
+            nonce = base64.b64decode(nonce_b64, altchars=b"-_", validate=True)
+            ciphertext = base64.b64decode(ct_b64, altchars=b"-_", validate=True)
+            if (
+                base64.urlsafe_b64encode(nonce).decode("ascii") != nonce_b64
+                or base64.urlsafe_b64encode(ciphertext).decode("ascii") != ct_b64
+                or len(ciphertext) <= 16
+            ):
+                raise ValueError("Invalid credential encoding")
         except (ValueError, TypeError) as exc:
-            raise AppError(ErrorCode.ACCESS_DENIED, "Malformed encrypted credential payload") from exc
+            raise AppError(
+                ErrorCode.ACCESS_DENIED, "Malformed encrypted credential payload"
+            ) from exc
         if len(nonce) != NONCE_BYTES:
             raise AppError(ErrorCode.ACCESS_DENIED, "Invalid credential nonce length")
         return version, key_id, nonce, ciphertext

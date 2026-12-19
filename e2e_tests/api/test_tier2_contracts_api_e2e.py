@@ -295,30 +295,22 @@ def test_fe06_distinct_failed_and_timeout_metric_states_and_invalid_reviews(
     project_id = project["id"]
     run = _seed_single_completed_run(client, project_id)
 
-    eval_out = client.evaluate_run(
-        project_id,
-        run["id"],
-        payload={
-            "coverage_trace": {
-                "covered_lines": 0,
-                "total_lines": 2,
-                "runner_status": "FAILED",
-                "error_message": "cov crashed",
-                "verified": True,
-            },
-            "mutation_report": {
-                "runner_status": "TIMEOUT",
-                "error_message": "mutmut timeout",
-                "verified": True,
-                "mutants": [],
-            },
-        },
+    # Spoofed client runtime/mutation payloads on public evaluate endpoint must fail closed with 422
+    spoof_resp = client.request(
+        "POST",
+        f"/api/v1/projects/{project_id}/evaluations/runs/{run['id']}/evaluate",
+        json={"run_status": "FAILED"},
+        expected_status=422,
     )
+    assert spoof_resp.json()["detail"]["code"] == "INPUT_INVALID"
+
+    eval_out = client.evaluate_run(project_id, run["id"])
     by_metric = {rec["metric_name"]: rec for rec in eval_out["metric_records"]}
+    assert by_metric["structural_validity"]["state"] == "MEASURED"
     assert by_metric["syntax_validity"]["state"] == "MEASURED"
-    assert by_metric["line_coverage"]["state"] == "FAILED"
+    assert by_metric["line_coverage"]["state"] == "N/A"
     assert by_metric["line_coverage"]["numeric_value"] is None
-    assert by_metric["mutation_score"]["state"] == "TIMEOUT"
+    assert by_metric["mutation_score"]["state"] == "N/A"
     assert by_metric["mutation_score"]["numeric_value"] is None
 
     for bad_payload in (

@@ -148,9 +148,12 @@ export function suggestInitialMapping(headers = []) {
 /**
  * Validates the current mapping configuration.
  *
+ * A CSV header may feed at most one canonical field (M07). Duplicate targets are
+ * blocking errors (mirrors the server `422 INPUT_INVALID` duplicate mapping rule).
+ *
  * @param {Record<string, string | null>} mapping
  * @param {string[]} headers
- * @returns {{ isValid: boolean, errors: Record<string, string>, warnings: string[] }}
+ * @returns {{ isValid: boolean, errors: Record<string, string>, duplicates: Array<{ column: string, fields: string[] }>, warnings: string[] }}
  */
 export function validateMapping(mapping = {}, headers = []) {
   const errors = {}
@@ -164,26 +167,39 @@ export function validateMapping(mapping = {}, headers = []) {
     errors.function_name = `Mapped column "${funcCol}" does not exist in CSV headers.`
   }
 
-  // Check for duplicate assignments: two canonical fields mapped to the same CSV header
+  // Check unknown columns on optional fields too
+  for (const [key, col] of Object.entries(mapping)) {
+    if (!col || key === 'function_name' || errors[key]) continue
+    if (!headers.includes(col)) errors[key] = `Mapped column "${col}" does not exist in CSV headers.`
+  }
+
+  // Duplicate assignments: two canonical fields mapped to the same CSV header
   const headerUsage = new Map()
   for (const [key, col] of Object.entries(mapping)) {
     if (!col) continue
-    if (!headerUsage.has(col)) {
-      headerUsage.set(col, [])
-    }
+    if (!headerUsage.has(col)) headerUsage.set(col, [])
     headerUsage.get(col).push(key)
   }
 
+  const duplicates = []
   for (const [col, keys] of headerUsage.entries()) {
-    if (keys.length > 1) {
-      const fieldLabels = keys.map((k) => CANONICAL_FIELDS.find((f) => f.key === k)?.label || k).join(' and ')
-      warnings.push(`CSV column "${col}" is mapped to multiple fields: ${fieldLabels}.`)
+    if (keys.length < 2) continue
+    duplicates.push({ column: col, fields: keys })
+    const fieldLabels = keys.map((k) => CANONICAL_FIELDS.find((f) => f.key === k)?.label || k).join(' and ')
+    for (const key of keys) {
+      errors[key] ??= `CSV column "${col}" is already mapped to ${fieldLabels}. Each column can map to one field only.`
     }
+  }
+  if (duplicates.length) {
+    errors.duplicates = duplicates
+      .map(({ column, fields }) => `CSV column "${column}" is mapped to multiple fields: ${fields.map((k) => CANONICAL_FIELDS.find((f) => f.key === k)?.label || k).join(' and ')}.`)
+      .join(' ')
   }
 
   return {
     isValid: Object.keys(errors).length === 0,
     errors,
+    duplicates,
     warnings,
   }
 }

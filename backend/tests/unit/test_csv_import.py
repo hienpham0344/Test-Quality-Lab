@@ -111,9 +111,9 @@ def test_large_quoted_python_cell_is_supported():
 
 
 def test_mapping_preserves_values_and_omits_only_blank_optional_cells():
-    parsed = parse_csv(b"name,expected,input,code\nf,0,false,def f(): return 0\ng,null,[],\nh, , ,\n")
+    parsed = parse_csv(b"name,id,expected,input,code\nf,f,0,false,def f(): return 0\ng,g,null,[],\nh,h, , ,\n")
     rows = map_rows(parsed, {
-        "function_name": "name", "task_id": "name", "expected_output": "expected",
+        "function_name": "name", "task_id": "id", "expected_output": "expected",
         "input_data": "input", "python_source": "code",
     })
     assert rows[0] == {
@@ -160,3 +160,22 @@ def test_mapping_parameter_must_be_a_json_object_with_unique_keys(value):
 def test_mapping_parameter_decodes_canonical_to_original_headers():
     assert decode_mapping('{"function_name":"Tên hàm"}') == {"function_name": "Tên hàm"}
     assert decode_mapping('{"function_name":"Tên hàm 😀"}') == {"function_name": "Tên hàm 😀"}
+
+
+@pytest.mark.parametrize("mapping,offending", [
+    ({"function_name": "Fn", "task_id": "  fn "}, {"function_name", "task_id"}),
+    ({"function_name": "fn", "input_data": "Data", "expected_output": "data "},
+     {"input_data", "expected_output"}),
+])
+def test_reject_multiple_targets_for_normalized_header(mapping, offending):
+    with pytest.raises(AppError) as error:
+        map_rows(parse_csv(b" Fn ,Data\nf,0\n"), mapping)
+    assert error.value.code == ErrorCode.INPUT_INVALID
+    assert set(error.value.fields) == {f"mapping.{name}" for name in offending}
+
+
+def test_ambiguous_mapped_header_identifies_affected_field():
+    with pytest.raises(AppError) as error:
+        parse_csv(b"Fn, fn \nf,g\n", mapping={"function_name": "FN"})
+    assert error.value.code == ErrorCode.INPUT_INVALID
+    assert set(error.value.fields) == {"headers", "mapping.function_name"}

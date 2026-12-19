@@ -190,7 +190,7 @@ def build_source_snapshot() -> dict[str, Any]:
         "source_hashes": source_hashes,
         "source_digest": source_digest,
         "python": sys.version.split()[0],
-        "scope": "Backend S1-S7 + Phase 0/1 E2E stabilization & workflow + Frontend Vitest",
+        "scope": "Backend S1-S7 + SRS v1.2 remediation + Phase 0/1 E2E stabilization & workflow + Frontend Vitest",
         "unchanged_after_audit": True,
         "automation_sha256": _sha256_file(lab3_path),
         "test_source_hashes": test_hashes,
@@ -200,7 +200,10 @@ def build_source_snapshot() -> dict[str, Any]:
 def build_backend_inventory() -> dict[str, Any]:
     branch = _git("rev-parse", "--abbrev-ref", "HEAD")
     head = _git("rev-parse", "HEAD")
-    origin_main = _git("rev-parse", "origin/main")
+    try:
+        origin_main = _git("rev-parse", "origin/main")
+    except subprocess.CalledProcessError:
+        origin_main = _git("rev-parse", "main")
     merge_base = _git("merge-base", "HEAD", "origin/main")
     commits_ahead = [
         ln for ln in _git("log", f"{origin_main}..HEAD", "--oneline").splitlines() if ln.strip()

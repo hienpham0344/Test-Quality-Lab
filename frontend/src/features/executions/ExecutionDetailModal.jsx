@@ -21,7 +21,12 @@ import {
   X,
   Slash,
 } from 'lucide-react'
-import { ApiError, getRunEvaluation, withSessionRefresh } from '../../services/api'
+import {
+  ApiError,
+  getRunEvaluation,
+  indexMetricsByCanonicalName,
+  withSessionRefresh,
+} from '../../services/api'
 import { ExecutionStatusBadge } from './ExecutionStatusBadge'
 import { ExecutionMetricBadge } from './ExecutionMetricBadge'
 import { SafeLogViewer } from './SafeLogViewer'
@@ -34,33 +39,33 @@ import { formatDate } from '../../lib/format-date'
 function metricRecordToDisplay(record) {
   if (!record) return 'N/A'
   if (record.state === 'MEASURED') {
-    return typeof record.numeric_value === 'number' ? record.numeric_value : 'N/A'
+    return typeof record.numeric_value === 'number' && Number.isFinite(record.numeric_value)
+      ? record.numeric_value
+      : 'N/A'
   }
   if (record.state === 'FAILED') return 'FAILED'
   if (record.state === 'TIMEOUT') return 'TIMEOUT'
-  return 'N/A'
-}
-
-function syntaxRecordToValidity(record) {
-  if (!record) return 'N/A'
-  if (record.state === 'MEASURED' && typeof record.numeric_value === 'number') {
-    return record.numeric_value > 0 ? 'PASSED' : 'FAILED'
-  }
-  if (record.state === 'TIMEOUT') return 'TIMEOUT'
-  if (record.state === 'FAILED') return 'FAILED'
   return 'N/A'
 }
 
 function mapEvaluationToMetrics(evaluation) {
-  const byName = Object.fromEntries(
-    (evaluation?.metric_records || []).map((rec) => [rec.metric_name, rec]),
-  )
+  const byName = indexMetricsByCanonicalName(evaluation?.metric_records || [])
+  const syntaxValidity = metricRecordToDisplay(byName.syntax_validity)
   return {
+    structural_validity: metricRecordToDisplay(byName.structural_validity),
+    syntax_validity: syntaxValidity,
+    // Preserve numeric zero (0.0% MEASURED) distinctly from FAILED!
+    validity: syntaxValidity,
+    pytest_collection: metricRecordToDisplay(byName.pytest_collection),
+    runtime_pass_rate: metricRecordToDisplay(byName.runtime_pass_rate),
     coverage: metricRecordToDisplay(byName.line_coverage),
+    line_coverage: metricRecordToDisplay(byName.line_coverage),
+    branch_coverage: metricRecordToDisplay(byName.branch_coverage),
     mutation_score: metricRecordToDisplay(byName.mutation_score),
     assertion_score: metricRecordToDisplay(byName.assertion_quality),
-    validity: syntaxRecordToValidity(byName.syntax_validity),
-    branch_coverage: metricRecordToDisplay(byName.branch_coverage),
+    assertion_quality: metricRecordToDisplay(byName.assertion_quality),
+    execution_duration: metricRecordToDisplay(byName.execution_duration),
+    generation_success_rate: metricRecordToDisplay(byName.generation_success_rate),
   }
 }
 
@@ -215,10 +220,12 @@ export function ExecutionDetailModal({
   const logs = execution?.logs || []
   const cancellable = isCancellable(execution?.status)
 
-  // Test case counts for pass/fail breakdown
+  // SRS v1.2 Appendix D Runtime Pass Rate: Passed / (Passed + Failed + Error) * 100
+  // Excludes Skipped and Timeout; returns N/A when denominator is 0 or runner did not execute.
   const caseCounts = useMemo(() => {
     let passed = 0
     let failed = 0
+    let error = 0
     let timeout = 0
     let skipped = 0
 
@@ -226,15 +233,24 @@ export function ExecutionDetailModal({
       const s = (c.status || '').toUpperCase()
       if (s === 'PASSED') passed++
       else if (s === 'FAILED') failed++
+      else if (s === 'ERROR') error++
       else if (s === 'TIMEOUT') timeout++
       else skipped++
     }
 
     const total = cases.length
-    const passRate = total > 0 ? ((passed / total) * 100).toFixed(1) : '0.0'
+    const execStatus = (execution?.status || '').toUpperCase()
+    const runnerDidNotExecute =
+      ['BLOCKED', 'QUEUED', 'PENDING'].includes(execStatus) ||
+      (execStatus === 'CANCELLED' && !execution?.started_at)
+    const denominator = passed + failed + error
+    const passRate =
+      !runnerDidNotExecute && denominator > 0
+        ? ((passed / denominator) * 100).toFixed(1)
+        : null
 
-    return { total, passed, failed, timeout, skipped, passRate }
-  }, [cases])
+    return { total, passed, failed, error, timeout, skipped, denominator, passRate }
+  }, [cases, execution?.status, execution?.started_at])
 
   // Filter test cases based on status and search
   const filteredCases = useMemo(() => {
@@ -308,15 +324,15 @@ export function ExecutionDetailModal({
 
   return (
     <>
-      <Modal labelledBy="execution-detail-title" onClose={onClose} className="max-w-4xl border-slate-800">
+      <Modal labelledBy="execution-detail-title" onClose={onClose} className="max-w-4xl border-carbon-700 bg-carbon-850">
         <div className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden">
           {/* Header */}
-          <div className="flex items-center justify-between border-b border-slate-800 px-6 py-4 bg-slate-950/40">
+          <div className="flex items-center justify-between border-b border-carbon-700 px-5 py-3.5 bg-carbon-900">
             <div className="flex items-center gap-3">
-              <h3 id="execution-detail-title" className="text-base font-semibold text-white">
+              <h3 id="execution-detail-title" className="text-base font-semibold text-zinc-100">
                 {execution.suite_name}
               </h3>
-              <span className="font-mono text-xs text-slate-400">({execution.id})</span>
+              <span className="font-mono text-xs text-zinc-400">({execution.id})</span>
               <ExecutionStatusBadge status={execution.status} />
             </div>
             <div className="flex items-center gap-3">
@@ -324,7 +340,7 @@ export function ExecutionDetailModal({
                 <button
                   type="button"
                   onClick={() => onCancelClick(execution)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium text-rose-300 border border-rose-800/80 bg-rose-950/50 hover:bg-rose-900/60 hover:text-white transition cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium text-red-200 border border-red-800 bg-red-950 hover:bg-red-900 hover:text-white transition cursor-pointer"
                 >
                   <Ban size={13} />
                   <span>Cancel Run</span>
@@ -334,7 +350,7 @@ export function ExecutionDetailModal({
                 type="button"
                 onClick={onClose}
                 aria-label="Close dialog" data-initial-focus
-                className="text-slate-400 hover:text-white transition p-1"
+                className="text-zinc-400 hover:text-white transition p-1 rounded hover:bg-carbon-800"
               >
                 <X size={20} />
               </button>
@@ -342,15 +358,15 @@ export function ExecutionDetailModal({
           </div>
 
           {/* Navigation Sub-Tabs */}
-          <div className="flex items-center gap-1 px-6 pt-3 border-b border-slate-800 bg-slate-950/20 text-xs">
+          <div className="flex items-center gap-1 px-5 pt-2.5 border-b border-carbon-700 bg-carbon-900 text-xs">
             <button
               type="button"
               data-testid="tab-all-overview"
               onClick={() => setActiveTab('all')}
               className={`flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium transition cursor-pointer ${
                 activeTab === 'all'
-                  ? 'border-indigo-500 text-white bg-slate-800/40'
-                  : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/20'
+                  ? 'border-zinc-100 text-zinc-100 bg-carbon-800/60'
+                  : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-carbon-850'
               }`}
             >
               <Layers size={13} />
@@ -362,21 +378,21 @@ export function ExecutionDetailModal({
               onClick={() => setActiveTab('quality')}
               className={`flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium transition cursor-pointer ${
                 activeTab === 'quality'
-                  ? 'border-cyan-500 text-white bg-slate-800/40'
-                  : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/20'
+                  ? 'border-zinc-100 text-zinc-100 bg-carbon-800/60'
+                  : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-carbon-850'
               }`}
             >
-              <Dna size={13} className="text-violet-400" />
+              <Dna size={13} className="text-zinc-300" />
               <span>Quality evaluation</span>
             </button>
             <button
               type="button"
               data-testid="tab-test-cases"
               onClick={() => setActiveTab('cases')}
-              className={`flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium transition cursor-pointer ${
+              className={`flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium transition cursor-pointer tabular-nums ${
                 activeTab === 'cases'
-                  ? 'border-emerald-500 text-white bg-slate-800/40'
-                  : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/20'
+                  ? 'border-zinc-100 text-zinc-100 bg-carbon-800/60'
+                  : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-carbon-850'
               }`}
             >
               <FileCode size={13} className="text-emerald-400" />
@@ -386,10 +402,10 @@ export function ExecutionDetailModal({
               type="button"
               data-testid="tab-safe-logs"
               onClick={() => setActiveTab('logs')}
-              className={`flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium transition cursor-pointer ${
+              className={`flex items-center gap-1.5 px-3 py-2 border-b-2 font-medium transition cursor-pointer tabular-nums ${
                 activeTab === 'logs'
-                  ? 'border-amber-500 text-white bg-slate-800/40'
-                  : 'border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-800/20'
+                  ? 'border-zinc-100 text-zinc-100 bg-carbon-800/60'
+                  : 'border-transparent text-zinc-400 hover:text-zinc-200 hover:bg-carbon-850'
               }`}
             >
               <Terminal size={13} className="text-amber-400" />
@@ -483,9 +499,9 @@ export function ExecutionDetailModal({
               <div
                 data-testid="evaluation-loading-state"
                 role="status"
-                className="rounded-lg border border-indigo-800/60 bg-indigo-950/30 p-3 text-xs text-indigo-200 flex items-center gap-2"
+                className="rounded-lg border border-carbon-600 bg-carbon-900 p-3 text-xs text-zinc-200 flex items-center gap-2"
               >
-                <RefreshCw size={14} className="animate-spin text-indigo-400 shrink-0" />
+                <RefreshCw size={14} className="animate-spin text-sky-400 shrink-0" />
                 <span>Loading evaluation results…</span>
               </div>
             )}
@@ -493,12 +509,12 @@ export function ExecutionDetailModal({
             {showNotEvaluated && (
               <div
                 data-testid="evaluation-not-evaluated"
-                className="rounded-lg border border-slate-700/80 bg-slate-900/70 p-3.5 text-xs text-slate-300 flex items-start gap-2.5"
+                className="rounded-lg border border-carbon-700 bg-carbon-900 p-3.5 text-xs text-zinc-300 flex items-start gap-2.5"
               >
-                <Info size={15} className="text-slate-400 shrink-0 mt-0.5" />
+                <Info size={15} className="text-zinc-400 shrink-0 mt-0.5" />
                 <div className="space-y-0.5">
-                  <p className="font-semibold text-white">Not yet evaluated</p>
-                  <p className="text-slate-400 leading-relaxed">
+                  <p className="font-semibold text-zinc-100">Not yet evaluated</p>
+                  <p className="text-zinc-400 leading-relaxed">
                     Evaluation metrics have not been recorded for this execution yet. Displayed metric badges reflect N/A rather than numeric zero or failure.
                   </p>
                 </div>
@@ -562,10 +578,15 @@ export function ExecutionDetailModal({
             )}
 
             {/* Key Metrics Breakdown */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 p-4 rounded-lg border border-slate-800 bg-slate-950/60">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 p-4 rounded-lg border border-carbon-700 bg-carbon-900 tabular-nums">
               <ExecutionMetricBadge
                 label="Line Coverage"
                 value={effectiveExecution.metrics?.coverage}
+                isRate={true}
+              />
+              <ExecutionMetricBadge
+                label="Branch Coverage"
+                value={effectiveExecution.metrics?.branch_coverage}
                 isRate={true}
               />
               <ExecutionMetricBadge
@@ -579,23 +600,29 @@ export function ExecutionDetailModal({
                 isRate={true}
               />
               <ExecutionMetricBadge
-                label="Validity"
-                value={effectiveExecution.metrics?.validity}
-                isRate={false}
+                label="Syntax Validity"
+                value={effectiveExecution.metrics?.syntax_validity ?? effectiveExecution.metrics?.validity}
+                isRate={true}
               />
               <div className="flex flex-col gap-1">
-                <span className="text-xs text-slate-400">Total Cases</span>
-                <div className="flex items-center gap-1 text-xs font-mono text-white pt-0.5">
+                <span className="text-xs text-zinc-400">Total Cases</span>
+                <div className="flex flex-wrap items-center gap-1 text-xs font-mono text-zinc-100 pt-0.5 tabular-nums">
                   <span className="text-emerald-400 font-semibold">{execution.passed_cases || 0} passed</span>
-                  <span className="text-slate-500">/</span>
-                  <span className="text-rose-400">{execution.failed_cases || 0} failed</span>
-                  {execution.timeout_cases > 0 && (
+                  <span className="text-zinc-500">/</span>
+                  <span className="text-red-400">{execution.failed_cases || 0} failed</span>
+                  {(execution.error_cases > 0 || caseCounts.error > 0) && (
                     <>
-                      <span className="text-slate-500">/</span>
-                      <span className="text-red-400">{execution.timeout_cases} timeout</span>
+                      <span className="text-zinc-500">/</span>
+                      <span className="text-rose-400">{execution.error_cases || caseCounts.error} error</span>
                     </>
                   )}
-                  <span className="text-slate-400">({execution.total_cases} total)</span>
+                  {execution.timeout_cases > 0 && (
+                    <>
+                      <span className="text-zinc-500">/</span>
+                      <span className="text-amber-400">{execution.timeout_cases} timeout</span>
+                    </>
+                  )}
+                  <span className="text-zinc-400">({execution.total_cases} total)</span>
                 </div>
               </div>
             </div>
@@ -645,26 +672,34 @@ export function ExecutionDetailModal({
             {/* Test Cases Section with Pass/Fail UX (UC-09) */}
             {(activeTab === 'all' || activeTab === 'cases') && (
               <div className="space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <h4 className="text-xs font-semibold text-slate-300 uppercase tracking-wider">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 tabular-nums">
+                  <h4 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
                     Executed Test Cases ({cases.length})
                   </h4>
                   {cases.length > 0 && (
-                    <div className="flex items-center gap-2 text-xs">
-                      <span className="text-slate-400">Pass Rate:</span>
-                      <span className="font-mono font-semibold text-emerald-400">
-                        {caseCounts.passRate}%
-                      </span>
-                      <span className="text-slate-500">
-                        ({caseCounts.passed}/{caseCounts.total})
-                      </span>
+                    <div className="flex items-center gap-2 text-xs tabular-nums">
+                      <span className="text-zinc-400">Pass Rate:</span>
+                      {caseCounts.passRate !== null ? (
+                        <>
+                          <span className="font-mono font-semibold text-emerald-400">
+                            {caseCounts.passRate}%
+                          </span>
+                          <span className="font-mono text-zinc-500">
+                            ({caseCounts.passed}/{caseCounts.denominator})
+                          </span>
+                        </>
+                      ) : (
+                        <span className="rounded border border-carbon-600 bg-carbon-800 px-1.5 py-0.5 font-mono text-zinc-400">
+                          N/A
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>
 
                 {/* Pass/Fail Progress Bar */}
                 {cases.length > 0 && (
-                  <div className="h-2 w-full bg-slate-800 rounded-full overflow-hidden flex">
+                  <div className="h-2 w-full bg-carbon-900 border border-carbon-700 rounded-full overflow-hidden flex">
                     <div
                       style={{ width: `${(caseCounts.passed / caseCounts.total) * 100}%` }}
                       className="bg-emerald-500 h-full transition-all"
@@ -672,12 +707,17 @@ export function ExecutionDetailModal({
                     />
                     <div
                       style={{ width: `${(caseCounts.failed / caseCounts.total) * 100}%` }}
-                      className="bg-rose-500 h-full transition-all"
+                      className="bg-red-500 h-full transition-all"
                       title={`Failed: ${caseCounts.failed}`}
                     />
                     <div
+                      style={{ width: `${(caseCounts.error / caseCounts.total) * 100}%` }}
+                      className="bg-rose-600 h-full transition-all"
+                      title={`Error: ${caseCounts.error}`}
+                    />
+                    <div
                       style={{ width: `${(caseCounts.timeout / caseCounts.total) * 100}%` }}
-                      className="bg-red-600 h-full transition-all"
+                      className="bg-amber-500 h-full transition-all"
                       title={`Timeout: ${caseCounts.timeout}`}
                     />
                   </div>
@@ -685,15 +725,15 @@ export function ExecutionDetailModal({
 
                 {/* Filter Pills and Search for Test Cases */}
                 {cases.length > 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-slate-950/60 border border-slate-800">
-                    <div className="flex items-center gap-1 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg bg-carbon-900 border border-carbon-700">
+                    <div className="flex flex-wrap items-center gap-1 text-xs tabular-nums">
                       <button
                         type="button"
                         onClick={() => setTestCaseFilter('all')}
                         className={`px-2.5 py-1 rounded font-medium transition cursor-pointer ${
                           testCaseFilter === 'all'
-                            ? 'bg-slate-700 text-white'
-                            : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                            ? 'bg-zinc-100 text-zinc-950'
+                            : 'text-zinc-400 hover:text-white hover:bg-carbon-800'
                         }`}
                       >
                         All ({caseCounts.total})
@@ -704,7 +744,7 @@ export function ExecutionDetailModal({
                         className={`px-2.5 py-1 rounded font-medium transition cursor-pointer ${
                           testCaseFilter === 'PASSED'
                             ? 'bg-emerald-800 text-white'
-                            : 'text-slate-400 hover:text-emerald-300 hover:bg-slate-800'
+                            : 'text-zinc-400 hover:text-emerald-300 hover:bg-carbon-800'
                         }`}
                       >
                         Passed ({caseCounts.passed})
@@ -714,41 +754,67 @@ export function ExecutionDetailModal({
                         onClick={() => setTestCaseFilter('FAILED')}
                         className={`px-2.5 py-1 rounded font-medium transition cursor-pointer ${
                           testCaseFilter === 'FAILED'
-                            ? 'bg-rose-800 text-white'
-                            : 'text-slate-400 hover:text-rose-300 hover:bg-slate-800'
+                            ? 'bg-red-800 text-white'
+                            : 'text-zinc-400 hover:text-red-300 hover:bg-carbon-800'
                         }`}
                       >
                         Failed ({caseCounts.failed})
                       </button>
+                      {caseCounts.error > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setTestCaseFilter('ERROR')}
+                          className={`px-2.5 py-1 rounded font-medium transition cursor-pointer ${
+                            testCaseFilter === 'ERROR'
+                              ? 'bg-rose-800 text-white'
+                              : 'text-zinc-400 hover:text-rose-300 hover:bg-carbon-800'
+                          }`}
+                        >
+                          Error ({caseCounts.error})
+                        </button>
+                      )}
                       {caseCounts.timeout > 0 && (
                         <button
                           type="button"
                           onClick={() => setTestCaseFilter('TIMEOUT')}
                           className={`px-2.5 py-1 rounded font-medium transition cursor-pointer ${
                             testCaseFilter === 'TIMEOUT'
-                              ? 'bg-red-800 text-white'
-                              : 'text-slate-400 hover:text-red-300 hover:bg-slate-800'
+                              ? 'bg-amber-800 text-white'
+                              : 'text-zinc-400 hover:text-amber-300 hover:bg-carbon-800'
                           }`}
                         >
                           Timeout ({caseCounts.timeout})
                         </button>
                       )}
+                      {caseCounts.skipped > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setTestCaseFilter('SKIPPED')}
+                          className={`px-2.5 py-1 rounded font-medium transition cursor-pointer ${
+                            testCaseFilter === 'SKIPPED'
+                              ? 'bg-carbon-700 text-white'
+                              : 'text-zinc-400 hover:text-zinc-200 hover:bg-carbon-800'
+                          }`}
+                        >
+                          Skipped ({caseCounts.skipped})
+                        </button>
+                      )}
                     </div>
 
                     <div className="relative">
-                      <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400" />
                       <input
                         type="text"
                         placeholder="Filter test cases..."
                         value={testCaseSearch}
                         onChange={(e) => setTestCaseSearch(e.target.value)}
-                        className="w-44 pl-8 pr-6 py-1 bg-slate-900 border border-slate-700 rounded text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                        className="w-44 pl-8 pr-6 py-1 bg-carbon-950 border border-carbon-600 rounded text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-zinc-400"
                       />
                       {testCaseSearch && (
                         <button
                           type="button"
                           onClick={() => setTestCaseSearch('')}
-                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
                           aria-label="Clear test case search"
                         >
                           <X size={12} />
@@ -760,17 +826,17 @@ export function ExecutionDetailModal({
 
                 {/* Test Cases Table */}
                 {cases.length === 0 ? (
-                  <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/40 text-center text-xs text-slate-500 italic">
+                  <div className="p-4 rounded-lg border border-carbon-700 bg-carbon-900 text-center text-xs text-zinc-500 italic">
                     No individual test cases recorded for this run.
                   </div>
                 ) : filteredCases.length === 0 ? (
-                  <div className="p-4 rounded-lg border border-slate-800 bg-slate-950/40 text-center text-xs text-slate-500 italic">
+                  <div className="p-4 rounded-lg border border-carbon-700 bg-carbon-900 text-center text-xs text-zinc-500 italic">
                     No test cases match filter &quot;{testCaseFilter}&quot; / &quot;{testCaseSearch}&quot;.
                   </div>
                 ) : (
-                  <div className="rounded-lg border border-slate-800 overflow-hidden">
+                  <div className="rounded-lg border border-carbon-700 overflow-hidden">
                     <table className="w-full text-left text-xs">
-                      <thead className="bg-slate-950/80 text-slate-400 border-b border-slate-800">
+                      <thead className="bg-carbon-900 text-zinc-400 border-b border-carbon-700">
                         <tr>
                           <th className="px-3.5 py-2 font-medium">Test Case</th>
                           <th className="px-3 py-2 font-medium">Status</th>
@@ -781,61 +847,69 @@ export function ExecutionDetailModal({
                           <th className="px-3 py-2 font-medium text-right">Action</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-800/80 font-mono text-[11px]">
-                        {filteredCases.map((c) => (
-                          <tr
-                            key={c.id}
-                            className="hover:bg-slate-800/30 transition group"
-                          >
-                            <td className="px-3.5 py-2 text-white font-medium">
-                              <span className="font-semibold">{c.name}</span>
-                            </td>
-                            <td className="px-3 py-2">
-                              {c.status === 'PASSED' && (
-                                <span className="text-emerald-400 inline-flex items-center gap-1 font-semibold">
-                                  <CheckCircle2 size={12} /> PASSED
-                                </span>
-                              )}
-                              {c.status === 'FAILED' && (
-                                <span className="text-rose-400 inline-flex items-center gap-1 font-semibold">
-                                  <AlertOctagon size={12} /> FAILED
-                                </span>
-                              )}
-                              {c.status === 'TIMEOUT' && (
-                                <span className="text-red-400 inline-flex items-center gap-1 font-semibold">
-                                  <Timer size={12} /> TIMEOUT
-                                </span>
-                              )}
-                              {c.status !== 'PASSED' && c.status !== 'FAILED' && c.status !== 'TIMEOUT' && (
-                                <span className="text-zinc-400 inline-flex items-center gap-1 font-semibold">
-                                  <Slash size={12} /> {c.status || 'SKIPPED'}
-                                </span>
-                              )}
-                            </td>
-                            <td className="px-3 py-2 text-slate-300">{formatDuration(c.duration_ms)}</td>
-                            <td className="px-3 py-2">
-                              <ExecutionMetricBadge value={c.coverage} isRate={true} />
-                            </td>
-                            <td className="px-3 py-2">
-                              <ExecutionMetricBadge value={c.mutation_score} isRate={true} />
-                            </td>
-                            <td className="px-3 py-2 text-slate-400 truncate max-w-[200px]" title={c.error || ''}>
-                              {c.error ? <span className="text-rose-300 font-sans">{c.error}</span> : '—'}
-                            </td>
-                            <td className="px-3 py-2 text-right">
-                              <button
-                                type="button"
-                                onClick={() => setSelectedTestCase(c)}
-                                data-testid={`inspect-case-btn-${c.id}`}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-700 bg-slate-800 text-[11px] text-slate-300 hover:text-white hover:bg-slate-700 transition cursor-pointer"
-                                title="Inspect test case details, input/output, and traceback"
-                              >
-                                <Eye size={11} />
-                                <span>Details</span>
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                      <tbody className="divide-y divide-carbon-700/80 font-mono text-[11px] tabular-nums">
+                        {filteredCases.map((c) => {
+                          const rowStatus = (c.status || 'SKIPPED').toUpperCase()
+                          return (
+                            <tr
+                              key={c.id}
+                              className="hover:bg-carbon-800/70 transition group"
+                            >
+                              <td className="px-3.5 py-2 text-zinc-100 font-medium">
+                                <span className="font-semibold">{c.name}</span>
+                              </td>
+                              <td className="px-3 py-2">
+                                {rowStatus === 'PASSED' && (
+                                  <span className="text-emerald-400 inline-flex items-center gap-1 font-semibold">
+                                    <CheckCircle2 size={12} /> PASSED
+                                  </span>
+                                )}
+                                {rowStatus === 'FAILED' && (
+                                  <span className="text-red-400 inline-flex items-center gap-1 font-semibold">
+                                    <AlertOctagon size={12} /> FAILED
+                                  </span>
+                                )}
+                                {rowStatus === 'ERROR' && (
+                                  <span className="text-rose-400 inline-flex items-center gap-1 font-semibold">
+                                    <AlertTriangle size={12} /> ERROR
+                                  </span>
+                                )}
+                                {rowStatus === 'TIMEOUT' && (
+                                  <span className="text-amber-400 inline-flex items-center gap-1 font-semibold">
+                                    <Timer size={12} /> TIMEOUT
+                                  </span>
+                                )}
+                                {rowStatus !== 'PASSED' && rowStatus !== 'FAILED' && rowStatus !== 'ERROR' && rowStatus !== 'TIMEOUT' && (
+                                  <span className="text-zinc-400 inline-flex items-center gap-1 font-semibold">
+                                    <Slash size={12} /> {rowStatus}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-3 py-2 text-zinc-300 tabular-nums">{formatDuration(c.duration_ms)}</td>
+                              <td className="px-3 py-2">
+                                <ExecutionMetricBadge value={c.coverage} isRate={true} />
+                              </td>
+                              <td className="px-3 py-2">
+                                <ExecutionMetricBadge value={c.mutation_score} isRate={true} />
+                              </td>
+                              <td className="px-3 py-2 text-zinc-400 truncate max-w-[200px]" title={c.error || ''}>
+                                {c.error ? <span className="text-red-300 font-sans">{c.error}</span> : '—'}
+                              </td>
+                              <td className="px-3 py-2 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedTestCase(c)}
+                                  data-testid={`inspect-case-btn-${c.id}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-carbon-600 bg-carbon-800 text-[11px] text-zinc-200 hover:text-white hover:bg-carbon-700 transition cursor-pointer"
+                                  title="Inspect test case details, input/output, and traceback"
+                                >
+                                  <Eye size={11} />
+                                  <span>Details</span>
+                                </button>
+                              </td>
+                            </tr>
+                          )
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -855,11 +929,11 @@ export function ExecutionDetailModal({
           </div>
 
           {/* Footer */}
-          <div className="border-t border-slate-800 px-6 py-3 bg-slate-950/40 flex justify-end">
+          <div className="border-t border-carbon-700 px-5 py-3 bg-carbon-900 flex justify-end">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-1.5 rounded-lg border border-slate-700 bg-slate-800 text-xs font-medium text-slate-200 hover:bg-slate-700 hover:text-white transition cursor-pointer"
+              className="px-4 py-1.5 rounded-md border border-carbon-600 bg-carbon-800 text-xs font-medium text-zinc-200 hover:bg-carbon-700 hover:text-white transition cursor-pointer"
             >
               Close
             </button>
@@ -871,6 +945,7 @@ export function ExecutionDetailModal({
       {selectedTestCase && (
         <TestCaseDetailModal
           testCase={selectedTestCase}
+          executionStatus={execution.status}
           onClose={() => setSelectedTestCase(null)}
           onViewInLogs={(caseName) => {
             setLogCaseFilter(caseName)

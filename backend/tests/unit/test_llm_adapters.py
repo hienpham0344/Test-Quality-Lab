@@ -179,3 +179,18 @@ def test_adapters_reject_empty_secret_and_boolean_token_counts() -> None:
     assert res.usage.prompt_tokens is None
     assert res.usage.completion_tokens is None
     assert res.usage.total_tokens == 5
+
+
+
+def test_retry_after_accepts_delta_and_http_date():
+    from datetime import UTC, datetime, timedelta
+    from email.utils import format_datetime
+
+    from app.infrastructure.llm.base import parse_retry_after
+
+    now = datetime.now(UTC)
+    assert parse_retry_after("12") == 12
+    assert 58 <= parse_retry_after(format_datetime(now + timedelta(minutes=1), usegmt=True)) <= 60
+    assert parse_retry_after(format_datetime(now - timedelta(days=1), usegmt=True)) == 0
+    for invalid in (None, "not a date", "-5", "NaN", "inf"):
+        assert parse_retry_after(invalid) is None

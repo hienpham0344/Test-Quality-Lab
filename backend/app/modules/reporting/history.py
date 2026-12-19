@@ -13,24 +13,21 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
 from app.core.exceptions import AppError, ErrorCode
-from app.modules.experiments.models import Experiment, ExperimentSnapshot
-from app.modules.generation.models import (
-    ACTIVE_JOB_STATUSES,
-    GenerationJob,
-    GenerationRun,
-    GenerationRunStatus,
-)
+from app.modules.generation.models import ACTIVE_JOB_STATUSES, GenerationRunStatus
 from app.modules.projects.repository import ProjectRepository
+from app.modules.reporting.repository import ReportingRepository
 
 STALE_AFTER = timedelta(minutes=10)
 HISTORY_LIMIT_MAX = 200
 STRATEGIES = ("L1", "L2", "L3", "L4", "L5")
-RUN_STATUSES = tuple(status.value for status in GenerationRunStatus)
+RUN_STATUSES = tuple(
+    dict.fromkeys([*(status.value for status in GenerationRunStatus), "PENDING"])
+)
+ACTIVE_FILTER_STATUSES = frozenset({"QUEUED", "PENDING", "RUNNING", "CANCELLING"})
 
 
 class ProgressRunOutput(BaseModel):
@@ -95,6 +92,7 @@ class HistoryFilters:
     function_name: str | None = None
     created_from: str | None = None
     created_to: str | None = None
+    search: str | None = None
     limit: int = 50
     offset: int = 0
 
@@ -106,10 +104,15 @@ def _bound(raw: str | None, field: str, *, end_of_day: bool) -> datetime | None:
     try:
         if len(text) == 10:
             return datetime.combine(date.fromisoformat(text), time.max if end_of_day else time.min)
-        parsed = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text)
+        parsed = datetime.fromisoformat(
+            text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+        )
     except ValueError as exc:
-        raise AppError(ErrorCode.INPUT_INVALID, "Invalid filter",
-                       {field: "Must be YYYY-MM-DD or an ISO 8601 datetime"}) from exc
+        raise AppError(
+            ErrorCode.INPUT_INVALID,
+            "Invalid filter",
+            {field: "Must be YYYY-MM-DD or an ISO 8601 datetime"},
+        ) from exc
     return parsed.astimezone(UTC).replace(tzinfo=None) if parsed.tzinfo else parsed
 
 
@@ -117,34 +120,8 @@ def _clean(raw: str | None) -> str | None:
     return raw.strip() if raw and raw.strip() else None
 
 
-@dataclass(frozen=True)
-class RunFilter:
-    """Validated history filters; the one rule set for `/history` (SQL) and `runs.csv` (in memory)."""
-
-    experiment_id: uuid.UUID | None
-    snapshot_id: uuid.UUID | None
-    status: str | None
-    strategy: str | None
-    provider: str | None  # lower-case
-    model: str | None  # lower-case, exact match
-    function_name: str | None
-    start: datetime | None
-    end: datetime | None
-
-    def matches(self, run: RunFields) -> bool:
-        checks = (
-            (self.experiment_id, run.experiment_id), (self.snapshot_id, run.snapshot_id),
-            (self.status, run.status.strip().upper()), (self.strategy, run.strategy),
-            (self.provider, run.provider.strip().lower()), (self.model, run.model.strip().lower()),
-            (self.function_name, run.function_name),
-        )
-        if any(wanted is not None and wanted != actual for wanted, actual in checks):
-            return False
-        return (self.start is None or run.created_at >= self.start) and (
-            self.end is None or run.created_at <= self.end)
-
-
 class RunFields(Protocol):
+    id: uuid.UUID
     experiment_id: uuid.UUID | None
     snapshot_id: uuid.UUID | None
     status: str
@@ -155,74 +132,151 @@ class RunFields(Protocol):
     created_at: datetime
 
 
-def normalize_run_filters(f: HistoryFilters, fields: dict[str, str] | None = None) -> RunFilter:
-    """Validate the history filter set; raises INPUT_INVALID with every bad field (plus ``fields``)."""
+@dataclass(frozen=True)
+class RunFilter:
+    """Validated history filters; shared across `/history`, `/results`, `/summary`, and `runs.csv`."""
+
+    experiment_id: uuid.UUID | None
+    snapshot_id: uuid.UUID | None
+    status: str | None
+    strategy: str | None
+    provider: str | None
+    model: str | None
+    function_name: str | None
+    start: datetime | None
+    end: datetime | None
+    search: str | None = None
+
+    def matches(self, run: RunFields) -> bool:
+        actual_status = run.status.strip().upper()
+        if self.status is not None:
+            if self.status == "ACTIVE":
+                if actual_status not in ACTIVE_FILTER_STATUSES:
+                    return False
+            elif actual_status != self.status:
+                return False
+
+        checks = (
+            (self.experiment_id, run.experiment_id),
+            (self.snapshot_id, run.snapshot_id),
+            (self.strategy, run.strategy),
+            (self.provider, run.provider.strip().lower()),
+            (self.model, run.model.strip().lower()),
+            (self.function_name, run.function_name),
+        )
+        if any(wanted is not None and wanted != actual for wanted, actual in checks):
+            return False
+        if self.start is not None and run.created_at < self.start:
+            return False
+        if self.end is not None and run.created_at > self.end:
+            return False
+        if self.search is not None:
+            haystack = " ".join(
+                str(part)
+                for part in (
+                    getattr(run, "id", None),
+                    getattr(run, "suite_name", None),
+                    getattr(run, "experiment_name", None),
+                    getattr(run, "dataset_name", None),
+                    getattr(run, "source_name", None),
+                    run.function_name,
+                    run.model,
+                    run.provider,
+                    run.strategy,
+                )
+                if part
+            ).lower()
+            if self.search not in haystack:
+                return False
+        return True
+
+
+def normalize_run_filters(
+    f: HistoryFilters,
+    fields: dict[str, str] | None = None,
+    *,
+    allow_ui_sentinels: bool = False,
+) -> RunFilter:
+    """Validate the shared run filter set; raises INPUT_INVALID with every bad field."""
     errors = dict(fields or {})
-    status = (_clean(f.status) or "").upper() or None
-    if status and status not in RUN_STATUSES:
-        errors["status"] = f"Allowed: {', '.join(RUN_STATUSES)}"
-    strategy = (_clean(f.strategy) or "").upper() or None
-    if strategy and strategy not in STRATEGIES:
-        errors["strategy"] = "Must be one of L1, L2, L3, L4, L5"
+    raw_status = (_clean(f.status) or "").upper() or None
+    if allow_ui_sentinels and raw_status == "ALL":
+        status = None
+    elif allow_ui_sentinels and raw_status == "ACTIVE":
+        status = "ACTIVE"
+    else:
+        status = raw_status
+        if status and status not in RUN_STATUSES:
+            errors["status"] = f"Allowed: {', '.join(RUN_STATUSES)}"
+
+    raw_strategy = (_clean(f.strategy) or "").upper() or None
+    if allow_ui_sentinels and raw_strategy == "ALL":
+        strategy = None
+    else:
+        strategy = raw_strategy
+        if strategy and strategy not in STRATEGIES:
+            errors["strategy"] = "Must be one of L1, L2, L3, L4, L5"
+
     if errors:
         raise AppError(ErrorCode.INPUT_INVALID, "Invalid filter", errors)
+
     start = _bound(f.created_from, "from", end_of_day=False)
     end = _bound(f.created_to, "to", end_of_day=True)
     if start and end and start > end:
         raise AppError(ErrorCode.INPUT_INVALID, "Invalid filter", {"from": "Must be <= to"})
-    provider, model = _clean(f.provider), _clean(f.model)
+
+    provider = _clean(f.provider)
+    if allow_ui_sentinels and provider and provider.upper() == "ALL":
+        provider = None
+    model = _clean(f.model)
+    if allow_ui_sentinels and model and model.upper() == "ALL":
+        model = None
+    search = _clean(f.search)
+
     return RunFilter(
-        experiment_id=f.experiment_id, snapshot_id=f.snapshot_id, status=status, strategy=strategy,
-        provider=provider.lower() if provider else None, model=model.lower() if model else None,
-        function_name=_clean(f.function_name), start=start, end=end,
+        experiment_id=f.experiment_id,
+        snapshot_id=f.snapshot_id,
+        status=status,
+        strategy=strategy,
+        provider=provider.lower() if provider else None,
+        model=model.lower() if model else None,
+        function_name=_clean(f.function_name),
+        start=start,
+        end=end,
+        search=search.lower() if search else None,
     )
 
 
 class ReportHistoryService:
     def __init__(self, db: Session) -> None:
-        self.db = db
+        self.repo = ReportingRepository(db)
         self.projects = ProjectRepository(db)
 
     def _require_project(self, owner_id: uuid.UUID, project_id: uuid.UUID) -> None:
         if self.projects.get(owner_id, project_id) is None:
             raise AppError(ErrorCode.NOT_FOUND, "Project not found")
 
-    def _snapshot(self, project_id: uuid.UUID, snapshot_id: uuid.UUID) -> ExperimentSnapshot:
-        snap = self.db.scalar(select(ExperimentSnapshot).where(
-            ExperimentSnapshot.id == snapshot_id, ExperimentSnapshot.project_id == project_id))
-        if snap is None:
-            raise AppError(ErrorCode.NOT_FOUND, "Snapshot not found")
-        return snap
-
-    def progress(self, owner_id: uuid.UUID, project_id: uuid.UUID, snapshot_id: uuid.UUID | None) -> ProgressOutput:
+    def progress(
+        self, owner_id: uuid.UUID, project_id: uuid.UUID, snapshot_id: uuid.UUID | None
+    ) -> ProgressOutput:
         """FR-RPT-001: counts per status, position of every run, and an explained mismatch."""
         self._require_project(owner_id, project_id)
-        runs_q = select(GenerationRun).where(GenerationRun.project_id == project_id)
-        jobs_q = select(GenerationJob).where(GenerationJob.project_id == project_id)
-        snap: ExperimentSnapshot | None = None
-        if snapshot_id is not None:
-            snap = self._snapshot(project_id, snapshot_id)
-            runs_q = runs_q.where(GenerationRun.snapshot_id == snapshot_id)
-            jobs_q = jobs_q.where(GenerationJob.snapshot_id == snapshot_id)
-        runs = list(self.db.scalars(runs_q.order_by(GenerationRun.created_at, GenerationRun.ordinal)))
-        jobs = list(self.db.scalars(jobs_q))
-        # Each generation job plans one full matrix of its snapshot; an unstarted snapshot plans one.
+        snap, runs, jobs, sizes = self.repo.load_progress_records(project_id, snapshot_id)
+        if snapshot_id is not None and snap is None:
+            raise AppError(ErrorCode.NOT_FOUND, "Snapshot not found")
+
         if snap is not None:
             planned = snap.run_count * max(len(jobs), 1)
         else:
-            sizes = {
-                s.id: s.run_count for s in self.db.scalars(
-                    select(ExperimentSnapshot).where(ExperimentSnapshot.id.in_({j.snapshot_id for j in jobs}))
-                )
-            } if jobs else {}
             planned = sum(sizes.get(job.snapshot_id, 0) for job in jobs)
 
-        by_status = {status: 0 for status in RUN_STATUSES}
+        by_status = {status.value: 0 for status in GenerationRunStatus}
         for run in runs:
             by_status[run.status] = by_status.get(run.status, 0) + 1
         now = utcnow()
         unconfirmed = [
-            job.id for job in jobs
+            job.id
+            for job in jobs
             if job.status in ACTIVE_JOB_STATUSES and now - job.updated_at > STALE_AFTER
         ]
         mismatch = None
@@ -235,70 +289,80 @@ class ReportHistoryService:
             )
         updated = max([r.updated_at for r in runs] + [j.updated_at for j in jobs], default=None)
         return ProgressOutput(
-            project_id=project_id, snapshot_id=snapshot_id, updated_at=updated, planned_runs=planned,
-            total_runs=len(runs), by_status=by_status, unconfirmed_jobs=unconfirmed, mismatch_reason=mismatch,
-            runs=[ProgressRunOutput(
-                run_id=r.id, job_id=r.job_id, ordinal=r.ordinal, function_name=r.function_name, provider=r.provider,
-                model=r.model, strategy=r.strategy, repeat_index=r.repeat_index, status=r.status,
-                attempt_count=r.attempt_count, updated_at=r.updated_at,
-            ) for r in runs],
+            project_id=project_id,
+            snapshot_id=snapshot_id,
+            updated_at=updated,
+            planned_runs=planned,
+            total_runs=len(runs),
+            by_status=by_status,
+            unconfirmed_jobs=unconfirmed,
+            mismatch_reason=mismatch,
+            runs=[
+                ProgressRunOutput(
+                    run_id=r.id,
+                    job_id=r.job_id,
+                    ordinal=r.ordinal,
+                    function_name=r.function_name,
+                    provider=r.provider,
+                    model=r.model,
+                    strategy=r.strategy,
+                    repeat_index=r.repeat_index,
+                    status=r.status,
+                    attempt_count=r.attempt_count,
+                    updated_at=r.updated_at,
+                )
+                for r in runs
+            ],
         )
 
-    def _history_query(
-        self, project_id: uuid.UUID, f: HistoryFilters
-    ) -> Select[GenerationRun, ExperimentSnapshot, Experiment]:
-        fields: dict[str, str] = {}
-        if not 1 <= f.limit <= HISTORY_LIMIT_MAX:
-            fields["limit"] = f"Must be between 1 and {HISTORY_LIMIT_MAX}"
-        if f.offset < 0:
-            fields["offset"] = "Must be >= 0"
-        n = normalize_run_filters(f, fields)
-
-        query = (
-            select(GenerationRun, ExperimentSnapshot, Experiment)
-            .join(ExperimentSnapshot, ExperimentSnapshot.id == GenerationRun.snapshot_id)
-            .join(Experiment, Experiment.id == ExperimentSnapshot.experiment_id)
-            .where(GenerationRun.project_id == project_id)  # owner scope first; filters only narrow it
-        )
-        if n.experiment_id:
-            query = query.where(Experiment.id == n.experiment_id)
-        if n.snapshot_id:
-            query = query.where(GenerationRun.snapshot_id == n.snapshot_id)
-        if n.status:
-            query = query.where(GenerationRun.status == n.status)
-        if n.strategy:
-            query = query.where(GenerationRun.strategy == n.strategy)
-        if n.provider:
-            query = query.where(func.lower(func.trim(GenerationRun.provider)) == n.provider)
-        if n.model:
-            query = query.where(func.lower(func.trim(GenerationRun.model)) == n.model)
-        if n.function_name:
-            query = query.where(GenerationRun.function_name == n.function_name)
-        if n.start:
-            query = query.where(GenerationRun.created_at >= n.start)
-        if n.end:
-            query = query.where(GenerationRun.created_at <= n.end)
-        return query
-
-    def history(self, owner_id: uuid.UUID, project_id: uuid.UUID, filters: HistoryFilters) -> tuple[list[HistoryItemOutput], int]:
+    def history(
+        self, owner_id: uuid.UUID, project_id: uuid.UUID, filters: HistoryFilters
+    ) -> tuple[list[HistoryItemOutput], int]:
         """FR-RPT-003: filtered runs of the owner's project with the matching total; empty is not an error."""
         self._require_project(owner_id, project_id)
-        query = self._history_query(project_id, filters)
-        total = self.db.scalar(select(func.count()).select_from(query.subquery())) or 0
-        rows = self.db.execute(
-            query.order_by(GenerationRun.created_at.desc(), GenerationRun.id.desc())
-            .limit(filters.limit).offset(filters.offset)
-        ).all()
+        fields: dict[str, str] = {}
+        if not 1 <= filters.limit <= HISTORY_LIMIT_MAX:
+            fields["limit"] = f"Must be between 1 and {HISTORY_LIMIT_MAX}"
+        if filters.offset < 0:
+            fields["offset"] = "Must be >= 0"
+        n = normalize_run_filters(filters, fields)
+
+        rows, total = self.repo.query_history_page(
+            project_id,
+            experiment_id=n.experiment_id,
+            snapshot_id=n.snapshot_id,
+            status=n.status,
+            strategy=n.strategy,
+            provider=n.provider,
+            model=n.model,
+            function_name=n.function_name,
+            start=n.start,
+            end=n.end,
+            search=n.search,
+            limit=filters.limit,
+            offset=filters.offset,
+        )
         items = [
             HistoryItemOutput(
-                run_id=run.id, job_id=run.job_id, experiment_id=exp.id, experiment_name=exp.name,
-                snapshot_id=snap.id, snapshot_number=snap.snapshot_number, function_name=run.function_name,
-                provider=run.provider, model=run.model, strategy=run.strategy, repeat_index=run.repeat_index,
+                run_id=run.id,
+                job_id=run.job_id,
+                experiment_id=exp.id,
+                experiment_name=exp.name,
+                snapshot_id=snap.id,
+                snapshot_number=snap.snapshot_number,
+                function_name=run.function_name,
+                provider=run.provider,
+                model=run.model,
+                strategy=run.strategy,
+                repeat_index=run.repeat_index,
                 status=run.status,
-                artifact_eligible=(run.validation or {}).get("eligible") if run.validation else None,
+                artifact_eligible=(run.validation or {}).get("eligible")
+                if run.validation
+                else None,
                 error_code=(run.error_info or {}).get("code") if run.error_info else None,
-                created_at=run.created_at, finished_at=run.finished_at,
+                created_at=run.created_at,
+                finished_at=run.finished_at,
             )
             for run, snap, exp in rows
         ]
-        return items, int(total)
+        return items, total

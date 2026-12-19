@@ -25,8 +25,8 @@ export const STATUS_DEFINITIONS = {
   RUNNING: {
     label: 'Running',
     description: 'Executing in the isolated sandbox',
-    badgeClass: 'bg-indigo-950/70 text-indigo-300 border-indigo-700/80',
-    dotClass: 'bg-indigo-400 animate-ping',
+    badgeClass: 'bg-sky-950/70 text-sky-200 border-sky-800',
+    dotClass: 'bg-sky-400 animate-ping',
     cancellable: true,
   },
   CANCELLING: {
@@ -67,8 +67,8 @@ export const STATUS_DEFINITIONS = {
   BLOCKED: {
     label: 'Blocked',
     description: 'Sandbox execution is disabled until the security review passes. Nothing was run, so coverage and mutation metrics are N/A.',
-    badgeClass: 'bg-slate-800/80 text-slate-200 border-slate-600',
-    dotClass: 'bg-slate-400',
+    badgeClass: 'bg-carbon-800 text-zinc-200 border-carbon-600',
+    dotClass: 'bg-zinc-400',
     cancellable: false,
   },
 }
@@ -114,6 +114,18 @@ export const MUTANT_STATUS_DEFINITIONS = {
     description: 'Incompetent mutant: syntax error or compiler exception (excluded from score)',
     badgeClass: 'bg-rose-950/70 text-rose-300 border-rose-800',
     dotClass: 'bg-rose-400',
+  },
+  INVALID: {
+    label: 'Invalid',
+    description: 'Invalid mutant excluded from viable denominator per Appendix D',
+    badgeClass: 'bg-carbon-800 text-zinc-300 border-carbon-600',
+    dotClass: 'bg-zinc-400',
+  },
+  EQUIVALENT: {
+    label: 'Equivalent',
+    description: 'Confirmed semantically equivalent mutant excluded from viable denominator per BR-10',
+    badgeClass: 'bg-carbon-800 text-zinc-300 border-carbon-600',
+    dotClass: 'bg-zinc-400',
   },
 }
 
@@ -227,16 +239,17 @@ export function calculateAssertionDensity(totalAssertions, totalTestCases) {
 }
 
 /**
- * Calculate Composite Assertion Quality Score.
- * Equation: (effectiveNonTrivialAssertions / totalAssertions) * coverageFactor * 100
- * Strictly returns numeric 0 for zero effective assertions (distinguishing from N/A).
+ * Calculate Assertion Quality Score (SRS v1.2 Appendix D).
+ * Equation: (meaningfulReviewedAssertions / reviewedAssertions) * 100
+ * Returns 'N/A' when reviewedAssertions <= 0 (0 assertions or unreviewed).
+ * Strictly returns numeric 0 only when reviewedAssertions > 0 and meaningfulReviewedAssertions === 0.
  */
-export function calculateAssertionQualityScore(effectiveAssertions, totalAssertions, coverageFactor = 1.0) {
-  if (typeof effectiveAssertions !== 'number' || typeof totalAssertions !== 'number') return 'N/A'
-  if (totalAssertions <= 0) return 'N/A'
-  if (effectiveAssertions <= 0) return 0
-  const factor = typeof coverageFactor === 'number' ? Math.min(1.0, Math.max(0, coverageFactor)) : 1.0
-  const score = (effectiveAssertions / totalAssertions) * factor * 100
+export function calculateAssertionQualityScore(meaningfulReviewedAssertions, reviewedAssertions) {
+  if (typeof meaningfulReviewedAssertions !== 'number' || typeof reviewedAssertions !== 'number') return 'N/A'
+  if (!Number.isFinite(meaningfulReviewedAssertions) || !Number.isFinite(reviewedAssertions)) return 'N/A'
+  if (reviewedAssertions <= 0) return 'N/A'
+  if (meaningfulReviewedAssertions <= 0) return 0
+  const score = (meaningfulReviewedAssertions / reviewedAssertions) * 100
   return Math.min(100, Math.max(0, Math.round(score * 10) / 10))
 }
 
@@ -254,15 +267,17 @@ export function calculateLineCoverage(coveredLines, totalLines) {
 }
 
 /**
- * Calculate Mutation Score.
- * Equation: (killed / (total - equivalent)) * 100
- * Strictly returns numeric 0 for zero killed (distinguishing from N/A).
+ * Calculate Mutation Score (SRS v1.2 Appendix D & BR-10).
+ * Equation: (killed / (killed + survived)) * 100
+ * Excludes Timeout, Error, Invalid, and Equivalent mutants from the viable denominator.
+ * Strictly returns numeric 0 when killed === 0 and survived > 0 (distinguishing from N/A).
  */
-export function calculateMutationScore(killed, total, equivalent = 0) {
-  if (typeof killed !== 'number' || typeof total !== 'number') return 'N/A'
-  const viableMutants = total - (typeof equivalent === 'number' ? equivalent : 0)
+export function calculateMutationScore(killed, survived) {
+  if (typeof killed !== 'number' || typeof survived !== 'number') return 'N/A'
+  if (!Number.isFinite(killed) || !Number.isFinite(survived) || killed < 0 || survived < 0) return 'N/A'
+  const viableMutants = killed + survived
   if (viableMutants <= 0) return 'N/A'
-  if (killed <= 0) return 0
+  if (killed === 0) return 0
   const score = (killed / viableMutants) * 100
   return Math.min(100, Math.max(0, Math.round(score * 10) / 10))
 }
@@ -286,7 +301,7 @@ export function formatMetricState(value, { isRate = true } = {}) {
       text: isRate ? '0.0%' : '0',
       state: 'zero',
       raw: 0,
-      badgeClass: 'bg-slate-800 text-slate-200 border-slate-700 font-mono',
+      badgeClass: 'bg-carbon-800 text-zinc-100 border-carbon-600 font-mono tabular-nums',
     }
   }
 
@@ -295,7 +310,7 @@ export function formatMetricState(value, { isRate = true } = {}) {
       text: 'TIMEOUT',
       state: 'timeout',
       raw: 'TIMEOUT',
-      badgeClass: 'bg-red-950/70 text-red-300 border-red-800 font-mono font-semibold',
+      badgeClass: 'bg-amber-950 text-amber-200 border-amber-800 font-mono font-semibold tabular-nums',
     }
   }
 
@@ -304,7 +319,7 @@ export function formatMetricState(value, { isRate = true } = {}) {
       text: 'FAILED',
       state: 'failed',
       raw: 'FAILED',
-      badgeClass: 'bg-rose-950/70 text-rose-300 border-rose-800 font-mono font-semibold',
+      badgeClass: 'bg-red-950 text-red-200 border-red-800 font-mono font-semibold tabular-nums',
     }
   }
 
@@ -313,16 +328,16 @@ export function formatMetricState(value, { isRate = true } = {}) {
       text: 'N/A',
       state: 'na',
       raw: 'N/A',
-      badgeClass: 'bg-zinc-800/60 text-zinc-400 border-zinc-700/80 font-mono',
+      badgeClass: 'bg-carbon-800/70 text-zinc-400 border-carbon-700 font-mono tabular-nums',
     }
   }
 
-  if (typeof value === 'number') {
+  if (typeof value === 'number' && Number.isFinite(value)) {
     return {
       text: isRate ? `${value.toFixed(1)}%` : String(value),
       state: 'numeric',
       raw: value,
-      badgeClass: 'bg-emerald-950/50 text-emerald-300 border-emerald-800 font-mono',
+      badgeClass: 'bg-emerald-950/70 text-emerald-200 border-emerald-800 font-mono tabular-nums',
     }
   }
 
@@ -331,7 +346,7 @@ export function formatMetricState(value, { isRate = true } = {}) {
       text: 'PASSED',
       state: 'passed',
       raw: 'PASSED',
-      badgeClass: 'bg-emerald-950/50 text-emerald-300 border-emerald-800 font-mono',
+      badgeClass: 'bg-emerald-950/70 text-emerald-200 border-emerald-800 font-mono tabular-nums',
     }
   }
 
@@ -339,7 +354,7 @@ export function formatMetricState(value, { isRate = true } = {}) {
     text: String(value),
     state: 'other',
     raw: value,
-    badgeClass: 'bg-slate-800 text-slate-300 border-slate-700 font-mono',
+    badgeClass: 'bg-carbon-800 text-zinc-300 border-carbon-600 font-mono tabular-nums',
   }
 }
 

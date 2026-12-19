@@ -28,7 +28,7 @@ Mapped by status + code, never by message text:
 |---|---|
 | 401 | `onExpire(session)` |
 | 404 | project/dataset not found or no access |
-| 413 `CSV_SCHEMA` | file over 25 MiB |
+| 413 `CSV_SCHEMA` | file over 20 MiB (NFR-SEC-004) |
 | 415 `CSV_SCHEMA` | only raw CSV accepted |
 | 422 `CSV_SCHEMA` | server message; `fields` shown beside the input: `file`, `headers`, `rows`, `rows.<line>` under the upload input (as "Line N"), `delimiter` under the delimiter select, `mapping.<field>` under that mapping select (`aria-invalid` + `aria-describedby`), `mapping` above the mapping list |
 | 422 `CSV_ROW_INVALID` | selection error message |

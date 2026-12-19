@@ -30,7 +30,7 @@ except ImportError:
     sys.path.append("/usr/lib/python3/dist-packages")
     import openpyxl
 
-ROOT = Path("/home/hien/Project/Test-Quality-Lab")
+ROOT = Path(__file__).resolve().parents[2]
 PREV_DIR = ROOT / "outputs" / "backend-labs-20261122"
 LATEST_DIR = ROOT / "outputs" / "backend-labs-latest"
 TEMPLATE_XLSX = PREV_DIR / "Lab2_Unit_Test_Cases.xlsx"
@@ -44,11 +44,33 @@ OUT_LATEST_XLSX = LATEST_DIR / "Lab2_Unit_Test_Cases.xlsx"
 
 MAX_CASES_PER_SHEET = 15
 
+
+def resolve_ast_span(rel_path: str, *symbol_names: str) -> str:
+    target = ROOT / rel_path
+    if not target.exists():
+        return rel_path
+    tree = ast.parse(target.read_text(encoding="utf-8"), filename=rel_path)
+    wanted = set(symbol_names)
+    spans: list[tuple[int, int]] = []
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if not wanted or node.name in wanted:
+                spans.append((node.lineno, node.end_lineno or node.lineno))
+    if not spans:
+        return rel_path
+    return f"{rel_path}:{min(s for s, _ in spans)}-{max(e for _, e in spans)}"
+
+
 FILE_META: dict[str, dict[str, str]] = {
     "backend/tests/unit/test_account_service.py": {
         "req_name": "Xác thực và phiên",
         "module": "auth",
         "precondition": "SQLite trong bộ nhớ; AuthHarness và queue email giả lập.",
+    },
+    "backend/tests/unit/test_artifact_cleanup_outbox.py": {
+        "req_name": "Audit và dọn artifact",
+        "module": "audit",
+        "precondition": "SQLite tạm, thư mục artifact cô lập và Celery/broker giả lập; kiểm tra outbox dọn artifact an toàn.",
     },
     "backend/tests/unit/test_api_errors.py": {
         "req_name": "Body lỗi API",
@@ -160,6 +182,11 @@ FILE_META: dict[str, dict[str, str]] = {
         "module": "auth",
         "precondition": "FakeRedis hoặc client Redis chưa kết nối; không gọi Redis thật.",
     },
+    "backend/tests/unit/test_retention.py": {
+        "req_name": "Lưu trữ và dọn dữ liệu (Retention)",
+        "module": "audit",
+        "precondition": "SQLite tạm, đồng hồ cố định và thư mục backup cô lập; kiểm tra chính sách 90/30 ngày.",
+    },
     "backend/tests/unit/test_sandbox_isolation_verification.py": {
         "req_name": "Cô lập sandbox",
         "module": "sandbox",
@@ -204,6 +231,11 @@ FILE_META: dict[str, dict[str, str]] = {
         "req_name": "Mã Python",
         "module": "sources",
         "precondition": "SQLite trong bộ nhớ; project có chủ; chỉ kiểm tra tĩnh Python.",
+    },
+    "backend/tests/unit/test_srs_foundation.py": {
+        "req_name": "Nền tảng hợp đồng SRS v1.2",
+        "module": "srs_foundation",
+        "precondition": "SQLite trong bộ nhớ với ràng buộc khóa ngoại và các hợp đồng SRS v1.2 (TBD-04 tắt, USER_CUSTOM, CSV_ONLY).",
     },
 }
 
@@ -552,15 +584,15 @@ NEW_UNIT_FUNCTION_CATALOG: dict[tuple[str, str], dict[str, str]] = {
     },
     (
         "backend/tests/unit/test_evaluation_metrics.py",
-        "test_invalid_syntax_or_placeholder_test_bodies_score_zero",
+        "test_syntax_validity_separates_pure_ast_parse_from_structure_and_target_linkage",
     ): {
         "module": "evaluation",
         "function": "score_syntax_validity",
-        "method": "EP",
+        "method": "Decision Table",
         "type": "A",
-        "title": "Chấm 0.0 cho mã sai cú pháp, thiếu hàm test hoặc hàm test rỗng pass/ellipsis",
-        "input": "Chuỗi rỗng, lỗi cú pháp, chỉ có hàm helper, thân hàm test chỉ có pass hoặc ..., hoặc có 1 hàm test rỗng.",
-        "expected": "Tất cả 6 biến thể trả state=MEASURED, numeric_value=0.0 (0/1) kèm lý do cụ thể.",
+        "title": "Tách biệt cú pháp AST thuần với cấu trúc test và liên kết hàm đích",
+        "input": "Chuỗi rỗng, lỗi cú pháp, hàm test rỗng/chỉ import, hàm test hợp lệ gọi target và trạng thái FAILED.",
+        "expected": "Rỗng trả N/A; lỗi cú pháp/thiếu assertion hoặc chưa gọi target chấm MEASURED 0.0 (tách lý do); hợp lệ chấm 100.0; runner FAILED trả FAILED.",
         "precondition": "Hàm tính metric tĩnh/động thuần trên AST và trace giả lập; không thực thi mã không tin cậy.",
     },
     (
@@ -656,15 +688,28 @@ NEW_UNIT_FUNCTION_CATALOG: dict[tuple[str, str], dict[str, str]] = {
     },
     (
         "backend/tests/unit/test_evaluation_metrics.py",
-        "test_valid_test_file_with_zero_assertions_scores_numeric_zero",
+        "test_valid_test_file_with_zero_assertions_returns_not_applicable",
     ): {
         "module": "evaluation",
         "function": "score_assertion_quality",
         "method": "BVA",
         "type": "B",
-        "title": "File test hợp lệ nhưng không có câu lệnh assert được chấm 0.0",
+        "title": "File test hợp lệ nhưng không có câu lệnh assert trả trạng thái N/A",
         "input": "Hàm test_smoke_only chỉ gọi add(1, 2) và return kết quả mà không assert.",
-        "expected": "Trả state=MEASURED, numeric_value=0.0 (0/0), assertion_less_cases=1.",
+        "expected": "Trả state=NOT_APPLICABLE, numeric_value=None, assertion_less_cases=1 và lý do zero assertions.",
+        "precondition": "Hàm tính metric tĩnh/động thuần trên AST và trace giả lập; không thực thi mã không tin cậy.",
+    },
+    (
+        "backend/tests/unit/test_evaluation_metrics.py",
+        "test_appendix_d_structural_collection_runtime_and_duration_scorers",
+    ): {
+        "module": "evaluation",
+        "function": "score_structural_validity; score_pytest_collection; score_runtime_pass_rate; score_execution_duration",
+        "method": "Decision Table",
+        "type": "N",
+        "title": "Kiểm chứng các bộ chấm điểm Appendix D: structural, collection, runtime pass rate và duration",
+        "input": "Payload nhận diện JSON/prose, trace collection (None/0/3/TIMEOUT), runtime (1P/1F/1E/1S/1T và chỉ S/T), mutmut và duration_ms=1254/TIMEOUT.",
+        "expected": "Phân biệt chính xác MEASURED (50.0, 0.0, 33.33, 1.25s), NOT_APPLICABLE (khi thiếu trace hoặc mẫu số 0) và TIMEOUT.",
         "precondition": "Hàm tính metric tĩnh/động thuần trên AST và trace giả lập; không thực thi mã không tin cậy.",
     },
     (
@@ -1181,6 +1226,1696 @@ NEW_UNIT_FUNCTION_CATALOG: dict[tuple[str, str], dict[str, str]] = {
         "expected": "Toàn bộ nội dung log và traceback xuất ra đều đã che cả hai khóa thành [REDACTED].",
         "precondition": "Bộ lọc RedactingLogFilter và hàm redact_secrets với luồng StringIO trong bộ nhớ.",
     },
+    # test_account_service.py (SRS v1.2 / auth hardening)
+    (
+        "backend/tests/unit/test_account_service.py",
+        "test_unverified_duplicate_never_checks_password_or_resends",
+    ): {
+        "module": "auth",
+        "function": "AccountService.register",
+        "method": "Security",
+        "type": "A",
+        "title": "Đăng ký trùng email chưa xác thực không kiểm tra mật khẩu và không gửi lại link",
+        "input": "Đăng ký lại với email hoa/thường và khoảng trắng của tài khoản chưa xác thực (chặn verify_password).",
+        "expected": "Phát sinh AUTH_DUPLICATE_EMAIL, không gọi verify_password, chỉ giữ 1 user và 1 email xác thực ban đầu.",
+        "precondition": "SQLite trong bộ nhớ; AuthHarness và queue email giả lập.",
+    },
+    (
+        "backend/tests/unit/test_account_service.py",
+        "test_replaced_link_cannot_be_claimed_after_validation",
+    ): {
+        "module": "auth",
+        "function": "AccountService.verify_email; reset_password",
+        "method": "State",
+        "type": "A",
+        "title": "Link xác thực/đặt lại mật khẩu đã bị thay thế không thể claim sau bước kiểm tra",
+        "input": "Gọi verify/reset bằng token cũ bị thay thế đồng thời trong quá trình claim_token.",
+        "expected": "Phát sinh AUTH_INVALID_TOKEN; tài khoản giữ nguyên email_verified_at=None và auth_epoch=0.",
+        "precondition": "SQLite trong bộ nhớ; AuthHarness và queue email giả lập.",
+    },
+    # test_artifact_cleanup_outbox.py
+    (
+        "backend/tests/unit/test_artifact_cleanup_outbox.py",
+        "test_beat_schedule_registers_artifact_sweep_and_enqueue_helper",
+    ): {
+        "module": "audit",
+        "function": "celery_app.conf.beat_schedule; enqueue_artifact_cleanup",
+        "method": "EP",
+        "type": "N",
+        "title": "Đăng ký lịch Celery beat artifact-sweep-cleanup và helper xếp hàng outbox",
+        "input": "Kiểm tra beat_schedule['artifact-sweep-cleanup'] và gọi enqueue_artifact_cleanup với [] rồi [id].",
+        "expected": "Task là artifact.sweep_cleanup; danh sách rỗng không gọi send_task; có id gửi đúng 1 task.",
+        "precondition": "SQLite tạm, thư mục artifact cô lập và Celery/broker giả lập; kiểm tra outbox dọn artifact an toàn.",
+    },
+    (
+        "backend/tests/unit/test_artifact_cleanup_outbox.py",
+        "test_delete_run_result_rolls_back_cleanly_on_db_commit_failure",
+    ): {
+        "module": "audit",
+        "function": "ReportingService.delete_run_result",
+        "method": "State",
+        "type": "A",
+        "title": "Xóa kết quả run rollback sạch khi lỗi commit DB và không xóa nhầm file",
+        "input": "Gọi delete_run_result khi db.commit ném RuntimeError giả lập.",
+        "expected": "Ngoại lệ lan truyền, file artifact trên đĩa vẫn tồn tại và không có task cleanup nào được dispatch.",
+        "precondition": "SQLite tạm, thư mục artifact cô lập và Celery/broker giả lập; kiểm tra outbox dọn artifact an toàn.",
+    },
+    (
+        "backend/tests/unit/test_artifact_cleanup_outbox.py",
+        "test_cleanup_orphan_artifacts_rolls_back_on_commit_failure_and_dry_run_is_readonly",
+    ): {
+        "module": "audit",
+        "function": "IntegrityService.cleanup_orphan_artifacts",
+        "method": "State",
+        "type": "A",
+        "title": "Dry-run dọn artifact mồ côi chỉ đọc và rollback khi DB commit thất bại",
+        "input": "Chạy cleanup_orphan_artifacts với dry_run=True rồi dry_run=False khi commit ném lỗi.",
+        "expected": "Dry-run báo orphan_files với deleted_count=0, queued_count=0; lỗi commit rollback không ghi outbox hay xóa file.",
+        "precondition": "SQLite tạm, thư mục artifact cô lập và Celery/broker giả lập; kiểm tra outbox dọn artifact an toàn.",
+    },
+    (
+        "backend/tests/unit/test_artifact_cleanup_outbox.py",
+        "test_broker_interruption_persists_outbox_and_beat_sweep_recovers",
+    ): {
+        "module": "audit",
+        "function": "ArtifactCleanupWorker.sweep_and_process",
+        "method": "Resilience",
+        "type": "N",
+        "title": "Gián đoạn broker vẫn lưu outbox và lịch quét Celery beat khôi phục xóa file",
+        "input": "Broker send_task thất bại khi xóa run; sau đó chạy tác vụ sweep_and_process.",
+        "expected": "Bản ghi ArtifactCleanupOutbox được lưu bền vững ở trạng thái PENDING và được beat sweep xử lý xóa sạch file.",
+        "precondition": "SQLite tạm, thư mục artifact cô lập và Celery/broker giả lập; kiểm tra outbox dọn artifact an toàn.",
+    },
+    (
+        "backend/tests/unit/test_artifact_cleanup_outbox.py",
+        "test_active_dedupe_prevents_duplicate_pending_rows_and_allows_requeue_after_completion",
+    ): {
+        "module": "audit",
+        "function": "ArtifactCleanupRepository.enqueue_paths",
+        "method": "State",
+        "type": "N",
+        "title": "Khử trùng lặp bản ghi PENDING đang hoạt động và cho phép xếp hàng lại sau khi hoàn tất",
+        "input": "Gọi cleanup_orphan_artifacts hai lần liên tiếp cho cùng file mồ côi, xử lý xong rồi tạo lại file để xếp hàng.",
+        "expected": "Lần 1 queued_count=1, lần 2 queued_count=0 (chỉ 1 dòng PENDING); sau COMPLETED có thể enqueue lại.",
+        "precondition": "SQLite tạm, thư mục artifact cô lập và Celery/broker giả lập; kiểm tra outbox dọn artifact an toàn.",
+    },
+    (
+        "backend/tests/unit/test_artifact_cleanup_outbox.py",
+        "test_worker_retries_on_oserror_redacts_error_and_marks_failed_at_max_attempts",
+    ): {
+        "module": "audit",
+        "function": "ArtifactCleanupWorker.process_item",
+        "method": "State",
+        "type": "A",
+        "title": "Worker thử lại khi gặp OSError, che bí mật trong lỗi và chuyển FAILED khi quá số lần thử",
+        "input": "Giả lập unlink ném OSError chứa token bí mật qua các lần retry tới max_attempts.",
+        "expected": "Phát sinh Retry(when=15) lúc còn lượt; che secret trong last_error; đạt max_attempts chuyển FAILED.",
+        "precondition": "SQLite tạm, thư mục artifact cô lập và Celery/broker giả lập; kiểm tra outbox dọn artifact an toàn.",
+    },
+    (
+        "backend/tests/unit/test_artifact_cleanup_outbox.py",
+        "test_worker_db_commit_failure_recovery_and_already_deleted_file_idempotency",
+    ): {
+        "module": "audit",
+        "function": "ArtifactCleanupWorker.process_item",
+        "method": "Resilience",
+        "type": "N",
+        "title": "Khôi phục khi DB commit lỗi sau unlink và xử lý idempotent file đã xóa sẵn",
+        "input": "Item trỏ tới file không còn tồn tại; item khác unlink thành công nhưng commit lỗi rồi sweep lại.",
+        "expected": "File mất sẵn đánh dấu COMPLETED; item lỗi commit sau unlink được reclaim và hoàn tất không lỗi.",
+        "precondition": "SQLite tạm, thư mục artifact cô lập và Celery/broker giả lập; kiểm tra outbox dọn artifact an toàn.",
+    },
+    (
+        "backend/tests/unit/test_artifact_cleanup_outbox.py",
+        "test_worker_skips_actively_referenced_artifact_and_rejects_unsafe_paths",
+    ): {
+        "module": "audit",
+        "function": "ArtifactCleanupWorker.process_item; _validate_worker_target",
+        "method": "Security",
+        "type": "A",
+        "title": "Worker bỏ qua artifact đang được tham chiếu và chặn đường dẫn traversal/symlink",
+        "input": "Outbox item trỏ vào artifact còn tham chiếu trong DB và item chứa đường dẫn traversal ngoài root.",
+        "expected": "Artifact đang tham chiếu trả SKIPPED và giữ file; đường dẫn không an toàn chuyển FAILED kèm last_error.",
+        "precondition": "SQLite tạm, thư mục artifact cô lập và Celery/broker giả lập; kiểm tra outbox dọn artifact an toàn.",
+    },
+    (
+        "backend/tests/unit/test_artifact_cleanup_outbox.py",
+        "test_delete_run_result_rejects_cross_project_and_symlinked_root",
+    ): {
+        "module": "audit",
+        "function": "ReportingService.delete_run_result",
+        "method": "Security",
+        "type": "A",
+        "title": "Từ chối xóa artifact thuộc project khác hoặc thư mục gốc là symlink",
+        "input": "Gọi delete_run_result vượt quyền sở hữu/cross-project và với artifact_dir trỏ qua symlink.",
+        "expected": "Phát sinh AppError ACCESS_DENIED, giữ nguyên file và không ghi ArtifactCleanupOutbox.",
+        "precondition": "SQLite tạm, thư mục artifact cô lập và Celery/broker giả lập; kiểm tra outbox dọn artifact an toàn.",
+    },
+    # test_auth_cleanup_schedule.py
+    (
+        "backend/tests/unit/test_auth_cleanup_schedule.py",
+        "test_audit_retention_cleanup_is_scheduled_daily",
+    ): {
+        "module": "jobs",
+        "function": "celery_app.conf.beat_schedule",
+        "method": "EP",
+        "type": "N",
+        "title": "Lịch Celery beat đăng ký tác vụ dọn dữ liệu audit.run_retention hằng ngày",
+        "input": "Đọc celery_app.conf.beat_schedule['audit-run-retention'].",
+        "expected": "Tên task là 'audit.run_retention' và chu kỳ chạy khớp lịch hằng ngày.",
+        "precondition": "Đọc cấu hình Celery beat hiện tại; không chạy broker.",
+    },
+    # test_auth_jobs.py
+    (
+        "backend/tests/unit/test_auth_jobs.py",
+        "test_scheduled_retention_task_prunes_expired_audit_and_backup_records",
+    ): {
+        "module": "jobs",
+        "function": "tasks.run_retention_cleanup",
+        "method": "State",
+        "type": "N",
+        "title": "Celery task retention dọn bản ghi audit quá 90 ngày và gói backup quá 30 ngày",
+        "input": "Tạo AuditEvent quá hạn và file JSON backup quá hạn trong backup_dir rồi gọi tác vụ retention.",
+        "expected": "pruned_audit_events >= 1, pruned_backup_archives == 1, backup_pruning_enabled=True và file quá hạn bị xóa.",
+        "precondition": "Celery task chạy trực tiếp; SessionLocal dùng SQLite; SMTP/outbox giả lập.",
+    },
+    # test_auth_security.py
+    (
+        "backend/tests/unit/test_auth_security.py",
+        "test_only_one_sqlite_session_can_claim_the_same_pair",
+    ): {
+        "module": "auth",
+        "function": "SessionService.refresh; logout",
+        "method": "Concurrency",
+        "type": "A",
+        "title": "Chỉ một phiên SQLite được quyền claim cặp token đồng thời khi refresh/logout",
+        "input": "Hai luồng song song trên SQLite dùng cùng cặp refresh/session token gọi refresh và logout.",
+        "expected": "Một luồng thành công, luồng còn lại nhận AUTH_SESSION_INVALID; không trùng phiên hoạt động.",
+        "precondition": "Hàm mật mã cục bộ; chỉ dùng dữ liệu tổng hợp trong test.",
+    },
+    (
+        "backend/tests/unit/test_auth_security.py",
+        "test_atomic_rotation_rechecks_epoch_after_loading_user",
+    ): {
+        "module": "auth",
+        "function": "SessionService.refresh",
+        "method": "Security",
+        "type": "A",
+        "title": "Xoay vòng token nguyên tử kiểm tra lại auth_epoch sau khi tải User",
+        "input": "Tăng auth_epoch của user trong quá trình tải user khi đang gọi refresh token.",
+        "expected": "Phát sinh AUTH_SESSION_INVALID và không tạo thêm phiên AuthSession mới.",
+        "precondition": "Hàm mật mã cục bộ; chỉ dùng dữ liệu tổng hợp trong test.",
+    },
+    # test_auth_validation.py
+    (
+        "backend/tests/unit/test_auth_validation.py",
+        "test_invalid_email_parts",
+    ): {
+        "module": "auth",
+        "function": "normalize_email",
+        "method": "EP",
+        "type": "A",
+        "title": "Từ chối các thành phần email không hợp lệ ở phần local hoặc domain",
+        "input": "Danh sách email có dấu chấm liên tiếp, bắt đầu/kết thúc bằng dấu chấm, thiếu TLD hoặc nhãn domain lỗi.",
+        "expected": "Phát sinh AppError AUTH_INVALID_INPUT kèm trường 'email'.",
+        "precondition": "Hàm validation thuần; không dùng DB hoặc dịch vụ ngoài.",
+    },
+    (
+        "backend/tests/unit/test_auth_validation.py",
+        "test_email_exact_local_domain_and_total_limits_and_idn",
+    ): {
+        "module": "auth",
+        "function": "normalize_email",
+        "method": "BVA",
+        "type": "B",
+        "title": "Chấp nhận độ dài biên chính xác (64 local, 63 label, 320 tổng) và tên miền IDN Punycode",
+        "input": "Email 320 ký tự (64@63.63.63.63) và email có khoảng trắng, chữ hoa, tag + cùng domain xn--p1ai.",
+        "expected": "Giữ nguyên email 320 ký tự và chuẩn hóa chữ thường, bỏ khoảng trắng đầu/cuối.",
+        "precondition": "Hàm validation thuần; không dùng DB hoặc dịch vụ ngoài.",
+    },
+    # test_backup_integrity.py
+    (
+        "backend/tests/unit/test_backup_integrity.py",
+        "test_csv_only_project_export_verify_tamper_reject_and_restore_roundtrip",
+    ): {
+        "module": "audit",
+        "function": "BackupService.export_project_backup; restore_project_backup; IntegrityService.verify_project_integrity",
+        "method": "Security",
+        "type": "N",
+        "title": "Khép kín export, kiểm tra giả mạo và restore khôi phục đầy đủ project chế độ CSV_ONLY",
+        "input": "Project CSV_ONLY có dataset, prompt USER_CUSTOM, experiment snapshot/run, metric và artifact; sửa gói rồi khôi phục bản sạch.",
+        "expected": "Bản sửa bị từ chối khi verify/restore; bản sạch khôi phục nguyên vẹn các thực thể CSV_ONLY và IntegrityService báo ok=True.",
+        "precondition": "SQLite tạm và thư mục artifact cô lập; CredentialVault Fernet giả lập.",
+    },
+    # test_credential_vault.py
+    (
+        "backend/tests/unit/test_credential_vault.py",
+        "test_vault_rejects_noncanonical_envelopes_and_invalid_key_ids",
+    ): {
+        "module": "ai_config",
+        "function": "CredentialVault.decrypt",
+        "method": "Security",
+        "type": "A",
+        "title": "Vault từ chối envelope không chuẩn tắc (sai prefix/cắt cụt/thêm ký tự) và key_id sai định dạng",
+        "input": "Envelope thêm '!', đổi 'v1:' thành 'v2:', cắt ngắn 5 ký tự và keyring chứa key_id không hợp lệ.",
+        "expected": "Phát sinh AppError ACCESS_DENIED cho mọi envelope hỏng và từ chối cấu hình key_id sai.",
+        "precondition": "CredentialVault cục bộ với khóa Fernet tổng hợp; không dùng biến môi trường thật.",
+    },
+    # test_csv_import.py
+    (
+        "backend/tests/unit/test_csv_import.py",
+        "test_reject_multiple_targets_for_normalized_header",
+    ): {
+        "module": "datasets",
+        "function": "map_rows",
+        "method": "EP",
+        "type": "A",
+        "title": "Từ chối mapping khi nhiều trường đích trỏ tới cùng một cột sau chuẩn hóa",
+        "input": "CSV có header 'Fn, Data' và mapping hai trường trỏ cùng tới một tên cột đã chuẩn hóa.",
+        "expected": "Phát sinh AppError INPUT_INVALID và fields chỉ đúng các trường mapping bị trùng.",
+        "precondition": "Hàm parser/mapping thuần; không lưu DB hoặc thực thi mã trong ô.",
+    },
+    (
+        "backend/tests/unit/test_csv_import.py",
+        "test_ambiguous_mapped_header_identifies_affected_field",
+    ): {
+        "module": "datasets",
+        "function": "parse_csv",
+        "method": "EP",
+        "type": "A",
+        "title": "Header CSV mơ hồ sau chuẩn hóa chỉ rõ cả headers và trường mapping bị ảnh hưởng",
+        "input": "CSV có hai cột 'Fn' và 'fn' trùng tên chuẩn hóa với mapping function_name='FN'.",
+        "expected": "Phát sinh AppError INPUT_INVALID với fields={'headers', 'mapping.function_name'}.",
+        "precondition": "Hàm parser/mapping thuần; không lưu DB hoặc thực thi mã trong ô.",
+    },
+    # test_dataset_rows.py
+    (
+        "backend/tests/unit/test_dataset_rows.py",
+        "test_nested_lone_surrogates_in_json_fields_mark_row_invalid_and_serialize_cleanly",
+    ): {
+        "module": "datasets",
+        "function": "validate_rows",
+        "method": "Security",
+        "type": "A",
+        "title": "Lone surrogate lồng trong trường JSON đánh dấu dòng invalid và serialize sạch UTF-8",
+        "input": "Dòng chứa lone surrogate lồng sâu trong input_data/expected_output/metadata.",
+        "expected": "Dòng chuyển status='invalid', xóa trường lỗi thành None, giữ reasons và serialize JSONResponse không lỗi.",
+        "precondition": "Validator thuần hoặc SQLite tạm với DatasetService/SourceService; execution luôn tắt.",
+    },
+    (
+        "backend/tests/unit/test_dataset_rows.py",
+        "test_valid_vietnamese_emoji_and_surrogate_pairs_are_preserved",
+    ): {
+        "module": "datasets",
+        "function": "validate_rows",
+        "method": "EP",
+        "type": "N",
+        "title": "Bảo toàn trọn vẹn chuỗi Tiếng Việt có dấu và cặp surrogate emoji hợp lệ",
+        "input": "Dòng có task_title, description Tiếng Việt (ă, â, đ, ê, ô, ơ, ư) và emoji 🚀, 😀.",
+        "expected": "Dòng đạt status='valid' và giữ nguyên toàn bộ ký tự Unicode/emoji.",
+        "precondition": "Validator thuần hoặc SQLite tạm với DatasetService/SourceService; execution luôn tắt.",
+    },
+    (
+        "backend/tests/unit/test_dataset_rows.py",
+        "test_mixed_dataset_rows_preserve_valid_and_isolate_surrogate_and_nonfinite_rows",
+    ): {
+        "module": "datasets",
+        "function": "validate_rows",
+        "method": "Decision Table",
+        "type": "N",
+        "title": "Lô hỗn hợp giữ dòng hợp lệ và cô lập riêng dòng lỗi surrogate hoặc non-finite",
+        "input": "3 dòng: dòng Tiếng Việt/emoji hợp lệ, dòng chứa surrogate trong JSON và dòng chứa NaN/Infinity.",
+        "expected": "Trả trạng thái ['valid', 'invalid', 'invalid'] và lý do tách biệt theo từng dòng.",
+        "precondition": "Validator thuần hoặc SQLite tạm với DatasetService/SourceService; execution luôn tắt.",
+    },
+    (
+        "backend/tests/unit/test_dataset_rows.py",
+        "test_validate_rows_sanitizes_top_level_surrogates_without_raising",
+    ): {
+        "module": "datasets",
+        "function": "validate_rows",
+        "method": "Security",
+        "type": "A",
+        "title": "Làm sạch lone surrogate ở cấp top-level của dòng mà không gây crash JSONResponse",
+        "input": "Dòng có chuỗi lone surrogate ở trường top-level.",
+        "expected": "Đánh dấu status='invalid' và JSONResponse(content=result) trả 200 hợp lệ.",
+        "precondition": "Validator thuần hoặc SQLite tạm với DatasetService/SourceService; execution luôn tắt.",
+    },
+    (
+        "backend/tests/unit/test_dataset_rows.py",
+        "test_validate_rows_rejects_surrogate_reference_code_without_raising",
+    ): {
+        "module": "datasets",
+        "function": "validate_rows",
+        "method": "Security",
+        "type": "A",
+        "title": "Từ chối reference_code chứa lone surrogate mà không ném UnicodeEncodeError",
+        "input": "validate_rows với reference_code chứa '\\ud800'.",
+        "expected": "Dòng đánh dấu invalid, source_sha256=None, reasons nêu 'reference_code must be valid UTF-8' và JSONResponse 200.",
+        "precondition": "Validator thuần hoặc SQLite tạm với DatasetService/SourceService; execution luôn tắt.",
+    },
+    (
+        "backend/tests/unit/test_dataset_rows.py",
+        "test_dataset_service_create_rejects_raw_surrogates_with_zero_db_commits",
+    ): {
+        "module": "datasets",
+        "function": "DatasetService.create",
+        "method": "Security",
+        "type": "A",
+        "title": "DatasetService.create từ chối raw surrogate và không ghi bất kỳ bản ghi DB nào",
+        "input": "Truyền rows chứa raw surrogate trực tiếp vào DatasetService.create.",
+        "expected": "Ném ValueError và bảng Dataset, DatasetVersion đều rỗng (0 commit).",
+        "precondition": "Validator thuần hoặc SQLite tạm với DatasetService/SourceService; execution luôn tắt.",
+    },
+    (
+        "backend/tests/unit/test_dataset_rows.py",
+        "test_dataset_service_create_persists_clean_utf8_when_nested_json_has_surrogate",
+    ): {
+        "module": "datasets",
+        "function": "DatasetService.create",
+        "method": "State",
+        "type": "N",
+        "title": "DatasetService.create lưu UTF-8 sạch cho dòng đúng và cô lập dòng JSON lỗi surrogate",
+        "input": "Dataset gồm 1 dòng Tiếng Việt/emoji hợp lệ và 1 dòng có surrogate lồng trong expected_output.",
+        "expected": "DatasetVersion được lưu với dòng 1 valid giữ nguyên text và dòng 2 invalid có expected_output=None.",
+        "precondition": "Validator thuần hoặc SQLite tạm với DatasetService/SourceService; execution luôn tắt.",
+    },
+    (
+        "backend/tests/unit/test_dataset_rows.py",
+        "test_validate_rows_accepts_nested_json_within_depth_limit",
+    ): {
+        "module": "datasets",
+        "function": "validate_rows",
+        "method": "BVA",
+        "type": "B",
+        "title": "Chấp nhận chuỗi JSON lồng nhau trong ngưỡng độ sâu cho phép",
+        "input": "Mảng/dict JSON lồng ở độ sâu <= MAX_JSON_NESTING_DEPTH.",
+        "expected": "Dòng đạt status='valid', giữ giá trị trường và serialize JSONResponse 200.",
+        "precondition": "Validator thuần hoặc SQLite tạm với DatasetService/SourceService; execution luôn tắt.",
+    },
+    (
+        "backend/tests/unit/test_dataset_rows.py",
+        "test_validate_rows_rejects_excessive_json_nesting_depth",
+    ): {
+        "module": "datasets",
+        "function": "validate_rows",
+        "method": "BVA",
+        "type": "B",
+        "title": "Từ chối chuỗi JSON lồng vượt quá giới hạn MAX_JSON_NESTING_DEPTH",
+        "input": "Mảng/dict JSON lồng vượt quá độ sâu MAX_JSON_NESTING_DEPTH.",
+        "expected": "Dòng đánh dấu invalid, trường gán None và reasons báo 'must be valid JSON'.",
+        "precondition": "Validator thuần hoặc SQLite tạm với DatasetService/SourceService; execution luôn tắt.",
+    },
+    (
+        "backend/tests/unit/test_dataset_rows.py",
+        "test_dataset_service_create_handles_max_depth_and_rejects_cyclic_or_overdeep_objects",
+    ): {
+        "module": "datasets",
+        "function": "DatasetService.create",
+        "method": "BVA",
+        "type": "B",
+        "title": "DatasetService.create chấp nhận độ sâu biên và từ chối object vòng lặp hoặc quá sâu",
+        "input": "Payload tại MAX_JSON_NESTING_DEPTH rồi payload vòng lặp/quá độ sâu.",
+        "expected": "Payload tại biên lưu valid; object vòng lặp/quá sâu ném ValueError và không tăng số bản ghi DB.",
+        "precondition": "Validator thuần hoặc SQLite tạm với DatasetService/SourceService; execution luôn tắt.",
+    },
+    (
+        "backend/tests/unit/test_dataset_rows.py",
+        "test_unsafe_embedded_python_preserves_valid_neighbors",
+    ): {
+        "module": "datasets",
+        "function": "validate_rows",
+        "method": "Security",
+        "type": "A",
+        "title": "Mã Python nhúng không an toàn hoặc lỗi cú pháp không làm hỏng các dòng CSV lân cận",
+        "input": "3 dòng CSV_ONLY: dòng dùng open, dòng 'def ok(): return 0' và dòng trùng tham số.",
+        "expected": "Trả ['invalid', 'valid', 'invalid'] kèm lý do Unsupported và syntax cho 2 dòng lỗi.",
+        "precondition": "Validator thuần hoặc SQLite tạm với DatasetService/SourceService; execution luôn tắt.",
+    },
+    (
+        "backend/tests/unit/test_dataset_rows.py",
+        "test_dataset_immutability_and_project_cascade_with_linked_source",
+    ): {
+        "module": "datasets",
+        "function": "DatasetService.create; ProjectService",
+        "method": "State",
+        "type": "N",
+        "title": "Chặn sửa đổi DatasetVersion bất biến và cascade xóa sạch khi xóa Project",
+        "input": "Thử cập nhật DatasetVersion đã tạo rồi xóa Project gắn Source và Dataset.",
+        "expected": "Cập nhật ném SNAPSHOT_IMMUTABLE; xóa Project xóa luôn Dataset và DatasetVersion.",
+        "precondition": "Validator thuần hoặc SQLite tạm với DatasetService/SourceService; execution luôn tắt.",
+    },
+    # test_email_delivery.py
+    (
+        "backend/tests/unit/test_email_delivery.py",
+        "test_final_smtp_error_records_failure_and_keeps_reset_link",
+    ): {
+        "module": "email",
+        "function": "deliver_auth_link",
+        "method": "Resilience",
+        "type": "A",
+        "title": "Lỗi SMTP ở lần thử cuối ghi nhận delivery failure và vẫn giữ link đặt lại mật khẩu",
+        "input": "Worker ở retries=3, max_retries=3 gặp SMTPException khi gửi link reset.",
+        "expected": "Ném lại SMTPException và last_delivery_failure(user.id, 'reset') khác None.",
+        "precondition": "FakeSMTP và settings giả lập; không gửi email thật.",
+    },
+    # test_email_queue.py
+    (
+        "backend/tests/unit/test_email_queue.py",
+        "test_delivery_retry_limit",
+    ): {
+        "module": "email",
+        "function": "queue.retries_exhausted",
+        "method": "BVA",
+        "type": "B",
+        "title": "Kiểm tra ngưỡng retries_exhausted theo số lần thử lại và max_retries",
+        "input": "current_task giả lập với các cặp (retries, max_retries).",
+        "expected": "Trả True khi retries >= max_retries và False khi chưa chạm ngưỡng.",
+        "precondition": "celery_app.send_task được giả lập; không kết nối broker.",
+    },
+    (
+        "backend/tests/unit/test_email_queue.py",
+        "test_outside_worker_has_no_retry_limit",
+    ): {
+        "module": "email",
+        "function": "queue.retries_exhausted",
+        "method": "EP",
+        "type": "N",
+        "title": "Ngoài ngữ cảnh Celery worker hàm retries_exhausted luôn trả False",
+        "input": "Đặt queue.current_task = None rồi gọi retries_exhausted().",
+        "expected": "Trả False.",
+        "precondition": "celery_app.send_task được giả lập; không kết nối broker.",
+    },
+    # test_experiment_validation.py
+    (
+        "backend/tests/unit/test_experiment_validation.py",
+        "test_csv_only_rechecks_source_policy_hash_and_ast",
+    ): {
+        "module": "experiments",
+        "function": "resolve_selected_rows",
+        "method": "Security",
+        "type": "A",
+        "title": "Chế độ CSV_ONLY kiểm tra lại source policy, SHA-256 và AST trước khi đóng băng",
+        "input": "DatasetVersion CSV_ONLY có dòng python_source sai mã băm hoặc vi phạm AST policy.",
+        "expected": "Phát sinh AppError INPUT_INVALID chặn tạo snapshot không hợp lệ.",
+        "precondition": "Hàm chuẩn hóa cấu hình thực nghiệm và trích xuất AST thuần; không cần DB.",
+    },
+    (
+        "backend/tests/unit/test_experiment_validation.py",
+        "test_csv_target_limit_independent_of_name_count",
+    ): {
+        "module": "experiments",
+        "function": "normalize_experiment_config",
+        "method": "BVA",
+        "type": "B",
+        "title": "Giới hạn số mục tiêu chế độ CSV tính theo target_count độc lập với số tên hàm",
+        "input": "Cấu hình 1 tên hàm với target_count=500 rồi vượt 500.",
+        "expected": "target_count=500 đạt run_count=500; vượt ngưỡng ném AppError INPUT_INVALID.",
+        "precondition": "Hàm chuẩn hóa cấu hình thực nghiệm và trích xuất AST thuần; không cần DB.",
+    },
+    # test_health.py
+    (
+        "backend/tests/unit/test_health.py",
+        "test_api_system_info",
+    ): {
+        "module": "system",
+        "function": "GET /api/v1/system/info",
+        "method": "Regression",
+        "type": "N",
+        "title": "GET /api/v1/system/info trả {name, version} khớp app và bỏ các trường scaffold cũ",
+        "input": "client.get('/api/v1/system/info').",
+        "expected": "HTTP 200 trả đúng {name, version}; không chứa 'phase' hoặc 'features'.",
+        "precondition": "FastAPI TestClient; không chứng minh DB/Redis hoạt động.",
+    },
+    # test_link_service.py
+    (
+        "backend/tests/unit/test_link_service.py",
+        "test_send_failure_rolls_back_and_only_final_attempt_records_failure",
+    ): {
+        "module": "auth",
+        "function": "AuthLinkService.send_verification",
+        "method": "State",
+        "type": "A",
+        "title": "Gửi link lỗi rollback token mới và chỉ ghi failure ở lần thử cuối cùng",
+        "input": "Lỗi gửi email khi chưa cạn lượt thử rồi khi cạn lượt thử (exhausted=True).",
+        "expected": "Token mới bị rollback giữ token cũ chưa dùng; chỉ lần thử cuối mới ghi lỗi giao vận.",
+        "precondition": "SQLite trong bộ nhớ; outbox giả lập; ba trạng thái tài khoản.",
+    },
+    (
+        "backend/tests/unit/test_link_service.py",
+        "test_successful_reset_delivery_only_retires_previous_reset",
+    ): {
+        "module": "auth",
+        "function": "AuthLinkService.send_password_reset",
+        "method": "State",
+        "type": "N",
+        "title": "Gửi link reset thành công chỉ thu hồi token reset cũ và giữ hiệu lực token mới",
+        "input": "Gửi password reset hai lần liên tiếp qua link_worker.",
+        "expected": "Token cũ có used_at khác None; token mới used_at=None và last_delivery_failure=None.",
+        "precondition": "SQLite trong bộ nhớ; outbox giả lập; ba trạng thái tài khoản.",
+    },
+    # test_llm_adapters.py
+    (
+        "backend/tests/unit/test_llm_adapters.py",
+        "test_retry_after_accepts_delta_and_http_date",
+    ): {
+        "module": "ai_config",
+        "function": "parse_retry_after",
+        "method": "EP/BVA",
+        "type": "N",
+        "title": "Phân tích header Retry-After hỗ trợ cả số giây delta và HTTP-date RFC",
+        "input": "Chuỗi '12', HTTP-date tương lai +60s, quá khứ -1 ngày và giá trị rác.",
+        "expected": "Trả 12, trong khoảng [58, 60], 0 cho ngày quá khứ và None cho chuỗi lỗi.",
+        "precondition": "httpx.MockTransport giả lập phản hồi Groq, Gemini, OpenRouter; không gọi mạng thật.",
+    },
+    # test_project_audit.py
+    (
+        "backend/tests/unit/test_project_audit.py",
+        "test_create_records_project_created_with_resource_id",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.create",
+        "method": "EP",
+        "type": "N",
+        "title": "Tạo project ghi nhận sự kiện audit project.created kèm resource_id",
+        "input": "Gọi ProjectService.create với owner_id, tên và mô tả.",
+        "expected": "Tạo 1 AuditEvent với action=project.created, đúng user_id, resource_id=project.id và created_at.",
+        "precondition": "SQLite trong bộ nhớ; xác minh audit resource_id cho project.created/project.updated trong cùng transaction.",
+    },
+    (
+        "backend/tests/unit/test_project_audit.py",
+        "test_update_records_project_updated_and_noop_records_nothing",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.patch",
+        "method": "State",
+        "type": "N",
+        "title": "Cập nhật project ghi nhận project.updated và bỏ qua ghi audit khi không có thay đổi",
+        "input": "Gọi patch với cùng name/description hiện tại rồi gọi patch đổi nội dung.",
+        "expected": "Các lần no-op không sinh AuditEvent mới; lần thay đổi thật sinh sự kiện project.updated.",
+        "precondition": "SQLite trong bộ nhớ; xác minh audit resource_id cho project.created/project.updated trong cùng transaction.",
+    },
+    (
+        "backend/tests/unit/test_project_audit.py",
+        "test_audit_rows_never_contain_project_text",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.create; patch",
+        "method": "Security",
+        "type": "N",
+        "title": "Bản ghi audit không bao giờ chứa văn bản tên hay mô tả của project",
+        "input": "Tạo và sửa project chứa chuỗi nhận diện Name-XYZ, Desc-XYZ, Name-ABC.",
+        "expected": "Mọi cột trong các dòng AuditEvent đều không chứa XYZ hoặc ABC.",
+        "precondition": "SQLite trong bộ nhớ; xác minh audit resource_id cho project.created/project.updated trong cùng transaction.",
+    },
+    (
+        "backend/tests/unit/test_project_audit.py",
+        "test_invalid_or_foreign_changes_write_no_audit",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.create; patch",
+        "method": "Security",
+        "type": "A",
+        "title": "Thao tác tạo/sửa không hợp lệ hoặc từ user khác không ghi dòng audit nào",
+        "input": "Tạo tên rỗng và cập nhật project bằng other_id.",
+        "expected": "Phát sinh AppError và chỉ giữ duy nhất AuditEvent project.created ban đầu.",
+        "precondition": "SQLite trong bộ nhớ; xác minh audit resource_id cho project.created/project.updated trong cùng transaction.",
+    },
+    (
+        "backend/tests/unit/test_project_audit.py",
+        "test_rolled_back_change_leaves_no_audit_row",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.create",
+        "method": "State",
+        "type": "A",
+        "title": "Giao dịch rollback do lỗi commit không để lại dòng audit mồ côi",
+        "input": "Thay db.commit bằng hàm ném RuntimeError khi gọi create.",
+        "expected": "Ngoại lệ lan truyền và danh sách AuditEvent trong DB vẫn rỗng.",
+        "precondition": "SQLite trong bộ nhớ; xác minh audit resource_id cho project.created/project.updated trong cùng transaction.",
+    },
+    # test_project_experiment_list.py
+    (
+        "backend/tests/unit/test_project_experiment_list.py",
+        "test_derive_experiment_status",
+    ): {
+        "module": "experiments",
+        "function": "derive_experiment_status",
+        "method": "Decision Table",
+        "type": "N",
+        "title": "Suy diễn trạng thái experiment (DRAFT/READY/RUNNING/COMPLETED...) từ snapshots và jobs",
+        "input": "Các tổ hợp snapshot và trạng thái job (chưa đóng băng, sẵn sàng, đang chạy, hoàn tất...).",
+        "expected": "Trả đúng giá trị ExperimentStatus tương ứng từng tổ hợp.",
+        "precondition": "SQLite trong bộ nhớ; kiểm tra tổng hợp trạng thái, số runs, lọc và phân trang danh sách experiment của project.",
+    },
+    (
+        "backend/tests/unit/test_project_experiment_list.py",
+        "test_list_reports_status_and_run_counts",
+    ): {
+        "module": "experiments",
+        "function": "ExperimentService.list_experiments",
+        "method": "EP",
+        "type": "N",
+        "title": "Danh sách experiment tổng hợp đúng trạng thái, số runs và thứ tự created_at mới nhất trước",
+        "input": "Seed 3 experiment draft, ready và done trong cùng project rồi gọi list_experiments.",
+        "expected": "total=3, thứ tự ['done', 'ready', 'draft'], đúng status và runs_total từng dòng.",
+        "precondition": "SQLite trong bộ nhớ; kiểm tra tổng hợp trạng thái, số runs, lọc và phân trang danh sách experiment của project.",
+    },
+    (
+        "backend/tests/unit/test_project_experiment_list.py",
+        "test_list_filters_by_status_sorts_and_pages",
+    ): {
+        "module": "experiments",
+        "function": "ExperimentService.list_experiments",
+        "method": "EP",
+        "type": "N",
+        "title": "Lọc danh sách experiment theo status, sắp xếp tăng/giảm và phân trang chính xác",
+        "input": "Seed 6 experiment nhiều trạng thái; lọc theo READY, RUNNING và phân trang theo thứ tự tăng.",
+        "expected": "Trả đúng tập lọc và total độc lập với limit/offset; RUNNING rỗng trả items=[].",
+        "precondition": "SQLite trong bộ nhớ; kiểm tra tổng hợp trạng thái, số runs, lọc và phân trang danh sách experiment của project.",
+    },
+    (
+        "backend/tests/unit/test_project_experiment_list.py",
+        "test_list_matches_project_experiment_count",
+    ): {
+        "module": "experiments",
+        "function": "ExperimentService.list_experiments; ProjectService",
+        "method": "EP",
+        "type": "N",
+        "title": "Tổng số total của list_experiments khớp chính xác experiment_count trên Project",
+        "input": "Seed 3 experiment vào project rồi đối chiếu với ProjectService và list_experiments.total.",
+        "expected": "Cả hai giá trị đều bằng 3.",
+        "precondition": "SQLite trong bộ nhớ; kiểm tra tổng hợp trạng thái, số runs, lọc và phân trang danh sách experiment của project.",
+    },
+    (
+        "backend/tests/unit/test_project_experiment_list.py",
+        "test_foreign_or_missing_project_is_not_found",
+    ): {
+        "module": "experiments",
+        "function": "ExperimentService.list_experiments",
+        "method": "Security",
+        "type": "A",
+        "title": "Liệt kê experiment của project không tồn tại hoặc thuộc user khác trả NOT_FOUND",
+        "input": "Gọi list_experiments với project của owner khác hoặc UUID ngẫu nhiên không tồn tại.",
+        "expected": "Phát sinh AppError NOT_FOUND.",
+        "precondition": "SQLite trong bộ nhớ; kiểm tra tổng hợp trạng thái, số runs, lọc và phân trang danh sách experiment của project.",
+    },
+    (
+        "backend/tests/unit/test_project_experiment_list.py",
+        "test_list_rejects_invalid_paging",
+    ): {
+        "module": "experiments",
+        "function": "ExperimentService.list_experiments",
+        "method": "BVA",
+        "type": "A",
+        "title": "Từ chối tham số phân trang limit/offset ngoài biên hợp lệ",
+        "input": "Gọi list_experiments với limit<=0 hoặc >100, hoặc offset<0.",
+        "expected": "Phát sinh AppError INPUT_INVALID và fields chứa đúng trường lỗi.",
+        "precondition": "SQLite trong bộ nhớ; kiểm tra tổng hợp trạng thái, số runs, lọc và phân trang danh sách experiment của project.",
+    },
+    (
+        "backend/tests/unit/test_project_experiment_list.py",
+        "test_empty_project_returns_empty_page",
+    ): {
+        "module": "experiments",
+        "function": "ExperimentService.list_experiments",
+        "method": "BVA",
+        "type": "B",
+        "title": "Project chưa có experiment nào trả trang rỗng không lỗi",
+        "input": "Gọi list_experiments trên project mới tạo.",
+        "expected": "Trả (items=[], total=0).",
+        "precondition": "SQLite trong bộ nhớ; kiểm tra tổng hợp trạng thái, số runs, lọc và phân trang danh sách experiment của project.",
+    },
+    # test_project_service.py
+    (
+        "backend/tests/unit/test_project_service.py",
+        "test_list_defaults_to_newest_created_first_with_total",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.list_owned",
+        "method": "EP",
+        "type": "N",
+        "title": "Danh sách project mặc định sắp xếp mới nhất trước và trả đúng total",
+        "input": "Tạo 3 project Alpha, Beta, Gamma rồi gọi list_owned(owner_id).",
+        "expected": "Thứ tự trả về ['Gamma', 'Beta', 'Alpha'] và total=3.",
+        "precondition": "SQLite trong bộ nhớ; hai chủ sở hữu riêng biệt và đồng hồ giả lập khi lọc lịch sử.",
+    },
+    (
+        "backend/tests/unit/test_project_service.py",
+        "test_list_sorts_by_each_column_and_direction",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.list_owned",
+        "method": "EP",
+        "type": "N",
+        "title": "Sắp xếp danh sách project đúng theo từng cột và chiều ASC/DESC",
+        "input": "Truyền các tổ hợp ProjectSort (NAME/CREATED_AT/UPDATED_AT) và SortOrder (ASC/DESC).",
+        "expected": "Danh sách tên project trả về khớp chính xác thứ tự kỳ vọng.",
+        "precondition": "SQLite trong bộ nhớ; hai chủ sở hữu riêng biệt và đồng hồ giả lập khi lọc lịch sử.",
+    },
+    (
+        "backend/tests/unit/test_project_service.py",
+        "test_list_ties_are_broken_by_id_for_stable_paging",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.list_owned",
+        "method": "EP",
+        "type": "N",
+        "title": "Phá hòa thứ tự sắp xếp bằng id để phân trang ổn định",
+        "input": "3 project cùng tên 'Same', gọi list_owned với sort=NAME, order=ASC.",
+        "expected": "Thứ tự item.id khớp sorted(project.id).",
+        "precondition": "SQLite trong bộ nhớ; hai chủ sở hữu riêng biệt và đồng hồ giả lập khi lọc lịch sử.",
+    },
+    (
+        "backend/tests/unit/test_project_service.py",
+        "test_list_filters_by_name_contains_case_insensitive",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.list_owned",
+        "method": "EP",
+        "type": "N",
+        "title": "Tìm kiếm tên project theo chuỗi con không phân biệt hoa thường và cắt khoảng trắng",
+        "input": "3 project; truy vấn q='  PAYMENT '.",
+        "expected": "Trả 2 project chứa 'payment' với total=2.",
+        "precondition": "SQLite trong bộ nhớ; hai chủ sở hữu riêng biệt và đồng hồ giả lập khi lọc lịch sử.",
+    },
+    (
+        "backend/tests/unit/test_project_service.py",
+        "test_list_search_treats_like_wildcards_literally",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.list_owned",
+        "method": "Security",
+        "type": "N",
+        "title": "Tìm kiếm project xử lý ký tự wildcard SQL LIKE (%, _, \\) theo nghĩa đen",
+        "input": "Project tên '100% done', 'snake_case', 'back\\slash', 'plain'; tìm kiếm theo '%', '_', '\\'.",
+        "expected": "Chỉ khớp project thực sự chứa ký tự đặc biệt đó, không khớp toàn bộ bảng.",
+        "precondition": "SQLite trong bộ nhớ; hai chủ sở hữu riêng biệt và đồng hồ giả lập khi lọc lịch sử.",
+    },
+    (
+        "backend/tests/unit/test_project_service.py",
+        "test_list_filters_never_include_other_owners",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.list_owned",
+        "method": "Security",
+        "type": "N",
+        "title": "Tìm kiếm và liệt kê project cô lập nghiêm ngặt theo chủ sở hữu",
+        "input": "owner có 1 project 'Shared name', other có 2 project khớp 'shared'.",
+        "expected": "owner chỉ nhận 1 dòng (total=1); other nhận total=2.",
+        "precondition": "SQLite trong bộ nhớ; hai chủ sở hữu riêng biệt và đồng hồ giả lập khi lọc lịch sử.",
+    },
+    (
+        "backend/tests/unit/test_project_service.py",
+        "test_list_paginates_with_limit_and_offset_and_keeps_total",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.list_owned",
+        "method": "BVA",
+        "type": "B",
+        "title": "Phân trang limit/offset giữ nguyên total và trả rỗng khi offset vượt quá",
+        "input": "5 project A..E; gọi limit=2, offset=2 rồi offset=10.",
+        "expected": "Trang 1 trả ['C', 'D'] với total=5; offset=10 trả items=[].",
+        "precondition": "SQLite trong bộ nhớ; hai chủ sở hữu riêng biệt và đồng hồ giả lập khi lọc lịch sử.",
+    },
+    (
+        "backend/tests/unit/test_project_service.py",
+        "test_list_includes_experiment_count_per_project",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.list_owned",
+        "method": "EP",
+        "type": "N",
+        "title": "Mỗi mục trong danh sách project kèm chính xác số lượng experiment_count",
+        "input": "1 project rỗng và 1 project có 3 experiment.",
+        "expected": "counts == {'Empty': 0, 'Busy': 3}.",
+        "precondition": "SQLite trong bộ nhớ; hai chủ sở hữu riêng biệt và đồng hồ giả lập khi lọc lịch sử.",
+    },
+    (
+        "backend/tests/unit/test_project_service.py",
+        "test_list_empty_is_not_an_error",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.list_owned",
+        "method": "BVA",
+        "type": "B",
+        "title": "Tài khoản chưa có project nào trả danh sách rỗng không lỗi",
+        "input": "Gọi list_owned(owner_id) khi chưa tạo project.",
+        "expected": "items == [] và total == 0.",
+        "precondition": "SQLite trong bộ nhớ; hai chủ sở hữu riêng biệt và đồng hồ giả lập khi lọc lịch sử.",
+    },
+    (
+        "backend/tests/unit/test_project_service.py",
+        "test_list_rejects_invalid_paging_and_search",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.list_owned",
+        "method": "BVA",
+        "type": "A",
+        "title": "Từ chối tham số limit, offset hoặc chuỗi tìm kiếm q không hợp lệ",
+        "input": "Các tham số limit/offset/q vượt giới hạn biên.",
+        "expected": "Phát sinh AppError INPUT_INVALID và fields chứa đúng trường vi phạm.",
+        "precondition": "SQLite trong bộ nhớ; hai chủ sở hữu riêng biệt và đồng hồ giả lập khi lọc lịch sử.",
+    },
+    (
+        "backend/tests/unit/test_project_service.py",
+        "test_get_owned_raises_not_found_for_missing_and_foreign",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.get_owned",
+        "method": "Security",
+        "type": "A",
+        "title": "get_owned trả đúng project của chủ sở hữu và ném NOT_FOUND với project lạ/không tồn tại",
+        "input": "Gọi get_owned với owner đúng, other_id và UUID ngẫu nhiên.",
+        "expected": "Chủ sở hữu nhận đúng project; 2 trường hợp còn lại ném AppError NOT_FOUND.",
+        "precondition": "SQLite trong bộ nhớ; hai chủ sở hữu riêng biệt và đồng hồ giả lập khi lọc lịch sử.",
+    },
+    (
+        "backend/tests/unit/test_project_service.py",
+        "test_patch_with_null_name_is_rejected_and_keeps_metadata",
+    ): {
+        "module": "projects",
+        "function": "ProjectService.patch",
+        "method": "EP",
+        "type": "A",
+        "title": "Từ chối patch name=None và giữ nguyên metadata cùng current_revision",
+        "input": "Gọi patch(owner_id, project.id, {'name': None}).",
+        "expected": "Phát sinh AppError với fields={'name'}; tên, mô tả và revision=1 không đổi.",
+        "precondition": "SQLite trong bộ nhớ; hai chủ sở hữu riêng biệt và đồng hồ giả lập khi lọc lịch sử.",
+    },
+    # test_project_validation.py
+    (
+        "backend/tests/unit/test_project_validation.py",
+        "test_name_accepts_boundary_lengths",
+    ): {
+        "module": "projects",
+        "function": "clean_metadata",
+        "method": "BVA",
+        "type": "B",
+        "title": "Tên project chấp nhận độ dài biên dưới (1) và biên trên (120)",
+        "input": "Chuỗi 'a' * 1 và 'a' * 120.",
+        "expected": "Trả nguyên tên đã làm sạch cùng description=None.",
+        "precondition": "Gọi hàm validation thuần cho tên (1–120 ký tự), mô tả (≤ 2000 ký tự) và bộ lọc query.",
+    },
+    (
+        "backend/tests/unit/test_project_validation.py",
+        "test_name_rejects_empty_whitespace_oversized_and_missing",
+    ): {
+        "module": "projects",
+        "function": "clean_metadata",
+        "method": "BVA",
+        "type": "A",
+        "title": "Từ chối tên project rỗng, toàn khoảng trắng, None hoặc dài hơn 120 ký tự",
+        "input": "'', '   ', None, 'a' * 121.",
+        "expected": "Phát sinh AppError INPUT_INVALID với fields={'name'}.",
+        "precondition": "Gọi hàm validation thuần cho tên (1–120 ký tự), mô tả (≤ 2000 ký tự) và bộ lọc query.",
+    },
+    (
+        "backend/tests/unit/test_project_validation.py",
+        "test_name_is_trimmed_and_limit_applies_after_trimming",
+    ): {
+        "module": "projects",
+        "function": "clean_metadata",
+        "method": "BVA",
+        "type": "B",
+        "title": "Tên project được cắt khoảng trắng hai đầu trước khi kiểm tra ngưỡng 120 ký tự",
+        "input": "'  ' + 'a' * 120 + '  '.",
+        "expected": "Chấp nhận và trả chuỗi dài 120 ký tự.",
+        "precondition": "Gọi hàm validation thuần cho tên (1–120 ký tự), mô tả (≤ 2000 ký tự) và bộ lọc query.",
+    },
+    (
+        "backend/tests/unit/test_project_validation.py",
+        "test_description_accepts_optional_and_boundary",
+    ): {
+        "module": "projects",
+        "function": "clean_metadata",
+        "method": "BVA",
+        "type": "B",
+        "title": "Mô tả project chấp nhận None, rỗng hoặc độ dài biên 2000 ký tự",
+        "input": "None, '' và 'd' * 2000.",
+        "expected": "Trả đúng ('Valid', description).",
+        "precondition": "Gọi hàm validation thuần cho tên (1–120 ký tự), mô tả (≤ 2000 ký tự) và bộ lọc query.",
+    },
+    (
+        "backend/tests/unit/test_project_validation.py",
+        "test_description_rejects_one_past_the_limit",
+    ): {
+        "module": "projects",
+        "function": "clean_metadata",
+        "method": "BVA",
+        "type": "A",
+        "title": "Từ chối mô tả project dài 2001 ký tự (vượt giới hạn 2000)",
+        "input": "clean_metadata('Valid', 'd' * 2001).",
+        "expected": "Phát sinh AppError INPUT_INVALID với fields={'description'}.",
+        "precondition": "Gọi hàm validation thuần cho tên (1–120 ký tự), mô tả (≤ 2000 ký tự) và bộ lọc query.",
+    },
+    (
+        "backend/tests/unit/test_project_validation.py",
+        "test_every_invalid_field_is_reported_together",
+    ): {
+        "module": "projects",
+        "function": "clean_metadata",
+        "method": "EP",
+        "type": "A",
+        "title": "Báo gộp đồng thời mọi trường không hợp lệ (name và description)",
+        "input": "clean_metadata(' ', 'd' * 2001).",
+        "expected": "Phát sinh AppError với fields={'name', 'description'}.",
+        "precondition": "Gọi hàm validation thuần cho tên (1–120 ký tự), mô tả (≤ 2000 ký tự) và bộ lọc query.",
+    },
+    (
+        "backend/tests/unit/test_project_validation.py",
+        "test_search_blank_means_no_filter",
+    ): {
+        "module": "projects",
+        "function": "clean_search",
+        "method": "EP",
+        "type": "N",
+        "title": "Từ khóa tìm kiếm rỗng hoặc toàn khoảng trắng chuẩn hóa thành None (không lọc)",
+        "input": "None, '', '   '.",
+        "expected": "clean_search(q) is None.",
+        "precondition": "Gọi hàm validation thuần cho tên (1–120 ký tự), mô tả (≤ 2000 ký tự) và bộ lọc query.",
+    },
+    (
+        "backend/tests/unit/test_project_validation.py",
+        "test_search_is_trimmed_and_bounded",
+    ): {
+        "module": "projects",
+        "function": "clean_search",
+        "method": "BVA",
+        "type": "B",
+        "title": "Từ khóa tìm kiếm được trim và chặn vượt quá SEARCH_MAX_LENGTH",
+        "input": "'  demo ', 'a' * SEARCH_MAX_LENGTH và 'a' * (SEARCH_MAX_LENGTH + 1).",
+        "expected": "Hai đầu vào hợp lệ trả 'demo' và chuỗi dài max; vượt ngưỡng ném AppError INPUT_INVALID.",
+        "precondition": "Gọi hàm validation thuần cho tên (1–120 ký tự), mô tả (≤ 2000 ký tự) và bộ lọc query.",
+    },
+    (
+        "backend/tests/unit/test_project_validation.py",
+        "test_error_message_repeats_field_errors_for_message_only_clients",
+    ): {
+        "module": "projects",
+        "function": "clean_metadata",
+        "method": "Regression",
+        "type": "A",
+        "title": "Thông điệp lỗi giữ nguyên chi tiết cho client chỉ đọc trường message",
+        "input": "clean_metadata('', None).",
+        "expected": "error.value.message == 'Project name must contain 1 to 120 characters'.",
+        "precondition": "Gọi hàm validation thuần cho tên (1–120 ký tự), mô tả (≤ 2000 ký tự) và bộ lọc query.",
+    },
+    # test_retention.py
+    (
+        "backend/tests/unit/test_retention.py",
+        "test_settings_defaults_match_srs_contracts",
+    ): {
+        "module": "audit",
+        "function": "Settings",
+        "method": "EP",
+        "type": "N",
+        "title": "Cấu hình mặc định Settings khớp hợp đồng SRS (90 ngày audit/log, 30 ngày backup)",
+        "input": "Khởi tạo Settings(_env_file=None).",
+        "expected": "log_audit_retention_days=90, backup_retention_days=30, backup_storage_dir=None.",
+        "precondition": "SQLite tạm, đồng hồ cố định và thư mục backup cô lập; kiểm tra chính sách 90/30 ngày.",
+    },
+    (
+        "backend/tests/unit/test_retention.py",
+        "test_prunes_91d_audit_and_terminal_execution_logs_while_preserving_89d_user_data_and_metrics",
+    ): {
+        "module": "audit",
+        "function": "RetentionService.run_retention_cleanup",
+        "method": "BVA",
+        "type": "B",
+        "title": "Xóa audit/execution log 91 ngày tuổi và bảo toàn dữ liệu 89 ngày tuổi cùng toàn bộ metrics/artifact",
+        "input": "Dữ liệu 91 ngày và 89 ngày (AuditEvent, Execution terminal/non-terminal, MetricRecord, artifact).",
+        "expected": "Xóa đúng bản ghi log/audit 91 ngày; giữ nguyên dữ liệu 89 ngày, MetricRecord, artifact và backup_pruning_enabled=False.",
+        "precondition": "SQLite tạm, đồng hồ cố định và thư mục backup cô lập; kiểm tra chính sách 90/30 ngày.",
+    },
+    (
+        "backend/tests/unit/test_retention.py",
+        "test_prunes_31d_json_archives_keeps_29d_and_non_json_and_skips_inner_symlinks",
+    ): {
+        "module": "audit",
+        "function": "RetentionService.run_retention_cleanup; _prune_expired_json_archives",
+        "method": "BVA",
+        "type": "B",
+        "title": "Xóa file JSON backup 31 ngày, giữ file 29 ngày/phi-JSON và bỏ qua symlink bên trong",
+        "input": "Thư mục backup chứa JSON 31 ngày, JSON 29 ngày, file không phải JSON và symlink nội bộ.",
+        "expected": "pruned_backup_archives=1, skipped_backup_entries >= 2; chỉ xóa JSON 31 ngày.",
+        "precondition": "SQLite tạm, đồng hồ cố định và thư mục backup cô lập; kiểm tra chính sách 90/30 ngày.",
+    },
+    (
+        "backend/tests/unit/test_retention.py",
+        "test_unset_or_blank_backup_storage_dir_is_safe_noop",
+    ): {
+        "module": "audit",
+        "function": "RetentionService.run_retention_cleanup",
+        "method": "EP",
+        "type": "N",
+        "title": "Không cấu hình hoặc bỏ trống backup_storage_dir là no-op an toàn cho phần backup",
+        "input": "backup_storage_dir=None hoặc chuỗi rỗng/khoảng trắng.",
+        "expected": "backup_pruning_enabled=False và pruned_backup_archives=0.",
+        "precondition": "SQLite tạm, đồng hồ cố định và thư mục backup cô lập; kiểm tra chính sách 90/30 ngày.",
+    },
+    (
+        "backend/tests/unit/test_retention.py",
+        "test_rejects_symlinked_backup_dir_and_unsafe_or_overlapping_roots",
+    ): {
+        "module": "audit",
+        "function": "validate_backup_storage_dir; RetentionService.run_retention_cleanup",
+        "method": "Security",
+        "type": "A",
+        "title": "Từ chối thư mục backup là symlink, đường dẫn hệ thống không an toàn hoặc trùng lặp artifact_dir",
+        "input": "backup_storage_dir là symlink, root hệ thống hoặc chồng lấn lên artifact_dir.",
+        "expected": "Phát sinh AppError ACCESS_DENIED và bảo toàn nguyên vẹn file cũ.",
+        "precondition": "SQLite tạm, đồng hồ cố định và thư mục backup cô lập; kiểm tra chính sách 90/30 ngày.",
+    },
+    # test_sandbox_execution_units.py
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_docker_args_enforce_every_isolation_control",
+    ): {
+        "module": "execution",
+        "function": "build_docker_run_args",
+        "method": "Security",
+        "type": "N",
+        "title": "Lệnh docker run bắt buộc mọi cờ cô lập (network none, non-root, read-only, noexec, không docker.sock)",
+        "input": "build_docker_run_args(SandboxPolicy(), image='tql-sandbox:reviewed', container_name=NAME, ...).",
+        "expected": "Chứa --network none, --user 65534:65534, --read-only, --cpus 1, noexec; không có docker.sock hay secret env.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_policy_refuses_weaker_limits",
+    ): {
+        "module": "execution",
+        "function": "SandboxPolicy",
+        "method": "BVA",
+        "type": "A",
+        "title": "SandboxPolicy từ chối mọi giới hạn tài nguyên hoặc đặc quyền yếu hơn mức chuẩn",
+        "input": "Các cấu hình vượt CPU/RAM/timeout, bật mạng, root user hoặc không drop capabilities.",
+        "expected": "Phát sinh ValueError.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_command_builder_rejects_unsafe_values",
+    ): {
+        "module": "execution",
+        "function": "build_docker_run_args",
+        "method": "Security",
+        "type": "A",
+        "title": "build_docker_run_args từ chối image không pin, tên container sai hoặc path không an toàn",
+        "input": "Thay lần lượt từng trường image, container_name, workspace_host_path, command bằng giá trị không hợp lệ.",
+        "expected": "Phát sinh ValueError.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_launcher_is_disabled_unless_flag_and_review_id_are_both_set",
+    ): {
+        "module": "execution",
+        "function": "get_launcher",
+        "method": "Security",
+        "type": "A",
+        "title": "Double-gate chỉ trả DisabledLauncher khi thiếu cờ bật, thiếu security_review_id hoặc image chưa pin digest",
+        "input": "Tổ hợp enabled=False/True, security_review_id=None/'  '/'SR-1' và image theo tag hoặc digest.",
+        "expected": "Trả DisabledLauncher cho mọi trường hợp thiếu một trong các điều kiện an toàn.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_docker_launcher_collects_output_and_always_removes_the_container",
+    ): {
+        "module": "execution",
+        "function": "DockerSandboxLauncher.run",
+        "method": "State",
+        "type": "N",
+        "title": "DockerSandboxLauncher thu thập stdout/stderr, exit_code và luôn xóa container sau khi chạy",
+        "input": "FakeProc kết thúc với returncode=1, stdout=b'hello', stderr=b'boom'.",
+        "expected": "exit_code=1, timed_out/cancelled/oom_killed=False, giữ đúng output và lệnh cuối là docker rm.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_docker_launcher_bounds_flooded_output_and_keeps_the_report_at_the_end",
+    ): {
+        "module": "execution",
+        "function": "DockerSandboxLauncher.run; _BoundedCapture",
+        "method": "BVA",
+        "type": "B",
+        "title": "Giới hạn bộ nhớ khi output tràn ngập và giữ lại block JUnit ở cuối stdout",
+        "input": "8 MiB stdout kết thúc bằng JUNIT_BEGIN/END và 2 MiB stderr.",
+        "expected": "stdout/stderr bị cắt trong ngưỡng an toàn kèm '[output truncated]' nhưng vẫn trích xuất được <testsuite/>.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_docker_launcher_kills_and_removes_container_on_timeout",
+    ): {
+        "module": "execution",
+        "function": "DockerSandboxLauncher.run",
+        "method": "State",
+        "type": "A",
+        "title": "Hết timeout DockerSandboxLauncher kill tiến trình và xóa container",
+        "input": "FakeProc treo vô hạn (finish_after=None) với timeout.",
+        "expected": "result.timed_out=True, exit_code=None, proc.killed=True và thực thi lệnh xóa container.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_docker_launcher_stops_on_cancel",
+    ): {
+        "module": "execution",
+        "function": "DockerSandboxLauncher.run",
+        "method": "State",
+        "type": "N",
+        "title": "Dừng thực thi và xóa container ngay khi callback kiểm tra hủy trả True",
+        "input": "FakeProc đang chạy với is_cancelled=lambda: True.",
+        "expected": "result.cancelled=True, proc.killed=True và lệnh xóa container được gọi.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_docker_launcher_removes_container_when_the_cancel_check_fails",
+    ): {
+        "module": "execution",
+        "function": "DockerSandboxLauncher.run",
+        "method": "Resilience",
+        "type": "A",
+        "title": "Vẫn kill và xóa container ngay cả khi callback kiểm tra hủy ném RuntimeError",
+        "input": "Callback kiểm tra hủy ném RuntimeError('database went away').",
+        "expected": "Ngoại lệ lan truyền nhưng proc.killed=True và container vẫn được gỡ bỏ.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_docker_launcher_reports_memory_limit",
+    ): {
+        "module": "execution",
+        "function": "DockerSandboxLauncher.run",
+        "method": "State",
+        "type": "A",
+        "title": "Báo chính xác trạng thái oom_killed=True khi container thoát 137 do hết RAM",
+        "input": "FakeProc returncode=137 kèm docker inspect OOMKilled=true.",
+        "expected": "result.oom_killed=True và result.exit_code=137.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_terminate_reports_a_container_that_could_not_be_removed",
+    ): {
+        "module": "execution",
+        "function": "DockerSandboxLauncher.terminate",
+        "method": "Resilience",
+        "type": "A",
+        "title": "terminate báo lỗi cụ thể khi không thể xóa container và từ chối tên lạ",
+        "input": "Lệnh docker rm trả mã lỗi cùng stderr; gọi terminate('production-db').",
+        "expected": "Trả thông báo lỗi khớp problem và báo 'not recognised' với tên không hợp lệ.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_terminate_and_oom_check_survive_a_missing_docker_client",
+    ): {
+        "module": "execution",
+        "function": "DockerSandboxLauncher.terminate; _oom_killed; DisabledLauncher.terminate",
+        "method": "Resilience",
+        "type": "A",
+        "title": "terminate và _oom_killed xử lý an toàn khi thiếu binary docker trên máy chủ",
+        "input": "run_cmd ném FileNotFoundError('docker'); gọi thêm DisabledLauncher().terminate().",
+        "expected": "terminate trả 'container cleanup failed: FileNotFoundError', _oom_killed trả False, DisabledLauncher trả None.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_parse_junit_records_each_status_from_runner_evidence",
+    ): {
+        "module": "execution",
+        "function": "extract_junit; parse_junit_xml",
+        "method": "EP",
+        "type": "N",
+        "title": "parse_junit_xml ghi nhận đầy đủ PASSED/FAILED/ERROR/SKIPPED/TIMEOUT từ bằng chứng runner",
+        "input": "Stdout có cặp JUNIT_BEGIN/END chứa 4 ca PASSED, FAILED, ERROR, SKIPPED.",
+        "expected": "Đếm đúng 1/1/1/1/0, trích duration_ms và traceback chi tiết.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_parse_junit_rejects_unsafe_or_broken_reports",
+    ): {
+        "module": "execution",
+        "function": "parse_junit_xml",
+        "method": "Security",
+        "type": "A",
+        "title": "parse_junit_xml từ chối XML hỏng cú pháp hoặc chứa thực thể XXE/không an toàn",
+        "input": "Các chuỗi XML lỗi cú pháp hoặc có DOCTYPE/entity.",
+        "expected": "Phát sinh JUnitError.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_extract_junit_rejects_ambiguous_reports",
+    ): {
+        "module": "execution",
+        "function": "extract_junit",
+        "method": "EP",
+        "type": "A",
+        "title": "extract_junit từ chối stdout chứa nhiều cặp marker hoặc marker khuyết",
+        "input": "Stdout chứa marker lồng/lặp hoặc thiếu cặp đóng.",
+        "expected": "Phát sinh JUnitError.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_report_must_agree_with_pytest_exit_code",
+    ): {
+        "module": "execution",
+        "function": "check_exit_code",
+        "method": "Decision Table",
+        "type": "A",
+        "title": "Kiểm chứng báo cáo JUnit phải nhất quán với exit code của pytest",
+        "input": "Các cặp (XML kết quả, exit_code) khớp và mâu thuẫn.",
+        "expected": "Chấp nhận khi nhất quán; mâu thuẫn ném JUnitError('contradicts').",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_logs_do_not_repeat_the_junit_report",
+    ): {
+        "module": "execution",
+        "function": "sanitize_logs",
+        "method": "EP",
+        "type": "N",
+        "title": "sanitize_logs loại bỏ khối JUnit khỏi log để không lặp dữ liệu",
+        "input": "Stdout có 'before', khối JUNIT_BEGIN..END và 'after'.",
+        "expected": "Danh sách message chỉ còn ['before', '', 'after'].",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_extract_junit_absent_returns_none",
+    ): {
+        "module": "execution",
+        "function": "extract_junit",
+        "method": "EP",
+        "type": "N",
+        "title": "extract_junit trả None khi stdout không có marker báo cáo",
+        "input": "Chuỗi 'no markers here'.",
+        "expected": "Trả None.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_logs_are_redacted_masked_and_capped",
+    ): {
+        "module": "execution",
+        "function": "sanitize_logs",
+        "method": "Security",
+        "type": "N",
+        "title": "sanitize_logs che secret, thay host path thành /workspace, bỏ control char và cắt log > 1 MiB",
+        "input": "Log chứa gsk_..., đường dẫn /srv/work/abc, ký tự điều khiển \\x07 và payload vượt 1 MiB.",
+        "expected": "Không còn secret, host path hay \\x07; đổi thành /workspace; log vượt ngưỡng ghi '[log truncated at 1 MiB]'.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_oracle_with_reference_run_verifies_quarantines_and_labels",
+    ): {
+        "module": "execution",
+        "function": "resolve_rows",
+        "method": "Decision Table",
+        "type": "N",
+        "title": "Oracle với reference run gán nhãn DATASET_VERIFIED, QUARANTINED và REFERENCE_OBSERVED chính xác",
+        "input": "Dataset có dòng khớp (3.0 == 3), dòng xung đột (0.25 vs 9), dòng reference lỗi và dòng chỉ có reference.",
+        "expected": "Dòng khớp -> DATASET_VERIFIED (verified, is_ground_truth); xung đột/lỗi -> QUARANTINED (usable=False); chỉ có reference -> REFERENCE_OBSERVED (is_ground_truth=False).",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_oracle_without_reference_run_never_invents_expected_values",
+    ): {
+        "module": "execution",
+        "function": "resolve_rows",
+        "method": "Security",
+        "type": "N",
+        "title": "Không có reference run thì oracle không tự bịa expected_output và đánh dấu DATASET_UNVERIFIED/UNAVAILABLE",
+        "input": "Gọi resolve_rows với reference=None.",
+        "expected": "Trả nguồn DATASET_UNVERIFIED/UNAVAILABLE, verified=False, usable=False, is_ground_truth=False.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_oracle_preserves_json_null_distinct_from_missing_or_blank",
+    ): {
+        "module": "execution",
+        "function": "resolve_rows",
+        "method": "BVA",
+        "type": "B",
+        "title": "Oracle phân biệt giá trị JSON 'null' hợp lệ với ô thiếu hoặc trống",
+        "input": "Các dòng có expected_output='null' so với ô thiếu/rỗng khi không có reference.",
+        "expected": "Dòng JSON 'null' giữ expected_output='null' với DATASET_UNVERIFIED (usable=False).",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    (
+        "backend/tests/unit/test_sandbox_execution_units.py",
+        "test_outputs_match",
+    ): {
+        "module": "execution",
+        "function": "outputs_match",
+        "method": "EP",
+        "type": "N",
+        "title": "So sánh kết quả thực thi và kỳ vọng cho các kiểu số, chuỗi, JSON và boolean",
+        "input": "Các cặp giá trị tương đương và khác biệt (3 vs 3.0, cấu trúc JSON...).",
+        "expected": "Trả đúng True/False theo quy tắc so khớp oracle.",
+        "precondition": "Kiểm tra SandboxPolicy, build_docker_run_args, DisabledLauncher/double-gate, JUnit parser và oracle provenance; không chạy container thật.",
+    },
+    # test_secret_redaction.py (additional cases)
+    (
+        "backend/tests/unit/test_secret_redaction.py",
+        "test_uvicorn_access_log_record_formats_without_logging_error",
+    ): {
+        "module": "security",
+        "function": "RedactingLogFilter.filter",
+        "method": "Regression",
+        "type": "N",
+        "title": "Format uvicorn.access LogRecord sạch không phát sinh Logging error",
+        "input": "Ghi access log '/api/v1/health' qua bộ lọc RedactingLogFilter.",
+        "expected": "Đầu ra chuẩn uvicorn và stderr không có 'Logging error'.",
+        "precondition": "Bộ lọc RedactingLogFilter và hàm redact_secrets với luồng StringIO trong bộ nhớ.",
+    },
+    (
+        "backend/tests/unit/test_secret_redaction.py",
+        "test_uvicorn_access_log_redacts_secret_query_param",
+    ): {
+        "module": "security",
+        "function": "RedactingLogFilter.filter",
+        "method": "Security",
+        "type": "A",
+        "title": "Access log của uvicorn che tham số truy vấn ?key= chứa khóa API",
+        "input": "Ghi access log URL '/api/v1/x?key=AIzaSyAccessLogSecret1234567890&page=2'.",
+        "expected": "Khóa gốc biến mất, thay bằng key=[REDACTED] và không có Logging error.",
+        "precondition": "Bộ lọc RedactingLogFilter và hàm redact_secrets với luồng StringIO trong bộ nhớ.",
+    },
+    (
+        "backend/tests/unit/test_secret_redaction.py",
+        "test_record_factory_keeps_args_for_access_formatter",
+    ): {
+        "module": "security",
+        "function": "install_log_redaction",
+        "method": "Security",
+        "type": "N",
+        "title": "LogRecordFactory che tham số tuple và giữ nguyên cấu trúc args cho access formatter",
+        "input": "Tạo LogRecord 'uvicorn.access' với args chứa '/p?token=abc12345'.",
+        "expected": "record.args giữ tuple 5 phần tử với token=[REDACTED] và getMessage() hiển thị đúng.",
+        "precondition": "Bộ lọc RedactingLogFilter và hàm redact_secrets với luồng StringIO trong bộ nhớ.",
+    },
+    (
+        "backend/tests/unit/test_secret_redaction.py",
+        "test_secret_split_between_template_and_arg_is_still_redacted",
+    ): {
+        "module": "security",
+        "function": "RedactingLogFilter.filter",
+        "method": "Security",
+        "type": "A",
+        "title": "Che khóa bí mật ngay cả khi bị tách đôi giữa chuỗi template và tham số %s",
+        "input": "Ghi log tách tiền tố khóa trong template và phần giá trị 'plainvalue123456' trong arg.",
+        "expected": "Giá trị bí mật bị che thành [REDACTED] trong chuỗi kết xuất.",
+        "precondition": "Bộ lọc RedactingLogFilter và hàm redact_secrets với luồng StringIO trong bộ nhớ.",
+    },
+    (
+        "backend/tests/unit/test_secret_redaction.py",
+        "test_mapping_args_are_redacted",
+    ): {
+        "module": "security",
+        "function": "RedactingLogFilter.filter",
+        "method": "Security",
+        "type": "A",
+        "title": "Che tham số dạng dict mapping %(url)s trong LogRecord",
+        "input": "LogRecord dùng 'call %(url)s' với mapping {'url': '/v1?key=abcdef123'}.",
+        "expected": "record.getMessage() == 'call /v1?key=[REDACTED]'.",
+        "precondition": "Bộ lọc RedactingLogFilter và hàm redact_secrets với luồng StringIO trong bộ nhớ.",
+    },
+    # test_source_policy.py (additional cases)
+    (
+        "backend/tests/unit/test_source_policy.py",
+        "test_compilation_and_signature_without_execution",
+    ): {
+        "module": "sources",
+        "function": "FunctionSummary; inspect_python",
+        "method": "EP",
+        "type": "N",
+        "title": "Biên dịch AST và trích xuất chữ ký hàm tĩnh không thực thi mã",
+        "input": "Mã hàm có type annotation và giá trị mặc định; sau đó mã lỗi cú pháp.",
+        "expected": "Trả đúng signature 'f(a: int, b: int=0) -> int'; lỗi cú pháp ném SourceSyntaxError kèm dòng.",
+        "precondition": "Phân tích AST thuần; không thực thi Python nhập vào.",
+    },
+    (
+        "backend/tests/unit/test_source_policy.py",
+        "test_only_distinct_top_level_functions_are_selectable",
+    ): {
+        "module": "sources",
+        "function": "inspect_python",
+        "method": "BVA",
+        "type": "B",
+        "title": "Chỉ chọn các hàm top-level phân biệt và giới hạn tối đa 500 hàm",
+        "input": "Module 500 hàm, module 501 hàm, module trùng tên hàm và module không có hàm.",
+        "expected": "500 hàm đạt; >500, trùng tên hoặc không có hàm đều phát sinh SourceInputError.",
+        "precondition": "Phân tích AST thuần; không thực thi Python nhập vào.",
+    },
+    (
+        "backend/tests/unit/test_source_policy.py",
+        "test_non_pure_imports_even_in_nested_functions",
+    ): {
+        "module": "sources",
+        "function": "inspect_python",
+        "method": "Security",
+        "type": "A",
+        "title": "Chặn import module không thuần khiết ngay cả khi đặt trong hàm lồng nhau",
+        "input": "Hàm lồng nhau thực hiện 'import <module> as alias' với các module hệ thống/I/O.",
+        "expected": "Phát sinh SourceUnsupportedError.",
+        "precondition": "Phân tích AST thuần; không thực thi Python nhập vào.",
+    },
+    (
+        "backend/tests/unit/test_source_policy.py",
+        "test_prohibited_builtin_aliases",
+    ): {
+        "module": "sources",
+        "function": "inspect_python",
+        "method": "Security",
+        "type": "A",
+        "title": "Chặn gán bí danh tới các hàm builtin nguy hiểm (eval, exec, open, __import__...)",
+        "input": "Hàm gán fn = <prohibited_builtin> rồi trả về fn.",
+        "expected": "Phát sinh SourceUnsupportedError.",
+        "precondition": "Phân tích AST thuần; không thực thi Python nhập vào.",
+    },
+    (
+        "backend/tests/unit/test_source_policy.py",
+        "test_prohibited_attribute_references",
+    ): {
+        "module": "sources",
+        "function": "inspect_python",
+        "method": "Security",
+        "type": "A",
+        "title": "Chặn truy cập các thuộc tính nội tại nguy hiểm (__globals__, __subclasses__, __builtins__...)",
+        "input": "Hàm return x.<prohibited_attribute>.",
+        "expected": "Phát sinh SourceUnsupportedError.",
+        "precondition": "Phân tích AST thuần; không thực thi Python nhập vào.",
+    },
+    (
+        "backend/tests/unit/test_source_policy.py",
+        "test_unsafe_nested_expressions_and_state",
+    ): {
+        "module": "sources",
+        "function": "inspect_python",
+        "method": "Security",
+        "type": "A",
+        "title": "Chặn biểu thức/câu lệnh không an toàn hoặc có trạng thái (global, nonlocal, class, async, yield from)",
+        "input": "Các đoạn mã chứa global, nonlocal, class bên trong hàm, yield from, async comprehension, await, alias ngoài whitelist.",
+        "expected": "Phát sinh SourceUnsupportedError.",
+        "precondition": "Phân tích AST thuần; không thực thi Python nhập vào.",
+    },
+    # test_sources.py
+    (
+        "backend/tests/unit/test_sources.py",
+        "test_source_versions_reject_update_and_project_cascades",
+    ): {
+        "module": "sources",
+        "function": "SourceService.create; ProjectService",
+        "method": "State",
+        "type": "N",
+        "title": "Chặn sửa đổi SourceVersion bất biến và xóa dây chuyền khi xóa Project",
+        "input": "Thử sửa SourceVersion đã tạo rồi xóa Project chứa Source.",
+        "expected": "Sửa ném AppError SNAPSHOT_IMMUTABLE; xóa Project xóa luôn SourceVersion.",
+        "precondition": "SQLite trong bộ nhớ; project có chủ; chỉ kiểm tra tĩnh Python.",
+    },
+    # test_srs_foundation.py
+    (
+        "backend/tests/unit/test_srs_foundation.py",
+        "test_all_application_services_import",
+    ): {
+        "module": "srs_foundation",
+        "function": "app.main; app.modules.*.service",
+        "method": "Regression",
+        "type": "N",
+        "title": "Nạp thành công app.main và toàn bộ các module service trong backend/app/modules",
+        "input": "Import động app.main và mọi file service.py dưới app/modules.",
+        "expected": "app không None và mọi service module đều import không lỗi.",
+        "precondition": "SQLite trong bộ nhớ với ràng buộc khóa ngoại và các hợp đồng SRS v1.2 (TBD-04 tắt, USER_CUSTOM, CSV_ONLY).",
+    },
+    (
+        "backend/tests/unit/test_srs_foundation.py",
+        "test_contracts",
+    ): {
+        "module": "srs_foundation",
+        "function": "app.core.srs_contracts",
+        "method": "EP",
+        "type": "N",
+        "title": "Kiểm chứng các hằng số hợp đồng SRS v1.2 (TTL, 20 MiB CSV, 1 MiB Python, ngưỡng tài nguyên)",
+        "input": "Đối chiếu srs_contracts với session_service và datasets.constants.",
+        "expected": "ACCESS_TOKEN_TTL=1h, REFRESH_TOKEN_TTL=1d, CSV_MAX_REQUEST_BYTES=20 MiB, PYTHON_SOURCE_MAX_BYTES=1 MiB.",
+        "precondition": "SQLite trong bộ nhớ với ràng buộc khóa ngoại và các hợp đồng SRS v1.2 (TBD-04 tắt, USER_CUSTOM, CSV_ONLY).",
+    },
+    (
+        "backend/tests/unit/test_srs_foundation.py",
+        "test_protocol_is_canonical_unicode_and_user_defined",
+    ): {
+        "module": "srs_foundation",
+        "function": "validate_schema_version; canonicalize_output_schema; TBD04_OFFICIAL_TEMPLATES_APPROVED",
+        "method": "Security/Compliance",
+        "type": "N",
+        "title": "Giao thức prompt bắt buộc schema người dùng tự định nghĩa (USER_CUSTOM), canonical Unicode và khóa TBD-04",
+        "input": "Kiểm tra cờ TBD04_OFFICIAL_TEMPLATES_APPROVED, validate_schema_version và canonicalize_output_schema.",
+        "expected": "TBD04_OFFICIAL_TEMPLATES_APPROVED is False; schema_version tối đa 64 ký tự và canonicalize bảo toàn Unicode.",
+        "precondition": "SQLite trong bộ nhớ với ràng buộc khóa ngoại và các hợp đồng SRS v1.2 (TBD-04 tắt, USER_CUSTOM, CSV_ONLY).",
+    },
+    (
+        "backend/tests/unit/test_srs_foundation.py",
+        "test_unclean_schema_version",
+    ): {
+        "module": "srs_foundation",
+        "function": "validate_schema_version",
+        "method": "BVA",
+        "type": "A",
+        "title": "Từ chối schema_version rỗng, có khoảng trắng, xuống dòng, traversal, quá 64 ký tự hoặc sai kiểu",
+        "input": "Các giá trị '', ' ', 'v1\\n', 'a b', '/', '../v1', 65 ký tự, None, 3.",
+        "expected": "Phát sinh ValueError.",
+        "precondition": "SQLite trong bộ nhớ với ràng buộc khóa ngoại và các hợp đồng SRS v1.2 (TBD-04 tắt, USER_CUSTOM, CSV_ONLY).",
+    },
+    (
+        "backend/tests/unit/test_srs_foundation.py",
+        "test_invalid_output_schema",
+    ): {
+        "module": "srs_foundation",
+        "function": "validate_output_schema",
+        "method": "EP",
+        "type": "A",
+        "title": "Từ chối các JSON output_schema không hợp lệ cho PromptVersion USER_CUSTOM",
+        "input": "20 biến thể output_schema sai cấu trúc, thiếu trường hoặc kiểu không hợp lệ.",
+        "expected": "Phát sinh ValueError.",
+        "precondition": "SQLite trong bộ nhớ với ràng buộc khóa ngoại và các hợp đồng SRS v1.2 (TBD-04 tắt, USER_CUSTOM, CSV_ONLY).",
+    },
+    (
+        "backend/tests/unit/test_srs_foundation.py",
+        "test_input_modes_and_target_limit",
+    ): {
+        "module": "srs_foundation",
+        "function": "derive_experiment_input_mode; ExperimentConfigInput",
+        "method": "Decision Table",
+        "type": "N",
+        "title": "Suy diễn 3 chế độ đầu vào (PYTHON_SOURCE, PYTHON_AND_CSV, CSV_ONLY) và giới hạn mục tiêu",
+        "input": "Các cặp (source_id, dataset_id) và cấu hình vượt giới hạn mục tiêu.",
+        "expected": "Trả đúng PYTHON_SOURCE / PYTHON_AND_CSV / CSV_ONLY; cấu hình sai ngưỡng ném ValueError.",
+        "precondition": "SQLite trong bộ nhớ với ràng buộc khóa ngoại và các hợp đồng SRS v1.2 (TBD-04 tắt, USER_CUSTOM, CSV_ONLY).",
+    },
+    (
+        "backend/tests/unit/test_srs_foundation.py",
+        "test_legacy_hash_matches_existing_integrity_and_detects_target_substitution",
+    ): {
+        "module": "srs_foundation",
+        "function": "compute_snapshot_sha256; verify_snapshot_hash",
+        "method": "Security",
+        "type": "N",
+        "title": "Hash snapshot tương thích ngược legacy và phát hiện hành vi tráo đổi target",
+        "input": "Snapshot legacy và snapshot thay đổi target_source_sha256.",
+        "expected": "verify_snapshot_hash khớp bản gốc và phát hiện sai lệch khi target bị tráo.",
+        "precondition": "SQLite trong bộ nhớ với ràng buộc khóa ngoại và các hợp đồng SRS v1.2 (TBD-04 tắt, USER_CUSTOM, CSV_ONLY).",
+    },
+    (
+        "backend/tests/unit/test_srs_foundation.py",
+        "test_csv_frozen_rows_and_distinct_targets_are_bound_to_snapshot",
+    ): {
+        "module": "srs_foundation",
+        "function": "frozen_target_key; target_key_from_row; compute_snapshot_hash",
+        "method": "Security",
+        "type": "N",
+        "title": "Các dòng đóng băng CSV_ONLY và khóa target phân biệt gắn chặt với snapshot hash",
+        "input": "2 dòng có cùng tên hàm 'same' nhưng python_source khác nhau và trường hợp sai khóa.",
+        "expected": "Tạo 2 khóa target phân biệt theo (sha256, function_name); thiếu/sai dòng ném ValueError.",
+        "precondition": "SQLite trong bộ nhớ với ràng buộc khóa ngoại và các hợp đồng SRS v1.2 (TBD-04 tắt, USER_CUSTOM, CSV_ONLY).",
+    },
+    (
+        "backend/tests/unit/test_srs_foundation.py",
+        "test_fk_on_checks_and_partial_uniqueness",
+    ): {
+        "module": "srs_foundation",
+        "function": "PromptVersion; SourceVersion; ExperimentSnapshotRun; GenerationAttempt",
+        "method": "EP",
+        "type": "N",
+        "title": "Xác minh ràng buộc FK, check constraint và partial uniqueness trên schema nền tảng SRS",
+        "input": "Kiểm tra origin USER_CUSTOM/UNKNOWN, target_source_sha256, dispatch_state và chèn trùng vi phạm partial unique.",
+        "expected": "Khớp giá trị mặc định hợp lệ và chèn trùng vi phạm phát sinh IntegrityError.",
+        "precondition": "SQLite trong bộ nhớ với ràng buộc khóa ngoại và các hợp đồng SRS v1.2 (TBD-04 tắt, USER_CUSTOM, CSV_ONLY).",
+    },
+    (
+        "backend/tests/unit/test_srs_foundation.py",
+        "test_legacy_singleton_inheritance_and_csv_requires_digest",
+    ): {
+        "module": "srs_foundation",
+        "function": "ExperimentSnapshot; ExperimentSnapshotRun",
+        "method": "State",
+        "type": "A",
+        "title": "Kế thừa đơn bản ghi legacy và bắt buộc có digest nguồn cho dòng CSV_ONLY",
+        "input": "Tạo snapshot số 2 cho experiment và thử chèn dòng CSV_ONLY thiếu target_source_sha256.",
+        "expected": "Bảo toàn ordinal/repeat_index/target_source_sha256 legacy; thiếu digest ném IntegrityError.",
+        "precondition": "SQLite trong bộ nhớ với ràng buộc khóa ngoại và các hợp đồng SRS v1.2 (TBD-04 tắt, USER_CUSTOM, CSV_ONLY).",
+    },
+    (
+        "backend/tests/unit/test_srs_foundation.py",
+        "test_version_and_finalized_batch_guards_keep_legacy_updates",
+    ): {
+        "module": "srs_foundation",
+        "function": "SourceVersion; DatasetVersion; PromptVersion; MetricRecord",
+        "method": "State",
+        "type": "A",
+        "title": "Bảo vệ bất biến cho các phiên bản và lô đã chốt đồng thời giữ tương thích cập nhật legacy",
+        "input": "Thử sửa SourceVersion.code, DatasetVersion.mapping, PromptVersion.schema_version và MetricRecord legacy.",
+        "expected": "Sửa bản bất biến ném AppError SNAPSHOT_IMMUTABLE; cập nhật legacy hợp lệ được giữ.",
+        "precondition": "SQLite trong bộ nhớ với ràng buộc khóa ngoại và các hợp đồng SRS v1.2 (TBD-04 tắt, USER_CUSTOM, CSV_ONLY).",
+    },
+    (
+        "backend/tests/unit/test_srs_foundation.py",
+        "test_foreign_key_actions_and_immutable_versions_allow_deletion",
+    ): {
+        "module": "srs_foundation",
+        "function": "SourceVersion; DatasetVersion; MetricRecord",
+        "method": "State",
+        "type": "N",
+        "title": "Kiểm tra hành động khóa ngoại SET NULL/CASCADE khi xóa phiên bản bất biến",
+        "input": "Xóa SourceVersion khỏi DB rồi chạy PRAGMA foreign_key_check.",
+        "expected": "DatasetVersion đặt reference_source_id/reference_revision=None, MetricRecord xóa sạch và foreign_key_check rỗng.",
+        "precondition": "SQLite trong bộ nhớ với ràng buộc khóa ngoại và các hợp đồng SRS v1.2 (TBD-04 tắt, USER_CUSTOM, CSV_ONLY).",
+    },
+    (
+        "backend/tests/unit/test_srs_foundation.py",
+        "test_legacy_snapshot_metric_write_does_not_reference_a_nonexistent_run",
+    ): {
+        "module": "srs_foundation",
+        "function": "MetricRecord",
+        "method": "Regression",
+        "type": "N",
+        "title": "Ghi metric tổng hợp cấp snapshot legacy với run_id=None không tham chiếu run không tồn tại",
+        "input": "Tạo MetricRecord gắn snapshot_id và legacy_run_id với run_id=None.",
+        "expected": "aggregate.run_id is None và legacy_run_id == snapshot_id == snap.id.",
+        "precondition": "SQLite trong bộ nhớ với ràng buộc khóa ngoại và các hợp đồng SRS v1.2 (TBD-04 tắt, USER_CUSTOM, CSV_ONLY).",
+    },
 }
 
 LAB3_EXTRA_SHEETS: list[dict[str, Any]] = [
@@ -1190,7 +2925,13 @@ LAB3_EXTRA_SHEETS: list[dict[str, Any]] = [
         "req_name": "CSV và dataset",
         "class_name": "Nhóm hàm/module",
         "loc": "N/A",
-        "source_ref": "backend/app/modules/datasets/service.py:24-38,82-102",
+        "source_ref": resolve_ast_span(
+            "backend/app/modules/datasets/service.py",
+            "_is_valid_utf8",
+            "_assert_valid_utf8_tree",
+            "_assert_utf8_json_serializable",
+            "_strict_json",
+        ),
         "precondition": "Gọi hàm thuần với dữ liệu kiểm thử giả lập.",
         "test_requirement": "CSV và dataset. Kiểm tra từ chối NaN/Infinity ở cấp dòng và hành vi serialize JSON chứa lone surrogate \\ud800.",
         "cases": [
@@ -1215,7 +2956,11 @@ LAB3_EXTRA_SHEETS: list[dict[str, Any]] = [
         "req_name": "Prompt template",
         "class_name": "module-level",
         "loc": 58,
-        "source_ref": "backend/app/modules/prompts/renderer.py:28-136",
+        "source_ref": resolve_ast_span(
+            "backend/app/modules/prompts/renderer.py",
+            "reject_prompt_secrets",
+            "SafePromptRenderer",
+        ),
         "precondition": "Gọi hàm trích xuất biến và SafePromptRenderer thuần với dữ liệu giả lập.",
         "test_requirement": "EP/Security: extract_template_variables và SafePromptRenderer.render chỉ chấp nhận biến trong ALLOWED_PROMPT_VARIABLES, chuẩn hóa CRLF và chặn traversal/format conversion.",
         "cases": [
@@ -1305,7 +3050,11 @@ LAB3_EXTRA_SHEETS: list[dict[str, Any]] = [
         "req_name": "Thực nghiệm",
         "class_name": "module-level",
         "loc": 64,
-        "source_ref": "backend/app/modules/experiments/validation.py:73-163",
+        "source_ref": resolve_ast_span(
+            "backend/app/modules/experiments/validation.py",
+            "extract_ast_function_map",
+            "normalize_experiment_config",
+        ),
         "precondition": "Gọi normalize_experiment_config thuần với cấu hình thực nghiệm giả lập.",
         "test_requirement": "EP/BVA: normalize_experiment_config khử trùng lặp hàm/model/chiến lược, kiểm tra trần 1000 lượt chạy, kiểm tra cặp dataset_id/revision và quy tắc slug model.",
         "cases": [
@@ -1382,7 +3131,15 @@ LAB3_EXTRA_SHEETS: list[dict[str, Any]] = [
         "req_name": "Đánh giá và metric",
         "class_name": "module-level",
         "loc": 95,
-        "source_ref": "backend/app/modules/evaluation/eligibility.py:118-215",
+        "source_ref": resolve_ast_span(
+            "backend/app/modules/evaluation/eligibility.py",
+            "MetricOutcome",
+            "check_metric_eligibility",
+            "score_line_coverage",
+            "score_pytest_collection",
+            "score_runtime_pass_rate",
+            "score_execution_duration",
+        ),
         "precondition": "Gọi các hàm đánh giá metric tĩnh/động với dữ liệu trace và mã nguồn giả lập.",
         "test_requirement": "Decision Table/BVA: Mọi trạng thái metric phân biệt rõ giá trị số 0.0 (MEASURED) với N/A, FAILED và TIMEOUT; metric động luôn fail-closed khi sandbox tắt.",
         "cases": [
@@ -1472,7 +3229,10 @@ LAB3_EXTRA_SHEETS: list[dict[str, Any]] = [
         "req_name": "Báo cáo và bảo mật",
         "class_name": "module-level",
         "loc": 88,
-        "source_ref": "backend/app/modules/reporting/csv_export.py:21-98; app/core/security.py:27-115",
+        "source_ref": (
+            f"{resolve_ast_span('backend/app/modules/reporting/csv_export.py', 'format_metric_csv_cell', 'sanitize_csv_cell', 'serialize_csv_rows', 'resolve_safe_artifact_path')}; "
+            f"{resolve_ast_span('backend/app/core/security.py', '_derive_aes_key', 'mask_secret', 'CredentialVault', 'get_credential_vault')}"
+        ),
         "precondition": "Gọi các hàm bảo mật xuất CSV, kiểm tra đường dẫn, CredentialVault và kiểm tra gói backup trên tmp_path.",
         "test_requirement": "Security/EP: Chống CSV formula injection, che khóa bí mật, bảo toàn trạng thái metric, chặn path traversal, ràng buộc AAD cho vault và cấm xuất credential trong backup.",
         "cases": [
@@ -1549,7 +3309,11 @@ LAB3_EXTRA_SHEETS: list[dict[str, Any]] = [
         "func_name": "sandbox_execution_policy_lab3",
         "func_code": "LAB3-SANDBOX-EXECUTION",
         "loc": 74,
-        "source_ref": "backend/app/infrastructure/sandbox/policy.py; launcher.py; results.py",
+        "source_ref": (
+            f"{resolve_ast_span('backend/app/infrastructure/sandbox/policy.py', 'SandboxPolicy', 'build_docker_run_args', 'pytest_command')}; "
+            f"{resolve_ast_span('backend/app/infrastructure/sandbox/launcher.py', 'SandboxDisabledError', 'DisabledLauncher', 'DockerSandboxLauncher', 'get_launcher')}; "
+            f"{resolve_ast_span('backend/app/infrastructure/sandbox/results.py', 'parse_junit_xml', 'sanitize_logs')}"
+        ),
         "test_requirement": "Xác minh chính sách cô lập SandboxPolicy, cổng kép fail-closed DisabledLauncher, JUnit XML parser và argv docker run (FR-EXE-001..004, NFR-SEC-002).",
         "precondition": "Gọi SandboxPolicy, get_launcher, parse_junit_xml và build_docker_run_args thuần; không chạy Docker container thật.",
         "cases": [
@@ -1613,7 +3377,10 @@ LAB3_EXTRA_SHEETS: list[dict[str, Any]] = [
         "func_name": "coverage_and_provenance_lab3",
         "func_code": "LAB3-COVERAGE-PROVENANCE",
         "loc": 62,
-        "source_ref": "backend/app/modules/evaluation/coverage.py; provenance.py",
+        "source_ref": (
+            f"{resolve_ast_span('backend/app/modules/evaluation/coverage.py', 'parse_coverage_report', 'score_branch_coverage')}; "
+            f"{resolve_ast_span('backend/app/modules/evaluation/provenance.py', 'tool_for', 'build_provenance')}"
+        ),
         "test_requirement": "Xác minh phân tích coverage statement/branch, bảo toàn 0.0% so với N/A khi sandbox tắt và kiểm chứng provenance SHA-256 (FR-EVL-003, NFR-REP-001).",
         "precondition": "Gọi parse_coverage_report, score_branch_coverage và build_provenance thuần với báo cáo giả lập.",
         "cases": [
@@ -1664,7 +3431,12 @@ LAB3_EXTRA_SHEETS: list[dict[str, Any]] = [
         "func_name": "phase0_and_phase1_gates_lab3",
         "func_code": "LAB3-PHASE0-PHASE1-GATES",
         "loc": 52,
-        "source_ref": "backend/app/api/v1/router.py; app/core/logging.py; modules/generation/router.py; compose.yaml",
+        "source_ref": (
+            f"{resolve_ast_span('backend/app/api/v1/router.py', 'info')}; "
+            f"{resolve_ast_span('backend/app/core/logging.py', 'redact_secrets', 'RedactingLogFilter', 'install_log_redaction')}; "
+            f"{resolve_ast_span('backend/app/modules/generation/router.py', 'get_generation_dashboard', 'start_generation', 'cancel_generation_job', 'get_generation_run_artifacts')}; "
+            "compose.yaml"
+        ),
         "test_requirement": "Xác minh contract /system/info mới, phát hiện secret trước khi gửi provider, tuân thủ TBD-04, GET/cancel độc lập vault và compose.yaml không gắn docker.sock.",
         "precondition": "Kiểm chứng contract /system/info, phát hiện secret trước khi gửi LLM, tuân thủ TBD-04, phụ thuộc vault và compose.yaml.",
         "cases": [
@@ -1765,8 +3537,8 @@ def load_old_unit_catalog() -> tuple[dict[tuple[str, str], dict[str, str]], dict
 
 def build_ast_line_map() -> dict[tuple[str, str], int]:
     line_map: dict[tuple[str, str], int] = {}
-    for py_file in sorted((ROOT / "backend" / "tests" / "unit").glob("test_*.py")):
-        rel = f"backend/tests/unit/{py_file.name}"
+    for py_file in sorted((ROOT / "backend" / "tests" / "unit").rglob("test_*.py")):
+        rel = py_file.relative_to(ROOT).as_posix()
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_"):
@@ -1775,7 +3547,7 @@ def build_ast_line_map() -> dict[tuple[str, str], int]:
 
 
 def load_junit_results() -> tuple[dt.datetime, dict[str, dict[str, Any]]]:
-    exec_dt = dt.datetime(2026, 11, 26, 0, 0)
+    exec_dt = dt.datetime(2026, 12, 19, 0, 0)
     results: dict[str, dict[str, Any]] = {}
     if not JUNIT_XML.exists():
         return exec_dt, results
@@ -1978,11 +3750,20 @@ def main() -> int:
             "exception": "Kiểm tra exception theo assertion nếu có." if case_type == "A" else "Không",
         }
 
-    # Remap renamed test_api_scaffold_info -> test_api_system_info
-    old_scaffold = "backend/tests/unit/test_health.py::test_api_scaffold_info"
-    new_sysinfo = "backend/tests/unit/test_health.py::test_api_system_info"
-    if old_scaffold in old_id_by_nodeid and new_sysinfo not in old_id_by_nodeid:
-        old_id_by_nodeid[new_sysinfo] = old_id_by_nodeid[old_scaffold]
+    # Remap renamed legacy unit nodeids to preserve UT-001..UT-181 continuity
+    remaps = [
+        (
+            "backend/tests/unit/test_account_service.py::test_unverified_retry_with_same_password_only_resends_the_link",
+            "backend/tests/unit/test_account_service.py::test_unverified_duplicate_never_checks_password_or_resends",
+        ),
+        (
+            "backend/tests/unit/test_health.py::test_api_scaffold_info",
+            "backend/tests/unit/test_health.py::test_api_system_info",
+        ),
+    ]
+    for old_nid, new_nid in remaps:
+        if old_nid in old_id_by_nodeid and new_nid not in old_id_by_nodeid:
+            old_id_by_nodeid[new_nid] = old_id_by_nodeid[old_nid]
 
     for nid in unit_nodeids:
         parts = nid.split("::")
@@ -2098,9 +3879,9 @@ def main() -> int:
                     "expected_vi": exp_line,
                     "exception": exc_line or "Không",
                     "source": (
-                        "backend/app/modules/auth/validation.py:18-36"
+                        resolve_ast_span("backend/app/modules/auth/validation.py", "normalize_email")
                         if fn_idx == 1
-                        else "backend/app/modules/auth/validation.py:25-42"
+                        else resolve_ast_span("backend/app/modules/auth/validation.py", "validate_password")
                     ),
                     "file": "Lab3_AuthService_Automation.py",
                     "test_function": (
@@ -2123,6 +3904,8 @@ def main() -> int:
         if old_name.startswith("Function") and old_name not in ("FunctionList", "Function1", "Function2", "Function3"):
             wb.remove(wb[old_name])
 
+    norm_email_ref = resolve_ast_span("backend/app/modules/auth/validation.py", "normalize_email")
+    val_pwd_ref = resolve_ast_span("backend/app/modules/auth/validation.py", "validate_password")
     sheet_specs: list[dict[str, Any]] = [
         {
             "sheet_name": "Function1",
@@ -2130,7 +3913,7 @@ def main() -> int:
             "class_name": "module-level",
             "func_name": "normalize_email",
             "func_code": "AUTH-NORMALIZE-EMAIL",
-            "description": "15 ca. backend/app/modules/auth/validation.py:18-36",
+            "description": f"15 ca. {norm_email_ref}",
             "precondition": "Gọi hàm thuần với dữ liệu kiểm thử giả lập.",
             "kind": "em",
         },
@@ -2140,7 +3923,7 @@ def main() -> int:
             "class_name": "module-level",
             "func_name": "validate_password",
             "func_code": "AUTH-VALIDATE-PASSWORD",
-            "description": "13 ca. backend/app/modules/auth/validation.py:25-42",
+            "description": f"13 ca. {val_pwd_ref}",
             "precondition": "Gọi hàm thuần với dữ liệu kiểm thử giả lập.",
             "kind": "pw",
         },
@@ -2288,28 +4071,44 @@ def main() -> int:
             cov_display = f"{pct:.2f}%"
 
     # Update Cover
+    issue_dt = dt.datetime(2026, 12, 19, 0, 0)
     unit_count = len(unit_nodeids)
     lab3_count = total_cases_count - unit_count
     unit_file_count = len(cases_by_file)
     ws_cover = wb["Cover"]
-    ws_cover.cell(6, 2).value = "TQL_LAB2_UTC_v1.4"
-    ws_cover.cell(6, 6).value = exec_dt
-    ws_cover.cell(7, 6).value = "v1.4"
-    for c_idx in range(1, 7):
-        copy_cell_style(ws_cover.cell(13, c_idx), ws_cover.cell(14, c_idx))
+    ws_cover.cell(6, 2).value = "TQL_LAB2_UTC_v1.5"
+    ws_cover.cell(6, 6).value = issue_dt
+    ws_cover.cell(6, 6).number_format = "yyyy-mm-dd"
+    ws_cover.cell(7, 6).value = "v1.5"
+    for r_change in (14, 15):
+        for c_idx in range(1, 7):
+            copy_cell_style(ws_cover.cell(13, c_idx), ws_cover.cell(r_change, c_idx))
     ws_cover.row_dimensions[14].height = 96.0
-    ws_cover.cell(14, 1).value = exec_dt
+    ws_cover.cell(14, 1).value = dt.datetime(2026, 12, 1, 0, 0)
     ws_cover.cell(14, 1).number_format = "yyyy-mm-dd"
     ws_cover.cell(14, 2).value = "v1.4"
     ws_cover.cell(14, 3).value = "Đồng bộ đầy đủ unit S1–S7, Execution, Coverage/Provenance & Lab 3 mở rộng"
     ws_cover.cell(14, 4).value = "M"
     ws_cover.cell(14, 5).value = (
-        f"{total_cases_count} ca ({passed_count} Pass, {failed_count} Fail): "
-        f"{unit_count} unit backend ({unit_file_count} file test) và {lab3_count} ca tự động hóa Lab 3 "
-        "(EM, PW, AUD, PRM, EXP, EVL, SEC, EXE, COV, P1)."
+        "Đồng bộ unit backend S1–S7, sandbox execution, coverage/provenance và các ca tự động hóa Lab 3."
     )
     ws_cover.cell(14, 6).value = (
-        f"outputs/backend-labs-latest/junit.xml; coverage.json ({cov_display} combined coverage); source-snapshot.json."
+        "outputs/backend-labs-latest/junit.xml; coverage.json; source-snapshot.json."
+    )
+    ws_cover.row_dimensions[15].height = 110.0
+    ws_cover.cell(15, 1).value = issue_dt
+    ws_cover.cell(15, 1).number_format = "yyyy-mm-dd"
+    ws_cover.cell(15, 2).value = "v1.5"
+    ws_cover.cell(15, 3).value = "Đồng bộ SRS v1.2, 35 suite unit & AST line maps"
+    ws_cover.cell(15, 4).value = "M"
+    ws_cover.cell(15, 5).value = (
+        f"{total_cases_count} ca ({passed_count} Pass, {failed_count} Fail): "
+        f"{unit_count} unit backend ({unit_file_count} file test) và {lab3_count} ca tự động hóa Lab 3 "
+        "(SRS foundation, retention 90/30d, cleanup outbox, CSV_ONLY, USER_CUSTOM với TBD-04 tắt, 10 metric Appendix D)."
+    )
+    ws_cover.cell(15, 6).value = (
+        f"feature/srs-v1-2-remediation; outputs/backend-labs-latest/junit.xml; "
+        f"coverage.json ({cov_display} combined coverage); source-snapshot.json."
     )
 
     # Update FunctionList
@@ -2336,8 +4135,9 @@ def main() -> int:
 
     # Update Test Report
     ws_tr = wb["Test Report"]
-    ws_tr.cell(6, 2).value = "TQL_LAB2_REPORT_v1.4"
-    ws_tr.cell(6, 6).value = exec_dt
+    ws_tr.cell(6, 2).value = "TQL_LAB2_REPORT_v1.5"
+    ws_tr.cell(6, 6).value = issue_dt
+    ws_tr.cell(6, 6).number_format = "yyyy-mm-dd"
     ws_tr.cell(7, 2).value = (
         f"{total_cases_count} ca unit/Lab 3: {passed_count} P, {failed_count} F (combined coverage {cov_display}). "
         "N/A/B là Normal/Abnormal/Boundary, không phải trạng thái N/A. Tỷ lệ thực thi không phải code coverage."

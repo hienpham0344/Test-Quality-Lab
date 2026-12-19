@@ -246,10 +246,10 @@ def test_list_filters_by_name_contains_case_insensitive(project_context):
     assert page.total == 2
 
 
-@pytest.mark.parametrize(("q", "expected"), [("%", ["100% done"]), ("_", ["snake_case"]), ("\\", ["back\slash"])])
+@pytest.mark.parametrize(("q", "expected"), [("%", ["100% done"]), ("_", ["snake_case"]), ("\\", [r"back\slash"])])
 def test_list_search_treats_like_wildcards_literally(project_context, q, expected):
     db, projects, owner_id, _ = project_context
-    _seed_projects(db, projects, owner_id, ["100% done", "snake_case", "back\slash", "plain"])
+    _seed_projects(db, projects, owner_id, ["100% done", "snake_case", r"back\slash", "plain"])
     assert [item.name for item in projects.list_owned(owner_id, q=q).items] == expected
 
 

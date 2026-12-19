@@ -7,8 +7,10 @@ from typing import Any
 
 from sqlalchemy import (
     JSON,
+    CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -17,12 +19,15 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.srs_contracts import DispatchState
 from app.infrastructure.database.base import Base
 
 
 class GenerationJobStatus(StrEnum):
     QUEUED = "QUEUED"
     RUNNING = "RUNNING"
+    PAUSED = "PAUSED"
+    CANCELLING = "CANCELLING"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     CANCELLED = "CANCELLED"
@@ -31,6 +36,8 @@ class GenerationJobStatus(StrEnum):
 class GenerationRunStatus(StrEnum):
     QUEUED = "QUEUED"
     RUNNING = "RUNNING"
+    PAUSED = "PAUSED"
+    CANCELLING = "CANCELLING"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
     TIMEOUT = "TIMEOUT"
@@ -40,6 +47,8 @@ class GenerationRunStatus(StrEnum):
 ACTIVE_JOB_STATUSES: tuple[str, ...] = (
     GenerationJobStatus.QUEUED.value,
     GenerationJobStatus.RUNNING.value,
+    GenerationJobStatus.PAUSED.value,
+    GenerationJobStatus.CANCELLING.value,
 )
 
 TERMINAL_JOB_STATUSES: tuple[str, ...] = (
@@ -62,7 +71,10 @@ class GenerationJob(Base):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     project_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
     snapshot_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -83,7 +95,10 @@ class GenerationJob(Base):
 
 class GenerationRun(Base):
     __tablename__ = "generation_runs"
-    __table_args__ = (UniqueConstraint("job_id", "ordinal"),)
+    __table_args__ = (
+        UniqueConstraint("job_id", "ordinal"),
+        CheckConstraint("attempt_count >= 0", name="ck_generation_runs_attempts"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
     job_id: Mapped[uuid.UUID] = mapped_column(
@@ -93,7 +108,10 @@ class GenerationRun(Base):
         index=True,
     )
     project_id: Mapped[uuid.UUID] = mapped_column(
-        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True
+        Uuid(as_uuid=True),
+        ForeignKey("projects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
     snapshot_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(as_uuid=True),
@@ -132,3 +150,41 @@ class GenerationRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
+class GenerationAttempt(Base):
+    __tablename__ = "generation_attempts"
+    __table_args__ = (
+        UniqueConstraint("run_id", "attempt_no", name="uq_generation_attempts_run_no"),
+        Index("ix_generation_attempts_run_dispatch", "run_id", "dispatch_state"),
+        CheckConstraint("attempt_no > 0", name="ck_generation_attempts_attempt_no"),
+        CheckConstraint(
+            "dispatch_state IN ('PREPARED', 'SENDING', 'SENT', 'NOT_SENT', 'UNKNOWN')",
+            name="ck_generation_attempts_dispatch",
+        ),
+        CheckConstraint(
+            "rendered_prompt_sha256 IS NULL OR length(rendered_prompt_sha256) = 64",
+            name="ck_generation_attempts_prompt_sha",
+        ),
+        CheckConstraint(
+            "artifact_sha256 IS NULL OR length(artifact_sha256) = 64",
+            name="ck_generation_attempts_artifact_sha",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("generation_runs.id", ondelete="CASCADE")
+    )
+    attempt_no: Mapped[int] = mapped_column(Integer)
+    dispatch_state: Mapped[str] = mapped_column(String(16), default=DispatchState.PREPARED.value)
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime)
+    response_received_at: Mapped[datetime | None] = mapped_column(DateTime)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime)
+    rendered_prompt_redacted: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    rendered_prompt_sha256: Mapped[str | None] = mapped_column(String(64))
+    validation: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    error_info: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    response_metadata: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    artifact_sha256: Mapped[str | None] = mapped_column(String(64))

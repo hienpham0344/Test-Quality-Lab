@@ -1,163 +1,84 @@
-# Test Quality Lab — User guide
+# Test Quality Lab — User Guide
 
-This guide walks a new user through every page of the workspace. It describes what each page is for, the controls that matter, and when to use them.
-For API details, limits, release checks and bug triage, see [operations/user-guide-and-release-checks.md](operations/user-guide-and-release-checks.md).
+This guide walks through every page of the Carbon Dark workbench (`SRS v1.2`). It explains the 4-group project navigation, Python and CSV input workflows (including independent `CSV_ONLY` mode), prompt protocol requirements (`TBD-04`), how to interpret oracle provenance (`reference-observed` vs `DATASET_UNVERIFIED`) and all 10 `Phụ lục D` metrics (`0.0` vs `N/A` vs `FAILED` vs `TIMEOUT`), and how to troubleshoot common CSV errors.
 
-Test Quality Lab asks AI models to write **pytest** tests for your Python code using five prompt strategies (**L1–L5**), and then helps you compare how good those tests are.
+For API contracts, release gates, and bug triage procedures, see [`operations/user-guide-and-release-checks.md`](operations/user-guide-and-release-checks.md).
 
-> **Help inside the app.** Press **Guide** at the top of any page for a short guided tour of that page. The **Help (?)** menu can replay the tour, open the workflow checklist, or **Reset tours** so every page shows its tour again. Small **?** buttons next to terms such as *freeze* or *mutation score* explain them in one or two sentences.
+> **Help inside the app.** Press **Guide** in the top header of any page for an interactive keyboard-accessible guided tour (`Esc` closes, arrow keys / `Enter` step through). Open **Help (?)** to replay a tour, view the workflow checklist, or **Reset tours**. Inline **?** hints explain terms such as *freeze*, *branch coverage*, *mutation score*, and *N/A vs 0.0*.
 
-## The recommended workflow
+---
 
-Do these steps in this order for your first experiment. The **Getting started** checklist on the Overview page links to each one.
+## Recommended Workflow & 4-Group Project Navigation
 
-1. **Create a project**: a folder for one piece of Python code and everything you test with it.
-2. **Add Python source**: paste or upload the code you want tests for.
-3. **Configure an AI provider**: choose the AI service and model, and save its API key.
-4. **Prepare prompts**: write and approve a prompt version for each strategy level you want to compare.
-5. **Upload a dataset** (optional): a CSV of tasks and expected outputs.
-6. **Create and freeze an experiment**: choose target functions, models and strategies, then freeze the setup.
-7. **Run generation**: the AI writes one test file per run.
-8. **Review artifacts**: read the generated test and the automatic checks for each run.
-9. **View results and evaluations**: compare strategies, then export the results.
+Once you open a project, the left sidebar groups every workbench screen under **Current project** in execution order:
 
-## Important ideas
+1. **Inputs**
+   - **Python Source** (`/projects/:id/sources/new`): Paste or upload `.py` code (`<= 1 MiB`, up to `500` pure functions) — optional if you run a `CSV_ONLY` experiment with embedded Python solutions.
+   - **Datasets** (`/projects/:id/datasets`): Preview, map, validate, and select CSV rows (`<= 20 MiB`, up to `10,000` rows).
+2. **Configuration**
+   - **AI Configuration** (`/projects/:id/ai-config`): Save encrypted API keys and defaults for `groq`, `gemini`, or `openrouter`.
+   - **Prompts** (`/projects/:id/prompts`): Author and approve `USER_CUSTOM` `L1`–`L5` prompt versions with a validated JSON `output_schema` (`pytest-module/v1`).
+   - **Experiments** (`/projects/:id/experiments`, `/experiments/new`): Choose `PYTHON`, `CSV_WITH_REFERENCE`, or `CSV_ONLY` mode, preview the planned matrix (`<= 1,000` runs), and **Freeze Snapshot**.
+3. **Pipeline**
+   - **Generation** (`/projects/:id/generation`, `/generation/runs/:runId`): Dispatch queued LLM calls, monitor `PAUSED` quota cooldowns or cancel active jobs, and inspect redacted rendered prompts, dispatch attempts, raw responses, and parsed pytest modules.
+   - **Executions** (`/projects/:id/executions`): Inspect sandbox policy and oracle provenance (live untrusted execution is currently **disabled** pending security review, so runs record `BLOCKED` / `SANDBOX_DISABLED`).
+4. **Evaluation & Reports**
+   - **Evaluations** (`/projects/:id/evaluations`): Evaluate all 10 `Phụ lục D` metrics and submit human assertion rubric reviews.
+   - **Results** (`/projects/:id/results`): Filter run history, compare `L1`–`L5` strategies under matched conditions, download formula-safe CSVs, or delete runs (`UC-13`).
 
-| Term | Meaning |
+Workspace-wide **Audit Log** (`/audit`) is accessible from the main navigation to review your account's actions and verify project SHA-256 integrity.
+
+---
+
+## Key Concepts & Honest Measurement Rules
+
+| Term | Meaning in Test Quality Lab |
 |---|---|
-| **L1–L5 strategies** | Five prompt strategies: L1 Zero-shot, L2 Few-shot, L3 Chain-of-thought, L4 Self-consistency, L5 Hybrid. A level can be used only after you approve a prompt version for it. |
-| **Official templates (TBD-04)** | The official L1–L5 prompt texts are not approved yet. The app ships none. You write, review and approve your own versions per project. |
-| **Freeze / snapshot** | Freezing locks an experiment's settings into a read-only snapshot. Every run then uses exactly the same configuration, so results stay comparable. A frozen snapshot cannot be edited; create a new experiment instead. |
-| **Run** | One AI call: one model, one strategy, one target function, one repeat. Runs = functions × models × strategies × repeats (limit 1,000). |
-| **Branch coverage** | The share of if/else paths in your code that the tests run. Needs test execution. |
-| **Mutation score** | The share of small, deliberate bugs ("mutants") the tests catch. Needs test execution. |
-| **0 vs N/A vs FAILED vs TIMEOUT** | A number, even 0, means the metric was measured. **N/A** means it does not apply or there is no data yet. **FAILED** means the measuring tool broke. **TIMEOUT** means it ran out of time. They are never the same as zero. |
-| **Test execution** | Running AI-written code is risky, so execution is **disabled** until the sandbox passes a security review. Execution runs end as **BLOCKED**, and coverage and mutation score show **N/A**. |
+| **`L1`–`L5` & `TBD-04`** | Five prompt strategy slots (`L1`–`L5`). Because official SRS v1.2 `L1`–`L5` templates are not yet approved (`TBD-04`), no official templates ship with the app (`tbd04_official_approved: false`). Every prompt you write is labeled `USER_CUSTOM` and must declare a valid JSON `output_schema` (`pytest-module/v1`) before approval. |
+| **Input modes (`PYTHON`, `CSV_WITH_REFERENCE`, `CSV_ONLY`)** | **`PYTHON`** tests functions from a saved `.py` source. **`CSV_WITH_REFERENCE`** pairs a `.py` source with selected CSV rows. **`CSV_ONLY`** (`source_id: null`) runs directly from selected CSV rows that contain valid embedded `python_source` code—no separate `.py` upload needed. |
+| **Freeze / Snapshot (`BR-03`)** | Freezing locks code, CSV rows, mapping, models, parameters, and prompt versions into an immutable SHA-256 snapshot (`1..1,000` planned runs). Later edits to project metadata, sources, datasets, or prompts never alter frozen snapshots. |
+| **`0.0` vs `N/A` vs `FAILED` vs `TIMEOUT` (`BR-11`)** | **`0.0` (`0.0%`)** is a real `MEASURED` numeric zero (e.g., `0` killed mutants out of `5` viable mutants, or `0` meaningful assertions among reviewed assertions). **`N/A`** means ineligible or not yet measurable (e.g., `0` denominator, `0` reviewed assertions, or `SANDBOX_DISABLED`). **`FAILED`** means the parser/runner/hash check failed. **`TIMEOUT`** means the time limit expired. They are never treated as interchangeable. |
+| **`REFERENCE_OBSERVED` vs Ground Truth (`BR-08`)** | When expected outputs come from running the reference Python program (`REFERENCE_OBSERVED`), they represent **observed behavior of the submitted program** for regression checking—**not** independent ground truth (a bug in the reference function will appear in its observed output). Likewise, CSV expected values without reference verification are labeled `DATASET_UNVERIFIED` (`is_ground_truth: false`), and conflicting rows are `QUARANTINED` (`BR-15`). |
+| **Sandbox Gate (`SANDBOX_DISABLED`)** | Untrusted Python execution is **disabled** until an external sandbox launcher passes security review. Triggered executions end as **`BLOCKED`** (`SANDBOX_DISABLED`) without running code, and runtime/runner-collection metrics (`Pytest Collection`, `Runtime Pass Rate`, `Statement Coverage`, `Branch Coverage`, `Mutation Score`, `Execution Duration`, `Generation Success Rate`) honestly display **`N/A`**. |
 
-## Signing in
+---
 
-Create an account with **Sign up**, confirm your email address with the link you receive, then **Sign in**. **Forgot password** sends a reset link. Sessions expire after a while; sign in again when asked.
+## Page-by-Page Guide
 
-On your first sign-in a short **Welcome** dialog offers a tour. **Take the tour** starts it; **Skip for now** turns off automatic tours (the **Guide** button still works).
+### Signing In (`/login`, `/signup`, `/verify-email`, `/forgot-password`, `/reset-password`)
+- Register with a valid email and a password of **12–1024 characters**, then open the verification link (valid for **24 hours**; use Mailpit at `http://localhost:8025` locally).
+- Access sessions last **1 hour** and refresh automatically for **1 day**; **Forgot password** sends a **30-minute** single-use reset link and revokes older sessions upon reset.
 
-## Overview (`/workspace`)
+### Overview (`/workspace`) & Projects (`/projects`, `/projects/:id`)
+- Create a project (`Alt + N`, name **1–120 Unicode characters**), search/sort/switch between card and table views, edit project metadata (with unsaved-change protection), and inspect append-only **History** revisions and **Experiments** summaries.
 
-Your home page.
+### Python Source (`/projects/:id/sources/new`)
+- Upload a `.py` file (`origin: FILE`) or paste UTF-8 code (`origin: PASTE`), up to **`1 MiB`** and **`500` top-level synchronous `def` functions**.
+- **Validate and save** checks syntax (`SOURCE_SYNTAX`) and static safety (`SOURCE_UNSUPPORTED` — pure functions and allowlisted stdlib `math`, `cmath`, `decimal`, `fractions`, `itertools`, `statistics` only; no I/O, network, concurrency, or randomness), displays each function's AST **`signature`**, and records a SHA-256 fingerprint.
+- Open any saved source to inspect historical revisions or click **Save new revision** to append an updated immutable version without affecting frozen experiments.
 
-- **New project** (shortcut **Alt + N**) creates a project.
-- **Getting started** lists the workflow above. Each step links into your most recent project and explains why it matters. **Hide steps** collapses it. **Key terms** explains the jargon.
-- **Recent projects** shows the five projects you updated last.
-- **Continue working** has shortcuts into the latest project: Python source, experiment setup and results.
+### Datasets (`/projects/:id/datasets`) & CSV Troubleshooting
+1. Upload a UTF-8 (or UTF-8 BOM) `.csv` file up to **`20 MiB`** and **`10,000` data rows** (`,` or `;` delimiter).
+2. Map your CSV headers to canonical fields (`function_name` is required; `python_source`, `expected_output`, `input_data`, `task_id`, `description`, `task_title`, `difficulty` are optional). **Each mapped canonical target must use a distinct CSV column**—duplicate target column mappings are blocked with field errors.
+3. Inspect line-by-line validation results (`original_sha256` and `schema_version` are recorded), select valid rows, and optionally link an owned Python source revision for rows that do not embed `python_source`.
 
-## Projects (`/projects`)
+| CSV Example | Why It Happens & How to Resolve |
+|---|---|
+| `task_id=P01; func_name=square; python_solution="def square(x): return x*x"` | **Valid**: Target function `square` is present in embedded code and passes static AST checks; selectable for `CSV_ONLY` or `CSV_WITH_REFERENCE`. |
+| `task_id=P02; func_name=; python_solution="def f(x): return x"` | **Invalid row (`Missing function_name`)**: Fill in the mapped `func_name` cell on the reported physical `row_number` or leave the row unselected. |
+| `task_id=P03; func_name=f; python_solution="def f(:"` | **Invalid row (`Syntax error`)**: Embedded Python has invalid syntax; fix the cell's Python definition and re-import. |
+| `task_id=P04; func_name=f; python_solution=` (no linked `.py`) | **`preview_only` (`runtime_status: N/A`)**: Row has no code. Link an owned `.py` source containing `def f(...)` via **Reference source** before selecting it. |
+| Two fields mapped to the same CSV header, or file `> 20 MiB` | **`422 INPUT_INVALID` / `413 CSV_SCHEMA`**: Map each field to its own column and keep UTF-8 CSV uploads within `20 MiB` and `10,000` rows. |
 
-- **New project** opens a short form: a name (required, up to 120 characters) and an optional description.
-- The summary cards show totals across your projects.
-- **Search**, **sort** and the **cards / table** switch help you find a project.
-- Each project can be **opened** or **duplicated** (copies its name and description).
+### AI Configuration (`/projects/:id/ai-config`) & Prompts (`/projects/:id/prompts`)
+- **AI Configuration**: Save encrypted API keys (`AES-256-GCM`) and default parameters (`temperature`, `max_tokens`, `top_p`, `seed`, `timeout_seconds`) for `groq`, `gemini`, and `openrouter`, rotate encryption keys, or delete stored credentials.
+- **Prompts**: Create `USER_CUSTOM` versions for `L1`–`L5` using only allowed placeholders (`{function_name}`, `{function_signature}`, `{function_code}`, `{module_code}`, `{csv_cases}`, `{docstring}`) and a valid JSON `output_schema` (`pytest-module/v1`). Raw API keys/secrets inside templates are rejected before saving (`PROMPT_SECRET_DETECTED`). Approve single versions or use **Finalize prompt bundle** to approve `L1`–`L5` together.
 
-## Create project (`/projects/new`)
+### Experiment Setup (`/projects/:id/experiments/new`) & Generation (`/projects/:id/generation`)
+- **Experiment Setup**: Choose **`PYTHON`**, **`CSV_WITH_REFERENCE`**, or **`CSV_ONLY`** (`source_id: null`), pick up to `500` target functions (matching any selected CSV rows), choose models, `L1`–`L5` strategies, and repeats (`<= 1,000` planned runs), inspect the 2D matrix preview, validate readiness, and **Freeze Snapshot**.
+- **Generation & Run Artifacts**: Start generation idempotently, monitor `RUNNING`, `PAUSED` (automatic provider quota/rate-limit cooldown showing the first affected run), `CANCELLING`, `COMPLETED`, `FAILED`, and `TIMEOUT` states. Note that only runs passing schema parse, Python syntax, test structure, and target linkage reach `COMPLETED`; invalid outputs end `FAILED` (`ARTIFACT_INVALID`). Open **Artifacts** for any run to inspect the **Redacted rendered prompt**, **Dispatch attempts**, **Generated test**, **Raw model response**, and validation stages (`Executable` / `Pytest collection` show *Not verified — sandbox disabled*).
 
-Pick a **quick template** or type a name and description. Leave **Go directly to Python source after creating** ticked to jump to the next step. **Create project** (Ctrl/⌘ + Enter) saves it.
-
-## Project details (`/projects/:id`)
-
-- **Project settings** edits the name and description. **Save changes** creates a new revision; **Reset** discards unsaved edits. Editing never changes experiments that were already frozen.
-- **History** lists every revision, with date filters, so you can see what changed and when.
-- **Project summary** shows how many sources and datasets exist and the latest experiment.
-- The sidebar's **Current project** section lists every step for this project, top to bottom.
-
-## Python source (`/projects/:id/sources/new`)
-
-- **Drop or choose .py files**, or paste code into the editor (up to 1 MB per source).
-- **Validate and save** checks the syntax, highlights the line of any error, lists the **detected functions** and stores a new version with a fingerprint (SHA-256).
-- **Uploaded files** lists saved sources; open one to read it again.
-- The code is only read, never run.
-
-## AI provider configuration (`/projects/:id/ai-config`)
-
-- Choose a **provider**, type the **model identifier**, and paste the **API key**.
-- The key is **encrypted** on the server and never shown again; only a short hint is kept.
-- **Generation parameters** (temperature, max tokens, top P, seed, timeout) are optional defaults. Lower temperature gives more predictable output.
-- **Save configuration** checks the format but does **not** call the provider. Problems such as a wrong key, used-up quota, rate limit or timeout appear later as a clear error on the failed generation run (see *Run artifacts*).
-- **Saved credentials**: **Rotate Encryption** re-encrypts a key with the newest server key; **Delete** removes it.
-- If the page says the credential vault is unavailable, an administrator must configure the server's encryption keys.
-
-## Prompts (`/projects/:id/prompts`)
-
-- The note at the top reminds you that official L1–L5 templates are not approved yet (TBD-04). You write your own.
-- **Readiness** shows which levels have an approved version. Experiments can only use approved levels.
-- **Allowed placeholders** lists the only variables you may use, such as `{function_name}` and `{function_code}`.
-- Select a level under **Strategies**, then **Create new version** with a system template and a user template.
-- **Version history**: **Approve** the version experiments should use. To change a prompt, create and approve a new version; frozen experiments keep the version they started with.
-- **Render preview** shows exactly what the AI will receive, using sample values.
-- **Finalize prompt bundle** (optional) creates and approves a version for every level in one go.
-
-## Datasets (`/projects/:id/datasets`)
-
-Optional, but it lets results be compared with known answers.
-
-1. **Upload** a CSV file or paste its text.
-2. Check the **preview** of detected columns and first rows.
-3. **Map columns**: tell the app which column holds the function name, input data and expected output. Problem rows are explained line by line.
-4. Save. In the **datasets list**, open a dataset to review valid and invalid rows and choose which rows an experiment should use.
-
-Code inside a CSV is never run. A missing reference gives **N/A**, not zero.
-
-## Experiments (`/projects/:id/experiments`)
-
-- **Set up experiment** opens the wizard.
-- Filter by **status** and sort by creation time.
-- Each row shows the models and strategies, and **run progress** (finished, failed). **Continue setup** resumes a draft; **View results** opens results for that experiment.
-
-## Set up experiment (`/projects/:id/experiments/new`)
-
-Three steps:
-
-1. **Source**: pick a saved Python source and tick the **target functions**.
-2. **Configure**: name the experiment, add one or more **models** (saved AI configurations appear as quick picks), choose the **L1–L5 strategies**, set **repeats**, and optionally a **dataset** and parameters. **Estimated runs** on the right shows the total; stay under 1,000.
-3. **Review**: check the run matrix, then **Validate** (checks credentials and prompt approvals and links to fix them), **Save Draft**, and **Freeze Snapshot**.
-
-After freezing you are taken to Generation.
-
-## Generation (`/projects/:id/generation`)
-
-- **Start generation**: choose a frozen snapshot and start it. Starting the same snapshot twice does not create duplicate runs.
-- **Run progress** shows completed, failed or timed-out, and running runs. The page refreshes on its own; **Pause auto-refresh** while you read.
-- **Generation jobs**: one job per start. A queued or running job can be **cancelled** with a short reason.
-- **Generation runs**: every run with its model, strategy and status. Filter by status or group by strategy, and open **Artifacts** for a run.
-
-## Run artifacts (`/projects/:id/generation/runs/:runId`)
-
-- **Status** of the run.
-- **Why it failed** (for failed runs): the error type, for example a provider key or quota problem, and when it happened.
-- **Validation steps**: valid Python, test structure, correct target, test collection. *Executable* stays "Not verified" while execution is disabled. Only runs marked eligible could be executed later.
-- **Response details**: safe metadata from the provider.
-- **Generated test** and **Raw model response**, each with **Copy** and **Download**.
-
-## Executions (`/projects/:id/executions`)
-
-Test execution is **disabled** until the sandbox passes a security review. You can start an execution for a validated generated test, but it ends as **BLOCKED** and nothing is executed. When execution is enabled, this page will show pass/fail results, coverage, mutation details and safe logs per run, and let you cancel active runs.
-
-## Results and reports (`/projects/:id/results`)
-
-- **Progress**: planned runs compared with finished, failed and running runs.
-- **Filters**: narrow by experiment, model, strategy, status or date.
-- **History**: every run with its metrics; open a row for details.
-- **Strategy comparison**: charts and a table per strategy. The app says when groups are **not comparable** (different code, different conditions, too few runs) instead of naming a winner.
-- **Export**: download the results as CSV.
-- Coverage and mutation score show **N/A** while execution is disabled.
-
-## Evaluations (`/projects/:id/evaluations`)
-
-Quality metrics for generated tests: validity, generation success, assertion quality and, once execution is enabled, coverage and mutation score. A summary, a legend explaining 0 / N/A / FAILED / TIMEOUT, and a per-run table that shows where each number came from (tool and version).
-
-## Audit log (`/projects/:id/audit` or `/audit`)
-
-A read-only record of important actions, such as creating or editing a project, with time and the item affected. Use the filters to narrow it down. Secrets are never recorded.
-
-## Tips
-
-- Work through the sidebar from top to bottom.
-- If validation in the experiment wizard reports missing credentials or unapproved strategies, follow its links to AI configuration or Prompts.
-- Replay a tour any time with **Guide**. To see every tour again, open **Help (?) → Reset tours**.
+### Executions (`/projects/:id/executions`), Evaluations (`/projects/:id/evaluations`) & Results (`/projects/:id/results`)
+- **Executions**: Shows `BLOCKED` (`SANDBOX_DISABLED`) while untrusted execution is locked, along with frozen snapshot hashes, safe `1 MiB` log streams, and oracle provenance (`DATASET_UNVERIFIED` / `UNAVAILABLE`). Test case modals show `"Not recorded"` rather than guessing unexecuted outputs or coverage lines (while preserving explicit JSON `null`).
+- **Evaluations**: Evaluates and displays all **10 `Phụ lục D` metrics** (`Structural Validity`, `Syntax Validity`, `Pytest Collection`, `Runtime Pass Rate`, `Statement Coverage`, `Branch Coverage`, `Mutation Score`, `Assertion Quality`, `Execution Duration`, and snapshot `Generation Success Rate`) with tool/formula provenance and human **Assertion Rubric** review controls (`EFFECTIVE`, `WEAK`, `TRIVIAL`, `INCORRECT`, `N/A`). Note that `Assertion Quality` remains `N/A` until assertions exist and are reviewed.
+- **Results**: Filter-scoped KPI cards match your active history filters (including `search`). **Strategy comparison** pools only runs with identical target code, model, dataset selection, parameters, `schema_version`, `prompt_version`, and tool versions (`COMPARABLE` vs `INCOMPARABLE` vs `INSUFFICIENT_EVIDENCE`) and never declares a winner. **Export** downloads server-built formula-safe CSVs (`runs.csv`, `strategy-comparison.csv`). **Delete** (`UC-13`) refuses active runs and atomically removes the run, linked executions, metrics, assertion reviews, and queued on-disk artifacts.

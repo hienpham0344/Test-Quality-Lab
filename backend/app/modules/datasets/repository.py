@@ -11,6 +11,14 @@ class DatasetRepository:
     def __init__(self, db: Session):
         self.db = db
 
+    def add_dataset(self, dataset: Dataset, version: DatasetVersion) -> None:
+        self.db.add(dataset)
+        self.db.flush()
+        self.add_version(version)
+
+    def add_version(self, version: DatasetVersion) -> None:
+        self.db.add(version)
+
     def owned_project_exists(self, owner_id: uuid.UUID, project_id: uuid.UUID) -> bool:
         return self.db.scalar(
             select(Project.id).where(Project.id == project_id, Project.owner_id == owner_id)

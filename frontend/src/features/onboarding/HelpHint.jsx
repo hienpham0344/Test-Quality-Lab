@@ -25,13 +25,13 @@ export function HelpHint({ label, children, className = '' }) {
           setOpen(false)
           setPinned(false)
         }}
-        className="grid size-6 place-items-center rounded-full text-slate-400 hover:text-indigo-200 focus-visible:outline-2 focus-visible:outline-indigo-300">
+        className="grid size-6 place-items-center rounded-full text-zinc-400 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-[#e4e4e7]">
         <CircleHelp size={15} aria-hidden="true" />
       </button>
       {visible && (
         <span id={id} role="tooltip"
-          className="absolute top-full left-1/2 z-40 mt-1 w-64 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-left text-xs leading-5 font-normal text-slate-200 shadow-lg">
-          <span className="block font-semibold text-white">{label}</span>
+          className="absolute top-full left-1/2 z-40 mt-1 w-64 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-lg border border-carbon-700 bg-carbon-850 px-3 py-2 text-left text-xs leading-5 font-normal text-zinc-200 shadow-lg">
+          <span className="block font-semibold text-zinc-100">{label}</span>
           {children}
         </span>
       )}

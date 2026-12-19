@@ -11,6 +11,7 @@ from app.infrastructure.llm import ProviderRegistry
 from app.infrastructure.queue.celery_app import celery_app
 from app.modules.audit.cleanup import ArtifactCleanupWorker
 from app.modules.audit.models import ArtifactCleanupStatus
+from app.modules.audit.retention import RetentionService
 from app.modules.auth.link_service import AuthLinkService, LinkKind
 from app.modules.auth.session_service import SessionService
 from app.modules.execution.service import ExecutionWorker
@@ -152,3 +153,12 @@ def sweep_artifact_cleanup() -> dict[str, int]:
         return ArtifactCleanupWorker(
             db, artifact_dir=_worker_settings().artifact_dir
         ).sweep_and_process()
+
+
+@celery_app.task(name="audit.run_retention")
+def run_retention_cleanup() -> dict[str, Any]:
+    """Periodic Beat retention: prune >90d audit events & raw execution logs and >30d backup JSONs."""
+    settings = _worker_settings()
+    with SessionLocal() as db:
+        outcome = RetentionService(db, settings=settings).run_retention_cleanup()
+        return outcome.model_dump(mode="json")

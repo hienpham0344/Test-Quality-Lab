@@ -109,7 +109,7 @@ export function generateLogExplanation(message, level, stream) {
       headline: 'Sandbox Policy Enforcement',
       description: 'Sandbox container isolation enforced: read-only filesystem, network access disabled, resource quotas applied.',
       recommendation: 'Untrusted Python execution remains safely isolated. No external access allowed.',
-      badgeClass: 'bg-indigo-950/80 text-indigo-300 border-indigo-800',
+      badgeClass: 'bg-sky-950/80 text-sky-200 border-sky-800',
     }
   }
 
@@ -263,13 +263,27 @@ export function explainTestCase(testCase) {
   const status = (testCase.status || '').toUpperCase()
 
   if (status === 'PASSED') {
+    const covLabel = typeof testCase.coverage === 'number' ? `${testCase.coverage}%` : (testCase.coverage || 'N/A')
+    const mutLabel = typeof testCase.mutation_score === 'number' ? `${testCase.mutation_score}%` : (testCase.mutation_score || 'N/A')
     return {
       status: 'PASSED',
       headline: 'Assertion Verification Succeeded',
       description: `Test case "${testCase.name}" executed in ${testCase.duration_ms ?? 0}ms and passed all assertions without error.`,
-      recommendation: `Line coverage reached ${testCase.coverage !== undefined ? `${testCase.coverage}%` : 'N/A'}. Mutation killed: ${testCase.mutation_score !== undefined ? `${testCase.mutation_score}%` : 'N/A'}.`,
+      recommendation: `Line coverage reached ${covLabel}. Mutation killed: ${mutLabel}.`,
       tone: 'success',
-      badgeClass: 'bg-emerald-950/60 text-emerald-300 border-emerald-800',
+      badgeClass: 'bg-emerald-950/60 text-emerald-200 border-emerald-800',
+    }
+  }
+
+  if (status === 'ERROR') {
+    const errorMsg = testCase.error || 'Runtime or fixture setup exception raised during test execution.'
+    return {
+      status: 'ERROR',
+      headline: errorMsg.split(':')[0] || 'Execution Error',
+      description: errorMsg,
+      recommendation: 'Inspect fixture setup, import dependencies, or unhandled runtime exceptions in traceback.',
+      tone: 'danger',
+      badgeClass: 'bg-red-950/60 text-red-200 border-red-800',
     }
   }
 
@@ -325,7 +339,7 @@ export function explainTestCase(testCase) {
     description: testCase.error || 'No detailed error reported.',
     recommendation: 'Check execution logs for further details.',
     tone: 'neutral',
-    badgeClass: 'bg-slate-800 text-slate-300 border-slate-700',
+    badgeClass: 'bg-carbon-800 text-zinc-300 border-carbon-600',
   }
 }
 

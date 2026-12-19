@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
 from app.core.exceptions import AppError, ErrorCode
+from app.core.srs_contracts import PromptOrigin
 from app.modules.audit.service import AuditAction, AuditService
 from app.modules.projects.repository import ProjectRepository
 from app.modules.prompts.models import (
@@ -18,12 +19,19 @@ from app.modules.prompts.models import (
     PromptVersion,
     StrategyCode,
 )
+from app.modules.prompts.protocol import (
+    protocol_key,
+    require_consistent_protocol,
+    resolve_user_protocol,
+)
 from app.modules.prompts.renderer import (
     RenderedPrompt,
     SafePromptRenderer,
     compute_template_sha256,
     extract_template_variables,
     normalize_newlines,
+    reject_prompt_secrets,
+    scrub_text,
 )
 from app.modules.prompts.repository import PromptRepository
 from app.modules.prompts.schemas import (
@@ -97,16 +105,30 @@ class PromptRegistryService:
             return self.repo.list_templates(project_id)
 
     @staticmethod
-    def _to_summary(row: PromptTemplate) -> PromptTemplateSummary:
-        status = (
-            PromptStatus.APPROVED if row.approved_version is not None else PromptStatus.UNAPPROVED
-        )
+    def _valid_protocol(row: PromptVersion) -> bool:
+        try:
+            protocol_key(row.origin, row.schema_version, row.output_schema)
+        except ValueError:
+            return False
+        return True
+
+    def _approved(self, template: PromptTemplate) -> PromptVersion | None:
+        if template.approved_version is None:
+            return None
+        row = self.repo.get_approved_version(template.id)
+        if row and row.version == template.approved_version and self._valid_protocol(row):
+            return row
+        return None
+
+    def _to_summary(self, row: PromptTemplate) -> PromptTemplateSummary:
+        approved = self._approved(row)
+        status = PromptStatus.APPROVED if approved else PromptStatus.UNAPPROVED
         return PromptTemplateSummary(
             id=row.id,
             strategy=StrategyCode(row.strategy),
             title=row.title,
             current_version=row.current_version,
-            approved_version=row.approved_version,
+            approved_version=approved.version if approved else None,
             status=status,
             updated_at=row.updated_at,
         )
@@ -116,6 +138,9 @@ class PromptRegistryService:
         return PromptVersionOutput(
             id=row.id,
             template_id=row.template_id,
+            origin=PromptOrigin(row.origin),
+            schema_version=row.schema_version,
+            output_schema=row.output_schema,
             strategy=StrategyCode(row.strategy),
             version=row.version,
             status=PromptStatus(row.status),
@@ -134,9 +159,7 @@ class PromptRegistryService:
         self._require_project(owner_id, project_id)
         return [self._to_summary(row) for row in self.ensure_default_strategies(project_id)]
 
-    def get_readiness(
-        self, owner_id: uuid.UUID, project_id: uuid.UUID
-    ) -> PromptReadinessOutput:
+    def get_readiness(self, owner_id: uuid.UUID, project_id: uuid.UUID) -> PromptReadinessOutput:
         self._require_project(owner_id, project_id)
         templates = self.ensure_default_strategies(project_id)
         by_code = {StrategyCode(row.strategy): row for row in templates}
@@ -144,7 +167,7 @@ class PromptRegistryService:
         missing: list[StrategyCode] = []
         for code in StrategyCode:
             tpl = by_code.get(code)
-            if tpl is not None and tpl.approved_version is not None:
+            if tpl is not None and self._approved(tpl) is not None:
                 approved.append(code)
             else:
                 missing.append(code)
@@ -162,8 +185,6 @@ class PromptRegistryService:
         payload: PromptBundleFinalizeInput,
     ) -> PromptBundleFinalizeOutput:
         self._require_project(owner_id, project_id)
-        self.ensure_default_strategies(project_id)
-
         seen: dict[StrategyCode, int] = {}
         for item in payload.strategies:
             seen[item.strategy] = seen.get(item.strategy, 0) + 1
@@ -183,10 +204,16 @@ class PromptRegistryService:
             )
 
         by_strategy = {item.strategy: item for item in payload.strategies}
+        protocols = {}
         prepared: list[tuple[StrategyCode, str | None, str, list[str], str, str]] = []
         for code in StrategyCode:
             entry = by_strategy[code]
-            clean_notes = entry.review_notes.strip()
+            reject_prompt_secrets(
+                system_template=entry.system_template,
+                user_template=entry.user_template,
+            )
+            protocols[code] = resolve_user_protocol(entry.schema_version, entry.output_schema)
+            clean_notes = scrub_text(entry.review_notes.strip())
             if not clean_notes:
                 raise AppError(
                     ErrorCode.INPUT_INVALID,
@@ -203,16 +230,24 @@ class PromptRegistryService:
             digest = compute_template_sha256(code.value, norm_sys, norm_user)
             prepared.append((code, norm_sys, norm_user, required_vars, digest, clean_notes))
 
+        require_consistent_protocol(
+            {
+                protocol_key(PromptOrigin.USER_CUSTOM.value, version, schema)
+                for version, schema in protocols.values()
+            }
+        )
+        self.ensure_default_strategies(project_id)
         now = utcnow()
         created_versions: list[PromptVersion] = []
         for code, norm_sys, norm_user, required_vars, digest, clean_notes in prepared:
-            template = self.repo.get_template_by_strategy(project_id, code.value)
+            template = self.repo.get_template_by_strategy(project_id, code.value, lock=True)
             if template is None:
                 raise AppError(ErrorCode.NOT_FOUND, f"Prompt template not found for {code.value}")
 
             current_approved = self.repo.get_approved_version(template.id)
             if current_approved is not None:
                 current_approved.status = PromptStatus.DEPRECATED.value
+                self.db.flush()
 
             next_version = template.current_version + 1
             template.current_version = next_version
@@ -225,6 +260,9 @@ class PromptRegistryService:
                 strategy=code.value,
                 version=next_version,
                 status=PromptStatus.APPROVED.value,
+                origin=PromptOrigin.USER_CUSTOM.value,
+                schema_version=protocols[code][0],
+                output_schema=protocols[code][1],
                 system_template=norm_sys,
                 user_template=norm_user,
                 required_variables=required_vars,
@@ -283,8 +321,14 @@ class PromptRegistryService:
     ) -> PromptVersionOutput:
         self._require_project(owner_id, project_id)
         code = parse_strategy_code(strategy_raw)
+        reject_prompt_secrets(
+            system_template=payload.system_template,
+            user_template=payload.user_template,
+        )
+        safe_notes = scrub_text(payload.notes) if payload.notes is not None else None
+        version, schema = resolve_user_protocol(payload.schema_version, payload.output_schema)
         self.ensure_default_strategies(project_id)
-        template = self.repo.get_template_by_strategy(project_id, code.value)
+        template = self.repo.get_template_by_strategy(project_id, code.value, lock=True)
         if template is None:
             raise AppError(ErrorCode.NOT_FOUND, "Prompt template not found")
 
@@ -308,11 +352,14 @@ class PromptRegistryService:
             strategy=code.value,
             version=next_version,
             status=PromptStatus.UNAPPROVED.value,
+            origin=PromptOrigin.USER_CUSTOM.value,
+            schema_version=version,
+            output_schema=schema,
             system_template=norm_sys,
             user_template=norm_user,
             required_variables=required_vars,
             sha256=digest,
-            notes=payload.notes,
+            notes=safe_notes,
             created_by=owner_id,
             approved_at=None,
             created_at=now,
@@ -333,7 +380,7 @@ class PromptRegistryService:
         self._require_project(owner_id, project_id)
         code = parse_strategy_code(strategy_raw)
         self.ensure_default_strategies(project_id)
-        template = self.repo.get_template_by_strategy(project_id, code.value)
+        template = self.repo.get_template_by_strategy(project_id, code.value, lock=True)
         if template is None:
             raise AppError(ErrorCode.NOT_FOUND, "Prompt template not found")
 
@@ -343,10 +390,17 @@ class PromptRegistryService:
                 ErrorCode.NOT_FOUND, f"Prompt version {version} not found for {code.value}"
             )
 
+        if not self._valid_protocol(target):
+            raise AppError(ErrorCode.PROMPT_NOT_APPROVED, "Invalid user-defined output protocol")
+        reject_prompt_secrets(
+            system_template=target.system_template,
+            user_template=target.user_template,
+        )
         now = utcnow()
         current_approved = self.repo.get_approved_version(template.id)
         if current_approved is not None and current_approved.id != target.id:
             current_approved.status = PromptStatus.DEPRECATED.value
+            self.db.flush()
 
         target.status = PromptStatus.APPROVED.value
         target.approved_at = now
@@ -363,11 +417,8 @@ class PromptRegistryService:
     ) -> PromptVersion:
         self._require_project(owner_id, project_id)
         code = parse_strategy_code(strategy_raw)
-        self.ensure_default_strategies(project_id)
         template = self.repo.get_template_by_strategy(project_id, code.value)
-        if template is None:
-            raise AppError(ErrorCode.NOT_FOUND, "Prompt template not found")
-        approved = self.repo.get_approved_version(template.id)
+        approved = self._approved(template) if template is not None else None
         if approved is None:
             raise AppError(
                 ErrorCode.PROMPT_NOT_APPROVED,
@@ -383,8 +434,15 @@ class PromptRegistryService:
         strategy_raw: str | StrategyCode,
         context: dict[str, str],
     ) -> RenderedPrompt:
+        self._require_project(owner_id, project_id)
+        self.ensure_default_strategies(project_id)
         approved = self.require_approved_version(owner_id, project_id, strategy_raw)
-        return SafePromptRenderer.render(
+        reject_prompt_secrets(
+            system_template=approved.system_template,
+            user_template=approved.user_template,
+            notes=approved.notes,
+        )
+        rendered = SafePromptRenderer.render(
             strategy=approved.strategy,
             version=approved.version,
             template_sha256=approved.sha256,
@@ -393,6 +451,11 @@ class PromptRegistryService:
             required_variables=list(approved.required_variables),
             context=context,
         )
+
+        reject_prompt_secrets(
+            system_template=rendered.rendered_system, user_template=rendered.rendered_user
+        )
+        return rendered
 
     def render_approved(
         self,

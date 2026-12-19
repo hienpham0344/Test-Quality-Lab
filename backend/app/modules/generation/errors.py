@@ -79,7 +79,9 @@ def _is_timeout(exc: BaseException) -> bool:
 def classify_run_error(exc: BaseException) -> RunErrorClass:
     """Maps an exception raised while generating one run to its kind, stage, code and retry policy."""
     if _is_timeout(exc):
-        return RunErrorClass(ProviderErrorKind.TIMEOUT, "provider", RunErrorCode.PROVIDER_TIMEOUT, False)
+        return RunErrorClass(
+            ProviderErrorKind.TIMEOUT, "provider", RunErrorCode.PROVIDER_TIMEOUT, False
+        )
 
     if isinstance(exc, AppError):
         if exc.code == ErrorCode.ACCESS_DENIED:
@@ -89,39 +91,66 @@ def classify_run_error(exc: BaseException) -> RunErrorClass:
         if exc.code in (ErrorCode.PROMPT_NOT_APPROVED, ErrorCode.INPUT_INVALID):
             return RunErrorClass(ProviderErrorKind.PROMPT, "prompt", exc.code.value, False)
         if exc.code == ErrorCode.SERVICE_UNAVAILABLE:
-            return RunErrorClass(ProviderErrorKind.SERVICE, "provider", RunErrorCode.PROVIDER_UNAVAILABLE, True)
+            return RunErrorClass(
+                ProviderErrorKind.SERVICE, "provider", RunErrorCode.PROVIDER_UNAVAILABLE, True
+            )
         if exc.code == ErrorCode.PROVIDER_UPSTREAM_ERROR:
             return _classify_upstream(exc)
-        return RunErrorClass(ProviderErrorKind.UNKNOWN, "provider", RunErrorCode.UNKNOWN_PROVIDER_ERROR, False)
+        return RunErrorClass(
+            ProviderErrorKind.UNKNOWN, "provider", RunErrorCode.UNKNOWN_PROVIDER_ERROR, False
+        )
 
     if isinstance(exc, httpx.TransportError):
-        return RunErrorClass(ProviderErrorKind.SERVICE, "provider", RunErrorCode.PROVIDER_UNAVAILABLE, True)
-    return RunErrorClass(ProviderErrorKind.UNKNOWN, "provider", RunErrorCode.UNKNOWN_PROVIDER_ERROR, False)
+        return RunErrorClass(
+            ProviderErrorKind.SERVICE, "provider", RunErrorCode.PROVIDER_UNAVAILABLE, True
+        )
+    return RunErrorClass(
+        ProviderErrorKind.UNKNOWN, "provider", RunErrorCode.UNKNOWN_PROVIDER_ERROR, False
+    )
 
 
 def _classify_upstream(exc: AppError) -> RunErrorClass:
     status = _http_status(exc)
     retry_after = exc.retry_after if isinstance(exc, ProviderHTTPError) else None
     if status in (401, 403):
-        return RunErrorClass(ProviderErrorKind.AUTH, "provider", RunErrorCode.PROVIDER_AUTH_FAILED, False)
+        return RunErrorClass(
+            ProviderErrorKind.AUTH, "provider", RunErrorCode.PROVIDER_AUTH_FAILED, False
+        )
     if status == 402 or (status == 429 and _QUOTA_RE.search(exc.message)):
         return RunErrorClass(
-            ProviderErrorKind.QUOTA, "provider", RunErrorCode.PROVIDER_QUOTA_EXHAUSTED, False,
+            ProviderErrorKind.QUOTA,
+            "provider",
+            RunErrorCode.PROVIDER_QUOTA_EXHAUSTED,
+            False,
             pauses_provider=True,
+            retry_after=retry_after,
         )
     if status == 429:
         return RunErrorClass(
-            ProviderErrorKind.RATE_LIMIT, "provider", RunErrorCode.PROVIDER_RATE_LIMITED, True,
-            pauses_provider=True, retry_after=retry_after,
+            ProviderErrorKind.RATE_LIMIT,
+            "provider",
+            RunErrorCode.PROVIDER_RATE_LIMITED,
+            True,
+            pauses_provider=True,
+            retry_after=retry_after,
         )
     if status is not None and status >= 500:
         return RunErrorClass(
-            ProviderErrorKind.SERVICE, "provider", RunErrorCode.PROVIDER_UNAVAILABLE, True,
+            ProviderErrorKind.SERVICE,
+            "provider",
+            RunErrorCode.PROVIDER_UNAVAILABLE,
+            True,
             retry_after=retry_after,
         )
     if status is not None and 400 <= status < 500:
-        return RunErrorClass(ProviderErrorKind.BAD_REQUEST, "provider", RunErrorCode.PROVIDER_BAD_REQUEST, False)
+        return RunErrorClass(
+            ProviderErrorKind.BAD_REQUEST, "provider", RunErrorCode.PROVIDER_BAD_REQUEST, False
+        )
     if isinstance(exc.__cause__, httpx.TransportError):
-        return RunErrorClass(ProviderErrorKind.SERVICE, "provider", RunErrorCode.PROVIDER_UNAVAILABLE, True)
+        return RunErrorClass(
+            ProviderErrorKind.SERVICE, "provider", RunErrorCode.PROVIDER_UNAVAILABLE, True
+        )
     # Malformed JSON, missing choices, empty content: the provider answered with something unusable.
-    return RunErrorClass(ProviderErrorKind.UNKNOWN, "provider", RunErrorCode.UNKNOWN_PROVIDER_ERROR, False)
+    return RunErrorClass(
+        ProviderErrorKind.UNKNOWN, "provider", RunErrorCode.UNKNOWN_PROVIDER_ERROR, False
+    )

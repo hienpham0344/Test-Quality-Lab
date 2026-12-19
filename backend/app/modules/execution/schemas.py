@@ -15,7 +15,9 @@ class ExecutionTriggerInput(BaseModel):
     suite_name: str = Field(default="Test Suite Execution", min_length=1, max_length=200)
     generation_run_id: uuid.UUID | None = None
     source_id: uuid.UUID | None = None
+    source_revision: int | None = Field(default=None, ge=1)
     dataset_id: uuid.UUID | None = None
+    dataset_revision: int | None = Field(default=None, ge=1)
 
 
 class ExecutionCancelInput(BaseModel):
@@ -60,6 +62,7 @@ class ExecutionOutput(BaseModel):
     duration_ms: int | None
     # Metrics are computed by evaluation (FR-EVL) from a completed run; never filled here.
     metrics: dict[str, Any] | None = None
+    measurement_evidence: dict[str, Any] | None = None
     cases: list[dict[str, Any]] = Field(default_factory=list)
     logs: list[dict[str, Any]] = Field(default_factory=list)
     oracle: dict[str, Any] | None = None

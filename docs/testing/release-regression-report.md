@@ -1,100 +1,60 @@
-# Release Regression Report — Sprint 7 & Phase 0/1 E2E Verification (`feature/e2e-stabilization-and-workflow`)
+# Release Regression Report — SRS v1.2 Remediation & Multi-Sprint Verification (`feature/srs-v1-2-remediation`)
 
 ## 1. Executive Summary
 
-This report records the evidence-backed release regression verification for **Test Quality Lab** across Sprints 1 through 7 (`S1 -> S7`) plus Phase 0 stabilization and Phase 1 End-to-End Frontend ↔ Backend workflow wiring. All backend unit/integration/Lab 3 automation suites, static lint checks, dual-locale frontend suites, production builds, and LibreOffice formula QA checks executed and passed with zero errors.
+This report documents the automated verification baseline for **Test Quality Lab** aligned with **SRS v1.2** across Alembic migration head **`20261218_0017`**, all `56` Functional Requirements, all `10` `Phụ lục D` metric definitions, data integrity and security boundaries (`NFR-SEC-001`–`004`, `NFR-REL-001`–`002`, `NFR-DAT-001`–`002`, `NFR-OBS-001`, `NFR-REP-001`–`002`, `NFR-MNT-001`), and the Carbon Dark React workbench (`< 500 kB` code-split production chunks).
 
-| Verification Suite | Command Executed | Result | Test Count / Coverage | Duration |
-| :--- | :--- | :--- | :--- | :--- |
-| **Backend + Lab 3 Full Suite + Coverage** | `PYTHONPATH=backend backend/.venv/bin/python Lab3_AuthService_Automation.py --output-dir outputs/backend-labs-latest` | **PASSED** | `712 passed` (`440` unit + `209` integration + `63` Lab 3; `6` live deselected) · **94.88%** stmt (`7,510/7,915`), **81.97%** branch (`1,559/1,902`), **92.38%** combined | `392.43s` |
-| **Backend Ruff Lint** | `cd backend && .venv/bin/ruff check app tests ../Lab3_AuthService_Automation.py` | **PASSED** | `All checks passed!` (`0 errors`) | `< 1s` |
-| **Frontend ESLint Check** | `cd frontend && npx eslint . --max-warnings 0` | **PASSED** | `0 errors, 0 warnings` | `~2s` |
-| **Frontend Vitest (`en_US.UTF-8` & `vi_VN.UTF-8`)** | `cd frontend && LC_ALL=en_US.UTF-8 npm test -- --run && LC_ALL=vi_VN.UTF-8 npm test -- --run` | **PASSED** | `39 test files passed`, `437 tests passed` (both locales) | `43.88s` |
-| **Frontend Production Build** | `cd frontend && npm run build` | **PASSED** | `1778 modules transformed` (`vite build`) | `13.28s` |
-| **Test Lab Workbooks (Lab 1–3) Formula QA** | `soffice --headless --convert-to xlsx` + `openpyxl` formula audit | **PASSED** | Lab 1: `658` cases (`650 Pass, 1 Fail [BB-AUD-03], 7 Untested [Live]`); Lab 2: `503/503 Pass`; Lab 3: `712/712 Pass`; **`0` formula errors** across `91` sheets | `~15s` |
+| Verification Suite | Command Executed | Verified Result & Evidence Scope |
+| :--- | :--- | :--- |
+| **Backend Ruff Lint** | `cd backend && .venv/bin/ruff check app tests ../sandbox/tests ../Lab3_AuthService_Automation.py ../outputs/backend-labs-latest` | **PASSED** (`All checks passed!`, `0` errors; strict `router -> service -> repository` layering across domain modules and Lab 1–3 scripts) |
+| **Wave 0 Schema & Migration `0017` Suite** | `cd backend && pytest -q tests/unit/test_srs_foundation.py tests/integration/test_srs_migration_0017.py tests/unit/test_session_service.py` | **PASSED** (Real `0016 -> 0017` Alembic upgrade on populated legacy DB, ORM metadata parity, `CSV_ONLY` snapshot hashes, `ck_prompt_versions_approved_schema`, `generation_attempts`, `executions` `ON DELETE CASCADE`, and `evaluation_key` constraints) |
+| **Backend Domain, Lab 3 & Sandbox Policy Suites** | `cd backend && .venv/bin/pytest tests/unit tests/integration ../Lab3_AuthService_Automation.py --cov=app --cov-branch` + `cd backend && .venv/bin/pytest -q ../sandbox/tests tests/performance` | **PASSED** (`1,152/1,152` unit/integration/Lab3 tests passing: `727` unit + `335` integration + `90` Lab3, `12` `live` tests deselected; `93.90%` statement / `82.08%` branch / `91.21%` combined coverage; plus `19/19` passing across `sandbox/tests` (`18` fail-closed & Compose isolation) and `tests/performance` (`1` read-latency test)) |
+| **Frontend ESLint Check** | `cd frontend && npm run lint` | **PASSED** (`0` ESLint errors across all Carbon Dark components, routes, and feature modules) |
+| **Frontend Vitest Unit & Component Suite** | `cd frontend && npx vitest run --reporter=json --outputFile=../outputs/backend-labs-latest/frontend-vitest.json` | **PASSED** (`54/54` test files, `642/642` tests passing across setup, shell, onboarding, executions, evaluations, reports, and audit) |
+| **Frontend Production Bundle Split Check** | `cd frontend && npm run build` | **PASSED** (`18` JS chunks emitted, **every chunk `< 500 kB`**, max chunk `react-core` `~223 kB`, `0` chunk-size warnings) |
 
-> **Scope & Limitations**: SQLite/in-memory and `MockLLMAdapter` fixtures are used for automated suites; 6 live tests (`RUN_LIVE_AUTH_TESTS=1`), live PostgreSQL/Redis/Celery/SMTP full-stack runs, and live external LLM API calls were not run in this pass. Untrusted Python sandbox execution remains **DISABLED by default** (`DisabledLauncher` -> `BLOCKED`) pending security review (`#45–#49`), and `compose.yaml` preserves `artifacts:/app/artifacts:ro` on `backend` per `NFR-SEC-002` (`sandbox/tests/test_isolation_policy.py`, `18/18 passed`); async worker artifact deletion is tracked for Phase 2. Official `TBD-04` L1–L5 prompt copy is not invented or bundled. `mypy app ../Lab3_AuthService_Automation.py` passed with **0 errors across all 133 source files**.
-
----
-
-## 2. End-to-End Multi-Sprint Coverage Matrix (`S1 -> S7`)
-
-Implemented in [`backend/tests/integration/test_release_regression_s7.py`](../../backend/tests/integration/test_release_regression_s7.py):
-
-| Sprint / Scope | Requirement IDs | Verified Capabilities & Assertions | Test Class / Method | Status |
-| :--- | :--- | :--- | :--- | :--- |
-| **S1: Auth & Projects** | `FR-ACC-001..004`, `FR-PRJ-001..003` | User registration, email verification link delivery, JWT login (`access_token`), project creation (`POST /api/v1/projects`), metadata patching (`PATCH /api/v1/projects/{id}`), and revision history tracking (`GET /api/v1/projects/{id}/history`). | `TestEndToEndReleaseRegressionS1ToS7::test_full_s1_to_s7_pipeline_regression` | **PASS** |
-| **S2: Python AST Sources & CSV Datasets** | `FR-PYS-001..004`, `FR-CSV-001..006` | UTF-8 Python upload (`POST /sources`), AST function discovery (`clamp`, `scale`), UTF-8 BOM CSV preview (`POST /datasets/preview`) and mapped import (`POST /datasets/import`), Python source reference linking (`POST /datasets/{id}/reference`) with `execution_enabled=False`, row selection (`POST /datasets/{id}/selection`), and immutable SHA-256 dataset versioning. | `TestEndToEndReleaseRegressionS1ToS7::test_full_s1_to_s7_pipeline_regression` | **PASS** |
-| **S3: AI Credentials, L1–L5 Prompts & Frozen Snapshots** | `FR-AIC-001..004`, `FR-PRM-001..004`, `FR-EXP-001..005`, `BR-03` | AES-256-GCM encrypted AI provider credential storage (`PUT /ai-configs/groq`, AAD `project_id:provider`) with masked `key_hint` (`••••••••...`), non-official L1–L5 prompt creation/approval and bundle finalization (`POST /prompts/bundles/finalize`, SRS TBD-04 compliant), experiment validation (`POST /experiments/validate`), experiment creation (`POST /experiments`), immutable SHA-256 snapshot freezing (`POST /experiments/{id}/snapshots`), and verification that post-freeze project metadata edits never alter frozen snapshot hashes. | `TestEndToEndReleaseRegressionS1ToS7::test_full_s1_to_s7_pipeline_regression` | **PASS** |
-| **S4: Idempotent Generation & Redacted Artifacts** | `FR-GEN-001..005`, `NFR-REL-001`, `NFR-SEC-002` | Generation job dispatch (`POST /generation` -> `202 Accepted`), idempotent duplicate `request_id` deduplication, concurrent distinct `request_id` locking (`409 GENERATION_CONFLICT`), execution via `MockLLMAdapter` and `GenerationExecutionService`, pre-send prompt secret rejection (`PROMPT_SECRET_DETECTED`), vault-independent GET/artifacts/cancel, broker-failure retry reconciliation, secret scrubbing (`[REDACTED]`) before writing `.py` artifacts to disk, and SHA-256 artifact checksum verification. | `test_release_regression_s7.py` + `test_generation_artifacts_and_errors.py` | **PASS** |
-| **S5 / S6: Sandbox Policy, Coverage, Provenance & Rubric Review** | `FR-EXE-001..004`, `FR-EVL-001..004`, `FR-AST-001..003`, `NFR-REP-001`, `BR-01`, `BR-02` | Fail-closed sandbox execution API (`DisabledLauncher` -> `BLOCKED`, `SandboxPolicy` resource/isolation limits, JUnit XML parser, oracle provenance), AST syntax validity and assertion quality evaluation (`POST /evaluations/runs/{id}/evaluate`), statement + branch coverage (`coverage.py`) and SHA-256 provenance (`provenance.py`), fail-closed `N/A` when sandbox is disabled without runtime trace, verified-trace `0.0%` vs `80.0%` line coverage and `50.0%` mutation score, human assertion rubric review (`PUT /assertion-reviews`) with secret redaction, and snapshot generation success rate (`POST /evaluations/snapshots/{id}/generation-success`). | `test_executions_api.py`, `test_coverage_and_provenance.py`, `test_release_regression_s7.py` | **PASS** |
-| **S7: Reporting, Comparability, CSV Export, Audit & Backup** | `FR-RPT-001..006`, `FR-AUD-001..003`, `NFR-REL-003` | Live summary (`GET /reports/summary`), filtered results (`GET /reports/results`), run progress (`GET /reports/progress`), filtered history (`GET /reports/history`), comparable L1–L5 strategy summary (`GET /reports/strategy-summary`), comparability status transitions (`COMPATIBLE` -> `CAUTION` -> `INCOMPARABLE` -> `COMPATIBLE` after `DELETE /reports/runs/{id}`), sanitized RFC 4180 CSV exports (`runs.csv`, `strategy-comparison.csv`), audit trail verification (`GET /audit-events`), SHA-256 integrity check (`GET /audit/integrity`), and secret-free backup export/restore round-trip (`POST /audit/backup-export` & `POST /audit/backup-restore`). | `test_report_history_and_strategy_summary.py`, `test_reports_and_audit_api.py`, `test_release_regression_s7.py` | **PASS** |
-| **Phase 0 & Phase 1: Stabilization & E2E Frontend Wiring** | `FR-AIC-*`, `FR-PRM-*`, `FR-EXP-*`, `FR-GEN-*`, `FR-PRJ-002` | `Intl.NumberFormat('en-US')` locale-independent matrix formatting; `ProjectEditorPage` hydration guard (`hydratedProjectId`); 0 ESLint warnings; `/api/v1/system/info` `{name, version}`; `compose.yaml` preserves `artifacts:ro` without Docker socket (`sandbox/tests` `18/18`); `mypy` `0` errors across 133 files; 18 shared API wrappers (`api.js` with reflected `api_key` redaction); AI Config Vault UI (`ProviderConfigurationPage`); Prompts L1–L5 UI (`PromptsManagementPage` without TBD-04 copy) + backend savepoint bootstrap; Experiment Wizard server validate/create/patch/freeze (`ExperimentSetupPage`); Generation `?snapshot=`, jobs/cancel & `withSessionRefresh` (`GenerationProgressPage`). | `phase1ApiClient.test.js`, `ProviderConfigurationPage.test.jsx`, `PromptsManagementPage.test.jsx`, `ExperimentSetupPage.test.jsx`, `GenerationProgressPage.test.jsx`, `Lab3_AuthService_Automation.py` (`EXE-*`, `COV-*`, `P1-*`) | **PASS** |
+> **Honest Scope & Locked Governance Gates (`AGENTS.md`, `Phụ lục F`, `Phụ lục I`)**:
+> 1. **Untrusted Python Sandbox Execution (`SANDBOX_DISABLED`)**: Remains strictly **DISABLED** by default (`DisabledLauncher` + `sandbox/runner/main.py` exit `78` -> `BLOCKED`) until an external launcher service passes security review ([`infra/security/sandbox-policy.md`](../../infra/security/sandbox-policy.md)). Dynamic runtime/collection metrics fail closed to `N/A` unless backed by verified internal `Execution.measurement_evidence`.
+> 2. **Official `L1`–`L5` Prompt Templates (`TBD-04`)**: Remain unapproved in SRS v1.2; zero official prompt text is bundled (`tbd04_official_approved: false`), and all user-authored prompts carry `origin = "USER_CUSTOM"` with mandatory JSON `output_schema` validation.
+> 3. **Pilot-Environment Runtime Checks**: Automated suites run against deterministic SQLite/disposable test fixtures and `MockLLMAdapter`; live pilot Linux host 20-user p95 load testing (`NFR-PERF-001`), live upstream LLM billing/quota calls, 30-day uptime/DR drills (`NFR-AVL-001`), 2-version desktop Chrome/Edge/Firefox compatibility runs (`NFR-CMP-001`), and human usability/WCAG 2.2 AA pilot audits (`NFR-USB-001`/`002`) are explicitly tracked separately from automated repo tests (see [`docs/requirements/traceability.md`](../requirements/traceability.md)).
 
 ---
 
-## 3. Metric State & Zero-vs-NA Regression Verification
+## 2. End-to-End Multi-Module Regression Coverage Matrix (Official SRS v1.2 IDs)
 
-Verified in `TestMetricStateAndZeroVsNaRegression::test_zero_vs_na_failed_and_timeout_across_evaluation_reporting_and_csv`:
+| Subsystem Scope | Official SRS v1.2 IDs | Verified Capabilities & Assertions | Automated Test Files |
+| :--- | :--- | :--- | :--- |
+| **Auth & Projects** | `FR-AUT-001`..`006`, `FR-PRJ-001`..`003`, `NFR-SEC-001`, `BR-01`..`03`, `UC-01`..`03`, `UC-12` | Strict RFC email validation, uniform `409 AUTH_DUPLICATE_EMAIL`, safe verify/reset link replacement, **`1 hour` (`3600s`) access token TTL**, `1 day` refresh rotation, serialized `refresh` vs `logout`, Unicode `1..120` code-point project names, append-only `project_history`, and zero mutation of frozen snapshots on project edit. | `backend/tests/integration/test_auth_api.py`, `backend/tests/unit/test_auth_security.py`, `backend/tests/integration/test_projects_api.py`, `backend/tests/integration/test_project_edit_frozen_snapshots.py`, `frontend/tests/auth/SessionRefreshRoutes.test.jsx` |
+| **Python AST Sources & `20 MiB` CSV Datasets** | `FR-PYS-001`..`004`, `FR-CSV-001`..`006`, `NFR-SEC-004`, `BR-05`..`07`, `BR-09`, `BR-16`, `UC-04`..`05` | `1 MiB` UTF-8 Python (`origin` `PASTE \| FILE`), **`500` AST functions ceiling**, human-readable `signature`, fail-closed `SOURCE_SYNTAX` / `SOURCE_UNSUPPORTED` policy, **`20 MiB` (`20,971,520` bytes) CSV boundary**, duplicate-mapping `422 INPUT_INVALID`, `Dataset.original_sha256`, `DatasetVersion.{mapping,delimiter,schema_version}`, JSON `null` preservation, and `preview_only` / `N/A` unreferenced rows. | `backend/tests/unit/test_source_policy.py`, `backend/tests/integration/test_sources_api.py`, `backend/tests/integration/test_datasets_api.py`, `backend/tests/integration/test_sprint2_python_csv_boundary.py`, `frontend/tests/datasets/ColumnMappingCard.test.jsx` |
+| **AI Vault, `USER_CUSTOM` Prompts & `CSV_ONLY` Snapshots** | `FR-AIC-001`..`005`, `FR-PRM-001`..`003`, `FR-EXP-001`..`007`, `TBD-04`, `NFR-SEC-003`, `BR-03`..`06`, `BR-12`, `BR-14`, `UC-06` | Row-locked AES-256-GCM vault (`groq`, `gemini` `x-goog-api-key`, `openrouter`), pre-save `PROMPT_SECRET_DETECTED` block, `USER_CUSTOM` prompt `origin` + `tbd04_official_approved: false`, mandatory consistent JSON `output_schema` (`pytest-module/v1`), atomic bundle finalize helper, **`PYTHON` / `CSV_WITH_REFERENCE` / `CSV_ONLY` (`source_id: null`)** validation (`<= 1,000` runs), and row-locked immutable `ExperimentSnapshot` freezing. | `backend/tests/unit/test_credential_vault.py`, `backend/tests/integration/test_ai_config_api.py`, `backend/tests/integration/test_prompts_api.py`, `backend/tests/integration/test_experiments_api.py`, `frontend/tests/prompts/PromptsManagementPage.test.jsx`, `frontend/tests/experiments/ExperimentSetupPage.test.jsx` |
+| **Generation Queue, `GenerationAttempt` & `PAUSED` Cooldown** | `FR-GEN-001`..`005`, `FR-AIC-004`, `FR-PRM-002`, `NFR-REL-001`..`002`, `BR-12`..`13`, `UC-07`..`09` | `(project_id, request_id)` idempotency, atomic `job -> run` claiming & cancellation, `GenerationAttempt` (`PREPARED -> SENDING -> SENT / NOT_SENT / UNKNOWN`), `rendered_prompt_redacted`, delta-seconds & HTTP-date `Retry-After`, cross-job `(owner_id, provider, model)` `PAUSED` cooldown, and strict static completion gate (validation failures end `FAILED` `ARTIFACT_INVALID`). | `backend/tests/unit/test_generation_idempotency.py`, `backend/tests/integration/test_generation_artifacts_and_errors.py`, `backend/tests/integration/test_generation_retry_cancel.py`, `frontend/tests/generation/GenerationProgressPage.test.jsx`, `frontend/tests/generation/GenerationArtifactsPage.test.jsx` |
+| **Sandbox Gate, Anti-Spoofing & All 10 `Phụ lục D` Metrics** | `FR-EXE-001`..`004`, `FR-EVL-001`..`007`, `NFR-SEC-002`, `NFR-REP-001`, `BR-07`..`11`, `BR-15`, `UC-07`..`10` | Fail-closed `SANDBOX_DISABLED` (`BLOCKED`), `409 SNAPSHOT_IMMUTABLE` execution input lock, `1 MiB` log cap inclusive of marker, honest `DATASET_UNVERIFIED` / `REFERENCE_OBSERVED` (`is_ground_truth: false`) + JSON `"null"` oracle, anti-spoofing `POST .../evaluate` (`extra="forbid"`), append-only `evaluation_key` batches, zero fabricated UI coverage lines/outputs, and all **10 `Phụ lục D` metrics**. | `sandbox/tests/test_disabled.py`, `sandbox/tests/test_isolation_policy.py`, `backend/tests/unit/test_evaluation_metrics.py`, `backend/tests/integration/test_executions_api.py`, `backend/tests/integration/test_evaluations_api.py`, `frontend/tests/executions/TestCaseDetailModal.test.jsx`, `frontend/tests/evaluations/EvaluationsPage.test.jsx` |
+| **Reporting, Unified Comparison, `UC-13` Delete & `90d`/`30d` Retention** | `FR-RPT-001`..`006`, `NFR-DAT-001`..`002`, `NFR-OBS-001`, `NFR-REP-001`..`002`, `UC-10`..`11`, `UC-13` | Zero fabricated pass rates or LLM-latency execution durations, filter-scoped `/reports/results` KPIs, single `StrategySummaryService` across `/strategy-summary` and `strategy-comparison.csv`, formula-safe 10-metric CSV exports, transactional `UC-13` cascade delete (`Execution` + `MetricRecord` + `AssertionReview` + `artifact_cleanup_outbox`), `CSV_ONLY` zero-secret backup/restore, and daily `90d`/`30d` `RetentionService`. | `backend/tests/integration/test_report_history_and_strategy_summary.py`, `backend/tests/integration/test_reports_and_audit_api.py`, `backend/tests/unit/test_csv_export_security.py`, `backend/tests/unit/test_backup_integrity.py`, `backend/tests/unit/test_retention.py`, `backend/tests/integration/test_release_regression_s7.py`, `frontend/tests/reports/StrategyComparisonView.test.jsx`, `frontend/tests/reports/ResultsDashboardPage.test.jsx` |
 
-1. **Snapshot Generation Success (`0` evaluated runs vs `0.0%` valid runs)**:
-   - Before any planned runs are evaluated, `POST /evaluations/snapshots/{id}/generation-success` returns `state="N/A"` and `numeric_value=None` (never `0.0`).
+---
+
+## 3. All 10 `Phụ lục D` Metrics & `0.0` vs `N/A` vs `FAILED` vs `TIMEOUT` Verification
+
+1. **No Fabricated Runtime or Unreviewed Scores**:
+   - Unexecuted `COMPLETED` generation runs report `runtime_pass_rate = "N/A"`, `pytest_collection = "N/A"`, `line_coverage = "N/A"`, `branch_coverage = "N/A"`, `mutation_score = "N/A"`, `execution_duration = "N/A"`, and snapshot `generation_success_rate = "N/A"` under `SANDBOX_DISABLED`.
+   - Test artifacts with `0` assertions or `0` human-reviewed assertions report `assertion_quality = "N/A"` (never `MEASURED 0.0%`).
 2. **Finite Numeric Zero (`0.0`) Preservation**:
-   - A completed run containing only trivial assertions (`assert True`) and a verified 0-line coverage trace produces `assertion_quality = 0.0` (`state="MEASURED"`) and `line_coverage = 0.0` (`state="MEASURED"`), while `mutation_score` without a runtime report remains `state="N/A"`, `numeric_value=None`.
-   - In Python/JSON responses, `0.0` is strictly a `float` (`isinstance(val, float) and not isinstance(val, bool) and val == 0.0`), never coerced to `"N/A"`, `None`, or `False`.
-3. **Strict Distinction Across `0.0`, `N/A`, `FAILED`, and `TIMEOUT`**:
-   - Evaluation endpoints (`/evaluations/runs/{id}`), reporting summary (`/reports/summary`), reporting results (`/reports/results`), and both CSV exports (`/reports/exports/runs.csv` and `/reports/exports/strategy-comparison.csv`) preserve exact state tokens:
-     - `L1` (measured zero coverage & assertion quality, unmeasured mutation): `line_coverage="0.0"`, `assertion_quality="0.0"`, `mutation_score="N/A"`.
-     - `L2` (provider failure): `line_coverage="FAILED"`, `mutation_score="FAILED"`, `assertion_quality="FAILED"`.
-     - `L3` (provider timeout): `line_coverage="TIMEOUT"`, `mutation_score="TIMEOUT"`, `assertion_quality="TIMEOUT"`.
+   - Reviewed assertions with `0` meaningful (`EFFECTIVE`) labels, extracted artifacts failing `ast.parse()`, or verified internal execution evidence with `0` covered statements / `0` killed mutants (`survived > 0`) persist and serialize `0.0` (`state = "MEASURED"`) across JSON APIs, Carbon Dark UI badges (`MetricStateBadge.jsx`, `ExecutionMetricBadge.jsx`), and RFC 4180 CSV cells—never coerced to `"N/A"`, `null`, or `false`.
+3. **Key Frontend Suites Verifying Honest Rendering & Accessibility**:
+   - **Shared API Client & 10-Metric Normalization**: `frontend/src/services/api.test.js`, `frontend/tests/services/phase1ApiClient.test.js`, `frontend/tests/evaluations/evaluations-api.test.js`, `frontend/tests/evaluations/evaluation-metrics.test.js`.
+   - **Setup, `20 MiB` CSV, `USER_CUSTOM` Prompts & `CSV_ONLY` Wizard**: `frontend/tests/sources/SourceAndProviderPages.test.jsx`, `frontend/tests/datasets/ColumnMappingCard.test.jsx`, `frontend/tests/datasets/DatasetsManager.test.jsx`, `frontend/tests/prompts/PromptsManagementPage.test.jsx`, `frontend/tests/experiments/ExperimentSetupPage.test.jsx`, `frontend/tests/generation/GenerationProgressPage.test.jsx`, `frontend/tests/generation/GenerationArtifactsPage.test.jsx`.
+   - **Analytics, Honest Modals, Strategy Comparison & Keyboard/ARIA Primitives**: `frontend/tests/components/Modal.test.jsx`, `frontend/tests/components/Primitives.test.jsx`, `frontend/tests/executions/ExecutionDetailModal.test.jsx`, `frontend/tests/executions/TestCaseDetailModal.test.jsx`, `frontend/tests/executions/AssertionQualityCard.test.jsx`, `frontend/tests/executions/QualityEvaluationView.test.jsx`, `frontend/tests/evaluations/EvaluationsPage.test.jsx`, `frontend/tests/reports/ResultsDashboardPage.test.jsx`, `frontend/tests/reports/ResultsProgressOverview.test.jsx`, `frontend/tests/reports/ResultsFiltersBar.test.jsx`, `frontend/tests/reports/ResultsHistoryTable.test.jsx`, `frontend/tests/reports/StrategyComparisonView.test.jsx`, `frontend/tests/reports/report-metrics.test.js`, `frontend/tests/audit/AuditLogPage.test.jsx`.
 
 ---
 
-## 4. Security, Privacy & Cross-Tenant Isolation Regression
+## 4. Lab 1–3 Deliverables Baseline (`2026-12-19`)
 
-Verified in `TestSecurityAndCrossTenantIsolationRegression::test_cross_tenant_404_isolation_secret_redaction_csv_formulas_and_tampered_backup`:
+Verified via `outputs/backend-labs-latest/workbook-qa.json` (`PASS`, `0` formula errors across all 3 workbooks) and `outputs/backend-labs-latest/delivery-manifest.json` (byte-for-byte identical between repository root and `outputs/backend-labs-latest/`):
 
-- **Cross-Tenant `404` Isolation**:
-  - Authenticated `User B` (`tenant-b-sec@example.com`) receives `404 Not Found` across all `User A` endpoints: project detail/patch/history, source list/detail, dataset list/detail/versions, AI config list, prompt list/detail, experiment list/detail/snapshots, generation dashboard/start/cancel, evaluation detail/evaluate/assertion-reviews, reporting summary/results/CSV exports/delete, and project audit integrity/backup-export.
-  - `GET /api/v1/audit-events` returns strictly caller-owned audit records (`all(ev["user_id"] == user_b_id)`).
-- **Secret Redaction (`[REDACTED]`)**:
-  - Reflected provider API keys in HTTP `401` and timeout error payloads, LLM-generated `.py` test artifacts, assertion review notes, and exported CSV error columns are scrubbed via `redact_secrets` before persistence or serialization.
-- **CSV Formula Injection Neutralization (RFC 4180)**:
-  - All dangerous leading characters (`=`, `+`, `-`, `@`, `\t`, `\r`) in exported CSV cells (e.g. `=CMD|' /C calc'!A0`, `+SUM(1,1)`, `-2+3+cmd`, `@SUM(A1:A2)`, `\t=1+1`, `\r=1+1`) are prefixed with a leading single quote (`'`) while CRLF (`\r\n`) line endings are enforced.
-- **Backup Credential Exclusion & Tamper Rejection**:
-  - `POST /api/v1/projects/{id}/audit/backup-export` omits `provider_credentials`, `ai_configs`, plaintext keys, and AES-256-GCM envelopes (`v1:k1:...`).
-  - `POST /api/v1/audit/backup-restore` rejects tampered `bundle_sha256`, modified source code payloads, or injected `provider_credentials` keys with `422 INPUT_INVALID`.
+| Deliverable | Version | Sheets (Charts) | Test Counts & Result | Bytes | SHA-256 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `Lab1_Black_Box_Test_Cases.xlsx` | `v1.4` (`TQL_LAB1_BB_v1.4`) | `24` (`0` charts) | `989` cases (`982` Pass, `0` Fail, `7` Untested; `642` FE Vitest + `340` BE [`335` integration + `2` health + `3` probes] + `7` live/readiness) | `175,210` | `e5ae9fb6fa7a8e811a9cfe3c48465a0e47c3a73fd192b451a3ca18f59d60b85f` |
+| `Lab2_Unit_Test_Cases.xlsx` | `v1.5` (`TQL_LAB2_UTC_v1.5`) | `79` (`2` charts) | `790` cases (`790` PASS, `0` FAIL; `727` BE unit + `63` Lab 3 cataloged cases) | `586,608` | `c596b0058a5c6ba5c93cda3a6fa6b66c0daa5404f685bdb44642b098b9a9eb05` |
+| `Lab3_Automation_Test_Report.xlsx` | `Lab3` (`SRS v1.2`, `2026-12-19`) | `4` (`0` charts) | `1,152` cases (`1,152` PASS, `0` FAIL; `335` integration + `727` unit + `90` Lab 3) | `203,073` | `f885f9439c2216526ea53b4a1c520290a99577c957b1d364d4ab033305eaf951` |
 
----
-
-## 5. Command Output Evidence
-
-### 5.1 Backend + Lab 3 Full Regression, Coverage & Ruff Check
-
-```text
-$ PYTHONPATH=backend backend/.venv/bin/python Lab3_AuthService_Automation.py --output-dir outputs/backend-labs-latest
-TOTAL                                                      7915    405   1902    285    92%
-Coverage XML written to file /home/hien/Project/Test-Quality-Lab/outputs/backend-labs-latest/coverage.xml
-Coverage JSON written to file /home/hien/Project/Test-Quality-Lab/outputs/backend-labs-latest/coverage.json
-712 passed, 6 deselected, 1 warning in 392.43s (0:06:32)
-
-$ cd /home/hien/Project/Test-Quality-Lab/backend && .venv/bin/ruff check app tests ../Lab3_AuthService_Automation.py
-All checks passed!
-```
-
-### 5.2 Frontend Lint, Dual-Locale Vitest Suite & Production Build
-
-```text
-$ cd /home/hien/Project/Test-Quality-Lab/frontend && npx eslint . --max-warnings 0 && LC_ALL=en_US.UTF-8 npm test -- --run && LC_ALL=vi_VN.UTF-8 npm test -- --run && npm run build
-
-Test Files  39 passed (39)
-     Tests  437 passed (437)
-✓ 1778 modules transformed.
-✓ built in 13.28s
-```
-
-Key frontend & accessibility regression suites verified within the 39 test files (`437 passed` under both `en_US.UTF-8` and `vi_VN.UTF-8`):
-- **Phase 1 E2E Workflow & Secret Hygiene**: `phase1ApiClient.test.js`, `ProviderConfigurationPage.test.jsx`, `PromptsManagementPage.test.jsx`, `ExperimentSetupPage.test.jsx`, `GenerationProgressPage.test.jsx`.
-- **Keyboard Focus Trap, Escape Dismissal & ARIA Roles**: `Modal.test.jsx`, `ProjectsDashboard.test.jsx`, `ProjectEditorPage.test.jsx`, `ExecutionDetailModal.test.jsx`, `ResultsDashboardPage.test.jsx`.
-- **Metric State Rendering (`0.0%` vs `N/A` vs `FAILED` vs `TIMEOUT`)**: `report-metrics.test.js`, `ResultsProgressOverview.test.jsx`, `StrategyComparisonCharts.test.jsx`, `StrategyComparisonTable.test.jsx`, `QualityEvaluationView.test.jsx`.
-- **Secret Redaction & Log Sanitization in UI**: `log-sanitizer.test.js`, `GenerationProgressPage.test.jsx`, `SourceAndProviderPages.test.jsx`.
+> **Governance Preservation**: All Lab 1–3 evidence preserves `AGENTS.md` boundaries (`SANDBOX_DISABLED` fail-closed `BLOCKED` / `N/A`, `TBD-04` official `L1`–`L5` templates unapproved / `USER_CUSTOM` only, and `10` `Phụ lục D` metric states distinguishing numeric `0.0`, `N/A`, `FAILED`, and `TIMEOUT`).

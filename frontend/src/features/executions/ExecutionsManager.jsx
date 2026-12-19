@@ -307,7 +307,10 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
       setSelectedForCancel(null)
       setFeedback({
         type: 'success',
-        message: `Execution run ${selectedForCancel.id} was cancelled successfully.`,
+        message:
+          updated?.status === 'CANCELLING'
+            ? `Cancellation requested for execution run ${selectedForCancel.id} (terminating runner…).`
+            : `Execution run ${selectedForCancel.id} was cancelled successfully.`,
       })
     } catch (err) {
       if (err instanceof AuthApiError && err.status === 401) return
@@ -355,7 +358,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
       <section
         data-tour="executions-banner"
         aria-labelledby="sandbox-notice-title"
-        className="rounded-xl border border-amber-800/80 bg-amber-950/40 p-4 sm:p-5"
+        className="rounded-lg border border-amber-800 bg-amber-950/30 p-4"
       >
         <div className="flex items-start gap-3">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-900/50 border border-amber-700/60 text-amber-300">
@@ -404,11 +407,11 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
       )}
 
       {/* Action Header & Filter Controls */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900 p-4 sm:p-5 space-y-4">
+      <div className="rounded-lg border border-carbon-700 bg-carbon-850 p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h3 className="text-base font-semibold text-white">Execution Runs</h3>
-            <p className="text-xs text-slate-400 mt-0.5">
+            <h3 className="text-base font-semibold text-zinc-100">Execution Runs</h3>
+            <p className="text-xs text-zinc-400 mt-0.5">
               Monitor real-time sandbox test execution status, view evaluation logs, and cancel running jobs.
             </p>
           </div>
@@ -419,7 +422,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
                 void executionsQuery.refetch()
               }}
               disabled={executionsQuery.isFetching}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-slate-800 text-xs font-medium text-slate-300 hover:bg-slate-700 hover:text-white transition cursor-pointer disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-carbon-600 bg-carbon-800 text-xs font-medium text-zinc-200 hover:bg-carbon-700 hover:text-white transition cursor-pointer disabled:opacity-50"
             >
               <RefreshCw
                 size={13}
@@ -435,7 +438,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
                 setPreselectedRunId(null)
                 setIsTriggerModalOpen(true)
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-indigo-600 text-xs font-medium text-white hover:bg-indigo-500 transition cursor-pointer shadow-sm"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-zinc-100 text-xs font-medium text-zinc-950 hover:bg-white transition cursor-pointer"
             >
               <Play size={13} />
               <span>Launch Run</span>
@@ -444,7 +447,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
         </div>
 
         {/* Filter Toolbar */}
-        <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
+        <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3 pt-3 border-t border-carbon-700">
           {/* Status Tabs */}
           <div className="flex flex-wrap items-center gap-1.5">
             {[
@@ -462,8 +465,8 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
                 onClick={() => setFilterTab(tab.id)}
                 className={`px-3 py-1 rounded-md text-xs font-medium transition cursor-pointer ${
                   filterTab === tab.id
-                    ? 'bg-slate-800 text-white border border-slate-700 shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
+                    ? 'bg-carbon-800 text-zinc-100 border border-carbon-600'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-carbon-900'
                 }`}
               >
                 {tab.label}
@@ -475,7 +478,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
           <div className="relative min-w-[240px]">
             <Search
               size={14}
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400"
             />
             <input
               type="text"
@@ -483,13 +486,13 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search by suite, dataset or ID…"
-              className="w-full rounded-md border border-slate-700 bg-slate-950 pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              className="w-full rounded-md border border-carbon-600 bg-carbon-950 pl-8 pr-3 py-1.5 text-xs text-zinc-100 placeholder-zinc-500 focus:border-zinc-400 focus:outline-none"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white"
               >
                 <X size={12} />
               </button>
@@ -500,15 +503,15 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
 
       {/* Loading state */}
       {(executionsQuery.isPending || expired) && (
-        <ListSkeleton label="Loading execution runs…" columns={4} className="rounded-xl border border-slate-800 bg-slate-900" />
+        <ListSkeleton label="Loading execution runs…" columns={4} className="rounded-lg border border-carbon-700 bg-carbon-850" />
       )}
 
       {/* Error state */}
       {executionsQuery.isError && !expired && (
-        <div className="rounded-xl border border-rose-900/60 bg-rose-950/40 p-6 text-center text-xs text-rose-300">
-          <AlertCircle size={24} className="mx-auto text-rose-400 mb-2" />
+        <div className="rounded-lg border border-red-900 bg-red-950/40 p-6 text-center text-xs text-red-200">
+          <AlertCircle size={24} className="mx-auto text-red-400 mb-2" />
           <p className="font-semibold">Failed to load execution runs.</p>
-          <p className="mt-1 text-slate-400">
+          <p className="mt-1 text-zinc-400">
             {executionsQuery.error?.message || 'Network error or server unavailable.'}
           </p>
         </div>
@@ -516,10 +519,10 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
 
       {/* Empty State */}
       {!executionsQuery.isPending && !executionsQuery.isError && !expired && filteredExecutions.length === 0 && (
-        <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-12 text-center">
-          <Ban size={28} className="mx-auto text-slate-500 mb-2" />
-          <h4 className="text-sm font-semibold text-white">No execution runs found</h4>
-          <p className="text-xs text-slate-400 mt-1 max-w-sm mx-auto">
+        <div className="rounded-lg border border-carbon-700 bg-carbon-850 p-10 text-center">
+          <Ban size={28} className="mx-auto text-zinc-500 mb-2" />
+          <h4 className="text-sm font-semibold text-zinc-100">No execution runs found</h4>
+          <p className="text-xs text-zinc-400 mt-1 max-w-sm mx-auto">
             {searchQuery || filterTab !== 'ALL'
               ? 'No execution runs match your active filter or search query.'
               : 'No runs yet. You can start one, but while the sandbox is disabled it is recorded as BLOCKED and nothing is executed.'}
@@ -531,7 +534,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
                 setSearchQuery('')
                 setFilterTab('ALL')
               }}
-              className="mt-3 inline-flex items-center text-xs text-indigo-400 hover:text-indigo-300 underline cursor-pointer"
+              className="mt-3 inline-flex items-center text-xs text-zinc-200 hover:text-white underline cursor-pointer"
             >
               Clear filters
             </button>

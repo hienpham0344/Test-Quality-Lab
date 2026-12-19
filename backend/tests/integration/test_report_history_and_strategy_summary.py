@@ -66,9 +66,11 @@ class Seed:
         self.db.add(snap)
         self.db.flush()
         self.plan = ExperimentSnapshotRun(
-            id=uuid.uuid4(), snapshot_id=snap.id, ordinal=0, function_name="add", function_line=1,
+            id=uuid.uuid4(), snapshot_id=snap.id, ordinal=1,
+            target_source_sha256=source_sha if len(source_sha or "") == 64 else "a" * 64,
+            function_name="add", function_line=1,
             provider="groq", model="m", strategy="L1", prompt_version=1, prompt_sha256="p" * 64,
-            rendered_prompt_sha256="r" * 64, repeat_index=0, run_hash="h" * 64)
+            rendered_prompt_sha256="r" * 64, repeat_index=1, run_hash="h" * 64)
         self.db.add(self.plan)
         self.db.flush()
         return snap
@@ -376,8 +378,8 @@ def test_strategy_summary_reports_insufficient_evidence_when_provenance_missing(
         seed = Seed(db, report_api["project_id"])
         snap = seed.snapshot(
             source_sha="" if missing_kind == "source_sha256" else "a" * 64,
-            dataset_id=uuid.uuid4(),
-            dataset_revision=1,
+            dataset_id=None if missing_kind == "dataset_sha256" else uuid.uuid4(),
+            dataset_revision=None if missing_kind == "dataset_sha256" else 1,
             dataset_sha256=None if missing_kind == "dataset_sha256" else "d" * 64,
             frozen_parameters=None if missing_kind == "frozen_parameters" else {"temperature": 0.0},
         )
@@ -404,7 +406,8 @@ def test_strategy_summary_reports_insufficient_evidence_when_provenance_missing(
 def test_strategy_summary_exposes_provenance_conditions_and_mixed_edge_cases(report_api):
     with Session(report_api["engine"]) as db:
         seed = Seed(db, report_api["project_id"])
-        snap = seed.snapshot(dataset_id=uuid.uuid4(), dataset_revision=2, dataset_sha256=None)
+        # Wave 0 CHECK forbids dataset_id without dataset_sha256; a source-only snapshot has no dataset digest.
+        snap = seed.snapshot(dataset_id=None, dataset_revision=None, dataset_sha256=None)
         job = seed.job(snap)
         # 0 measured samples AND missing dataset_sha256 -> INSUFFICIENT_EVIDENCE with both reasons
         seed.run(job, snap, 0, "L1", "FAILED", metrics={"line_coverage": ("FAILED", None, None, None)}, provenance=None)
@@ -418,7 +421,7 @@ def test_strategy_summary_exposes_provenance_conditions_and_mixed_edge_cases(rep
     assert group["missing_provenance_fields"] == ["dataset_sha256", "metric_records.provenance"]
     assert any("Fewer than two strategies" in r for r in group["reasons"])
     assert any("Missing provenance fields" in r for r in group["reasons"])
-    assert group["provenance_conditions"][0]["dataset_revision"] == 2
+    assert group["provenance_conditions"][0]["dataset_revision"] is None
     assert group["provenance_conditions"][0]["dataset_sha256"] is None
 
 
@@ -704,7 +707,7 @@ def test_strategy_comparison_csv_filters_scope_model_baseline_and_strategies(rep
     # Baseline delta computed relative to L2 (85 - 70 = 15.0; 75 - 55 = 20.0) BEFORE filtering strategies to L3!
     assert rows[0]["baseline_coverage_delta"] == "15.0"
     assert rows[0]["baseline_mutation_delta"] == "20.0"
-    assert rows[0]["comparability_status"] == "COMPATIBLE"
+    assert rows[0]["comparability_status"] == "COMPARABLE"
 
     # Intersecting experiment_id + disjoint snapshot_ids -> header-only CSV
     disjoint = client.get(
@@ -726,3 +729,310 @@ def test_strategy_comparison_csv_filters_scope_model_baseline_and_strategies(rep
     assert client.get(url, params=[("snapshot_ids", str(snap_a_id)), ("snapshot_ids", str(foreign_snap_id))]).status_code == 404
     assert client.get(url, params={"baseline_strategy": "L9"}).status_code == 422
     assert client.get(url, params=[("strategies", "L9")]).status_code == 422
+
+
+# ------------------------------------------------------------------ SRS v1.2 BE-4: honest reporting
+
+from app.modules.audit.models import ArtifactCleanupOutbox  # noqa: E402
+from app.modules.evaluation.models import AssertionReview  # noqa: E402
+from app.modules.execution.models import Execution  # noqa: E402
+from app.modules.generation.models import GenerationAttempt  # noqa: E402
+
+PROV_V1 = {"evaluator_version": "tql-evaluator/1.1.0", "formula_version": "appendix-d/1.2"}
+
+
+def _execution(db, project_id, run, *, status="COMPLETED", minutes=0, duration_ms=2500,
+               passed=3, failed=1, error=0, skipped=1, timeout=0, evidence=None) -> Execution:
+    exe = Execution(
+        id=uuid.uuid4(), project_id=project_id, generation_run_id=run.id, suite_name="suite",
+        status=status, total_cases=passed + failed + error + skipped + timeout, passed_cases=passed,
+        failed_cases=failed, error_cases=error, skipped_cases=skipped, timeout_cases=timeout,
+        cases=[], logs=[{"line": "runner stdout"}], measurement_evidence=evidence,
+        oracle={"source": "DATASET", "usable": True, "reason": None}, sandbox_policy={},
+        duration_ms=duration_ms, created_at=T0 + timedelta(minutes=minutes),
+        updated_at=T0 + timedelta(minutes=minutes),
+        completed_at=T0 + timedelta(minutes=minutes) if status not in {"RUNNING", "QUEUED"} else None,
+    )
+    db.add(exe)
+    db.flush()
+    return exe
+
+
+def _metric(db, project_id, snap, run, name, state, value, *, num=None, den=None, execution=None,
+            key="batch-1", minutes=0, provenance=PROV_V1, snapshot_level=False) -> MetricRecord:
+    rec = MetricRecord(
+        id=uuid.uuid4(), project_id=project_id, snapshot_id=snap.id,
+        run_id=None if snapshot_level else run.id,
+        execution_id=execution.id if execution is not None else None, evaluation_key=key,
+        metric_name=name, state=state, numeric_value=value, numerator=num, denominator=den,
+        reason=None if state == "MEASURED" else "not measured", source_sha256=snap.source_sha256,
+        details={}, provenance=provenance, evaluated_at=T0 + timedelta(minutes=minutes),
+    )
+    db.add(rec)
+    db.flush()
+    return rec
+
+
+def _results(api, **params):
+    res = api["client"].get(f"/api/v1/projects/{api['project_id']}/reports/results", params=params)
+    assert res.status_code == 200, res.text
+    return res.json()
+
+
+def test_completed_generation_without_execution_reports_na_not_fabricated_pass(report_api):
+    """P0-1: COMPLETED generation with no Execution must never become 1/1 passed or reuse LLM latency."""
+    with Session(report_api["engine"]) as db:
+        seed = Seed(db, report_api["project_id"])
+        snap = seed.snapshot()
+        run = seed.run(seed.job(snap), snap, 0, "L1", "COMPLETED")
+        run.latency_ms = 1800
+        db.commit()
+        run_id = str(run.id)
+
+    body = _results(report_api)
+    [item] = body["runs"]
+    assert item["id"] == run_id
+    assert item["generation_latency_ms"] == 1800
+    assert item["duration_ms"] is None
+    for key in ("total_cases", "completed_cases", "passed_cases", "failed_cases", "error_cases"):
+        assert item[key] is None, key
+    assert item["metrics"]["runtime_pass_rate"] == "N/A"
+    assert item["metrics"]["execution_duration"] == "N/A"
+    assert item["metrics"]["validity"] == "N/A"  # never PASSED merely because generation completed
+    assert body["summary"]["pass_rate"] == "N/A"
+    assert body["summary"]["avg_execution_duration"] == "N/A"
+
+    csv_rows = list(csv.DictReader(io.StringIO(report_api["client"].get(
+        f"/api/v1/projects/{report_api['project_id']}/reports/exports/runs.csv").text)))
+    assert csv_rows[0]["runtime_pass_rate"] == "N/A" and csv_rows[0]["passed_cases"] == ""
+    assert csv_rows[0]["execution_duration"] == "N/A" and csv_rows[0]["duration_ms"] == ""
+    assert csv_rows[0]["generation_latency_ms"] == "1800"
+
+
+def test_projects_latest_execution_batch_and_all_ten_metrics_without_mixing(report_api):
+    pid = report_api["project_id"]
+    with Session(report_api["engine"]) as db:
+        seed = Seed(db, pid)
+        snap = seed.snapshot(dataset_id=uuid.uuid4(), dataset_revision=1, dataset_sha256="d" * 64)
+        run = seed.run(seed.job(snap), snap, 0, "L1", "COMPLETED")
+        old = _execution(db, pid, run, minutes=1, duration_ms=9000, passed=0, failed=4, skipped=0)
+        new = _execution(db, pid, run, minutes=5, duration_ms=2500, passed=3, failed=1, skipped=1)
+        _metric(db, pid, snap, run, "line_coverage", "MEASURED", 10.0, num=1, den=10, execution=old,
+                key="old-exec", minutes=2)
+        # Older batch for the authoritative execution must lose to its newer batch.
+        _metric(db, pid, snap, run, "line_coverage", "MEASURED", 40.0, num=4, den=10, execution=new,
+                key="new-exec-a", minutes=6)
+        for name, state, value, num, den in (
+            ("pytest_collection", "MEASURED", 100.0, 1, 1),
+            ("runtime_pass_rate", "MEASURED", 75.0, 3, 4),
+            ("line_coverage", "MEASURED", 0.0, 0, 10),
+            ("branch_coverage", "MEASURED", 50.0, 2, 4),
+            ("mutation_score", "TIMEOUT", None, None, None),
+            ("execution_duration", "MEASURED", 2.5, None, None),
+        ):
+            _metric(db, pid, snap, run, name, state, value, num=num, den=den, execution=new,
+                    key="new-exec-b", minutes=7)
+        for name, state, value, num, den in (
+            ("structural_validity", "MEASURED", 100.0, 1, 1),
+            ("syntax_validity", "MEASURED", 100.0, 1, 1),
+            ("assertion_quality", "N/A", None, None, None),
+        ):
+            _metric(db, pid, snap, run, name, state, value, num=num, den=den, key="static-1", minutes=3)
+        _metric(db, pid, snap, run, "generation_success_rate", "MEASURED", 0.0, num=0, den=1,
+                key="snap-gsr", minutes=8, snapshot_level=True)
+        db.commit()
+        new_id = str(new.id)
+
+    [item] = _results(report_api)["runs"]
+    m = item["metrics"]
+    assert item["execution_id"] == new_id and item["evaluation_key"] == "new-exec-b"
+    assert (item["total_cases"], item["passed_cases"], item["failed_cases"], item["skipped_cases"]) == (5, 3, 1, 1)
+    assert item["completed_cases"] == 4 and item["duration_ms"] == 2500
+    assert m["line_coverage"] == 0.0 and m["coverage"] == 0.0  # latest batch, numeric zero preserved
+    assert m["runtime_pass_rate"] == 75.0 and m["branch_coverage"] == 50.0
+    assert m["mutation_score"] == "TIMEOUT" and m["assertion_quality"] == "N/A"
+    assert m["execution_duration"] == 2.5 and m["pytest_collection"] == 100.0
+    assert m["structural_validity"] == 100.0 and m["syntax_validity"] == 100.0
+    assert m["generation_success_rate"] == 0.0 and m["validity"] == "PASSED"
+
+    rows = list(csv.DictReader(io.StringIO(report_api["client"].get(
+        f"/api/v1/projects/{pid}/reports/exports/runs.csv").text)))
+    for name in ("structural_validity", "syntax_validity", "pytest_collection", "runtime_pass_rate",
+                 "line_coverage", "branch_coverage", "mutation_score", "assertion_quality",
+                 "execution_duration", "generation_success_rate"):
+        assert name in rows[0] and f"{name}_state" in rows[0] and f"{name}_reason" in rows[0]
+    assert rows[0]["line_coverage"] == "0.0" and rows[0]["mutation_score"] == "TIMEOUT"
+    assert rows[0]["runtime_pass_rate_numerator"] == "3" and rows[0]["runtime_pass_rate_denominator"] == "4"
+    assert rows[0]["execution_duration_unit"] == "seconds"
+    assert rows[0]["line_coverage_evaluator_version"] == "tql-evaluator/1.1.0"
+    assert rows[0]["oracle_source"] == "DATASET"
+
+
+def test_results_kpis_follow_the_same_filters_as_history_and_csv(report_api):
+    exp_id, _snap_id = _seed_two_experiments(report_api)
+    client, base = report_api["client"], f"/api/v1/projects/{report_api['project_id']}/reports"
+    for params in ({"strategy": "L1"}, {"function_name": "sub"}, {"status": "timeout"},
+                   {"experiment_id": str(exp_id), "status": "failed"}):
+        results = client.get(f"{base}/results", params=params).json()
+        history = client.get(f"{base}/history", params={**params, "limit": 200})
+        exported = _csv_run_ids(client.get(f"{base}/exports/runs.csv", params=params))
+        assert results["summary"]["total_runs"] == results["filtered_runs"] == len(history.json())
+        assert {r["id"] for r in results["runs"]} == {r["run_id"] for r in history.json()} == exported
+        summary = client.get(f"{base}/summary", params=params).json()
+        assert summary["total_runs"] == results["summary"]["total_runs"]
+    # UI sentinels are accepted by the dashboard endpoints.
+    assert client.get(f"{base}/results", params={"status": "ALL", "strategy": "ALL"}).status_code == 200
+
+
+def _csv_only_snapshot(db, seed, rows: list[tuple[str, str]]) -> ExperimentSnapshot:
+    exp = seed.exp
+    exp.latest_snapshot_number += 1
+    frozen_rows = [{"row_number": i + 1, "function_name": fn, "python_source": code}
+                   for i, (fn, code) in enumerate(rows)]
+    snap = ExperimentSnapshot(
+        id=uuid.uuid4(), experiment_id=exp.id, project_id=seed.project_id,
+        snapshot_number=exp.latest_snapshot_number, source_id=None, source_revision=None, source_sha256=None,
+        frozen_code=None, frozen_functions=[], dataset_id=uuid.uuid4(), dataset_revision=1,
+        dataset_sha256="d" * 64, frozen_rows=frozen_rows, frozen_selected_rows=None, frozen_models=[],
+        frozen_parameters={"temperature": 0.0}, frozen_prompts={}, repeats=1, run_count=1,
+        snapshot_sha256="c" * 64, created_at=T0,
+    )
+    db.add(snap)
+    db.flush()
+    return snap
+
+
+def _plan(db, snap, target_sha, strategy, ordinal=1, *, prompt_version=1, fn="add") -> ExperimentSnapshotRun:
+    plan = ExperimentSnapshotRun(
+        id=uuid.uuid4(), snapshot_id=snap.id, ordinal=ordinal, target_source_sha256=target_sha,
+        function_name=fn, function_line=1, provider="groq", model="m", strategy=strategy,
+        prompt_version=prompt_version, prompt_sha256=str(prompt_version) * 64, rendered_prompt_sha256="r" * 64,
+        repeat_index=1, run_hash=uuid.uuid4().hex * 2)
+    db.add(plan)
+    db.flush()
+    return plan
+
+
+def test_csv_only_same_function_name_with_different_target_digest_is_incomparable(report_api):
+    import hashlib
+
+    code_a, code_b = "def add(a, b):\n    return a + b\n", "def add(a, b):\n    return b + a\n"
+    sha_a, sha_b = (hashlib.sha256(c.encode()).hexdigest() for c in (code_a, code_b))
+    pid = report_api["project_id"]
+    with Session(report_api["engine"]) as db:
+        seed = Seed(db, pid)
+        snap = _csv_only_snapshot(db, seed, [("add", code_a), ("add", code_b)])
+        job = seed.job(snap)
+        for ordinal, (sha, strat) in enumerate(((sha_a, "L1"), (sha_b, "L2")), start=1):
+            seed.plan = _plan(db, snap, sha, strat, ordinal)
+            seed.run(job, snap, ordinal, strat, metrics={"line_coverage": M(50.0, 1, 2)}, provenance=PROV_V1)
+        db.commit()
+
+    [group] = report_api["client"].get(f"/api/v1/projects/{pid}/reports/strategy-summary").json()["groups"]
+    assert group["status"] == "INCOMPARABLE"
+    assert any("target_source_sha256" in reason for reason in group["reasons"])
+    cells = [c for row in group["strategies"] for c in row["metrics"] if c["metric"] == "line_coverage"]
+    assert all(c["mean"] is None and c["pooled_value"] is None and c["valid_samples"] == 1 for c in cells)
+    [item_a, item_b] = sorted(_results(report_api)["runs"], key=lambda r: r["strategy"])
+    assert item_a["input_mode"] == "CSV_ONLY" and item_a["source_id"] is None
+    assert {item_a["target_source_sha256"], item_b["target_source_sha256"]} == {sha_a, sha_b}
+
+    comp_rows = list(csv.DictReader(io.StringIO(report_api["client"].get(
+        f"/api/v1/projects/{pid}/reports/exports/strategy-comparison.csv").text)))
+    assert {r["comparability_status"] for r in comp_rows} == {"INCOMPARABLE"}
+    assert all(r["avg_coverage"] == "" and r["line_coverage_mean"] == "" for r in comp_rows)
+
+
+@pytest.mark.parametrize("divergence", ["schema_version", "evaluator_version", "prompt_version"])
+def test_strategy_summary_refuses_pooling_across_protocol_or_evaluator_versions(report_api, divergence):
+    pid = report_api["project_id"]
+    with Session(report_api["engine"]) as db:
+        seed = Seed(db, pid)
+        snap = seed.snapshot(dataset_id=uuid.uuid4(), dataset_revision=1, dataset_sha256="d" * 64)
+        if divergence == "schema_version":
+            prompts = {"L1": {"schema_version": "pytest-module/v1"}, "L2": {"schema_version": "pytest-module/v2"}}
+            db.execute(ExperimentSnapshot.__table__.update().where(
+                ExperimentSnapshot.id == snap.id).values(frozen_prompts=prompts))
+            db.expire(snap)
+        job = seed.job(snap)
+        # seed.snapshot() already seeded ordinal=1 for L1 (prompt_version=1).
+        l1_plan = seed.plan
+        seed.plan = l1_plan
+        seed.run(job, snap, 1, "L1", metrics={"line_coverage": M(50.0, 1, 2)}, provenance=PROV_V1)
+        l2_prov = {**PROV_V1, "evaluator_version": "tql-evaluator/2.0.0"} if divergence == "evaluator_version" else PROV_V1
+        seed.plan = _plan(db, snap, "a" * 64, "L2", 2, prompt_version=1)
+        seed.run(job, snap, 2, "L2", metrics={"line_coverage": M(60.0, 3, 5)}, provenance=l2_prov)
+        if divergence == "prompt_version":
+            snap_b = seed.snapshot(dataset_id=snap.dataset_id, dataset_revision=1, dataset_sha256="d" * 64)
+            job_b = seed.job(snap_b)
+            seed.plan = _plan(db, snap_b, "a" * 64, "L2", 2, prompt_version=9)
+            seed.run(job_b, snap_b, 2, "L2", metrics={"line_coverage": M(70.0, 7, 10)}, provenance=PROV_V1)
+        db.commit()
+
+    [group] = report_api["client"].get(f"/api/v1/projects/{pid}/reports/strategy-summary").json()["groups"]
+    assert group["status"] == "INCOMPARABLE", group["reasons"]
+    keyword = {"schema_version": "schema_version", "evaluator_version": "evaluator",
+               "prompt_version": "prompt version"}[divergence]
+    assert any(keyword in reason for reason in group["reasons"]), group["reasons"]
+    cells = [c for row in group["strategies"] for c in row["metrics"] if c["metric"] == "line_coverage"]
+    assert all(c["mean"] is None for c in cells)
+    comp_rows = list(csv.DictReader(io.StringIO(report_api["client"].get(
+        f"/api/v1/projects/{pid}/reports/exports/strategy-comparison.csv").text)))
+    assert {r["comparability_status"] for r in comp_rows} == {"INCOMPARABLE"}
+
+
+@pytest.mark.parametrize("active_status", ["QUEUED", "PENDING", "RUNNING", "CANCELLING"])
+def test_delete_refuses_when_linked_execution_is_active_with_zero_side_effects(report_api, active_status):
+    pid = report_api["project_id"]
+    with Session(report_api["engine"]) as db:
+        seed = Seed(db, pid)
+        snap = seed.snapshot()
+        run = seed.run(seed.job(snap), snap, 0, "L1", "COMPLETED", metrics={"line_coverage": M(10.0, 1, 10)})
+        _execution(db, pid, run, status=active_status)
+        db.commit()
+        run_id = run.id
+
+    res = report_api["client"].delete(f"/api/v1/projects/{pid}/reports/runs/{run_id}")
+    assert res.status_code == 409 and res.json()["detail"]["code"] == "RUN_INVALID_STATE"
+    with Session(report_api["engine"]) as db:
+        assert db.get(GenerationRun, run_id) is not None
+        assert db.query(Execution).count() == 1 and db.query(MetricRecord).count() == 1
+        assert db.query(ArtifactCleanupOutbox).count() == 0
+        assert db.query(AuditEvent).filter(AuditEvent.action == "report.result_deleted").count() == 0
+
+
+def test_delete_cascades_executions_metrics_reviews_snapshot_aggregates_outbox_and_audit(report_api):
+    pid = report_api["project_id"]
+    with Session(report_api["engine"]) as db:
+        seed = Seed(db, pid)
+        snap = seed.snapshot()
+        job = seed.job(snap)
+        run = seed.run(job, snap, 0, "L1", "COMPLETED")
+        run.artifact_relpath = f"{pid}/{job.id}/{run.id}.py"
+        keep = seed.run(job, snap, 1, "L2", "COMPLETED", metrics={"line_coverage": M(20.0, 2, 10)})
+        exe = _execution(db, pid, run, status="COMPLETED")
+        _metric(db, pid, snap, run, "runtime_pass_rate", "MEASURED", 75.0, num=3, den=4, execution=exe)
+        _metric(db, pid, snap, run, "syntax_validity", "MEASURED", 100.0, num=1, den=1, key="static")
+        _metric(db, pid, snap, run, "generation_success_rate", "MEASURED", 50.0, num=1, den=2,
+                key="snap-agg", snapshot_level=True)
+        db.add(AssertionReview(id=uuid.uuid4(), project_id=pid, run_id=run.id, assertion_id="A1",
+                               rubric_label="EFFECTIVE", created_at=T0, updated_at=T0))
+        db.add(GenerationAttempt(id=uuid.uuid4(), run_id=run.id, attempt_no=1, dispatch_state="SENT",
+                                 created_at=T0))
+        db.commit()
+        run_id, keep_id = run.id, keep.id
+
+    res = report_api["client"].delete(f"/api/v1/projects/{pid}/reports/runs/{run_id}")
+    assert res.status_code == 200, res.text
+    assert res.json()["total_runs"] == 1
+    with Session(report_api["engine"]) as db:
+        assert db.get(GenerationRun, run_id) is None and db.get(GenerationRun, keep_id) is not None
+        assert db.query(Execution).count() == 0
+        assert db.query(AssertionReview).count() == 0 and db.query(GenerationAttempt).count() == 0
+        remaining = db.query(MetricRecord).all()
+        assert [(r.run_id, r.metric_name) for r in remaining] == [(keep_id, "line_coverage")]
+        [outbox] = db.query(ArtifactCleanupOutbox).all()
+        assert outbox.relpath.endswith(f"{run_id}.py") and outbox.run_id == run_id
+        [event] = db.query(AuditEvent).filter(AuditEvent.action == "report.result_deleted").all()
+        assert event.resource_id == run_id
+    assert report_api["client"].delete(f"/api/v1/projects/{pid}/reports/runs/{run_id}").status_code == 404

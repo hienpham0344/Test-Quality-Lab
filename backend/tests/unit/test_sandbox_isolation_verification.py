@@ -75,20 +75,37 @@ class TestDynamicMetricFailClosedEligibility:
 
     def test_static_and_dynamic_metric_partition_is_disjoint_and_complete(self) -> None:
         assert DYNAMIC_RUNTIME_METRICS == frozenset(
-            {MetricName.LINE_COVERAGE, MetricName.BRANCH_COVERAGE, MetricName.MUTATION_SCORE}
+            {
+                MetricName.PYTEST_COLLECTION,
+                MetricName.RUNTIME_PASS_RATE,
+                MetricName.LINE_COVERAGE,
+                MetricName.BRANCH_COVERAGE,
+                MetricName.MUTATION_SCORE,
+                MetricName.EXECUTION_DURATION,
+            }
         )
         assert STATIC_METRICS == frozenset(
             {
+                MetricName.STRUCTURAL_VALIDITY,
                 MetricName.SYNTAX_VALIDITY,
                 MetricName.ASSERTION_QUALITY,
+                MetricName.GENERATION_SUCCESS_RATE,
                 MetricName.GENERATION_SUCCESS,
             }
         )
         assert DYNAMIC_RUNTIME_METRICS.isdisjoint(STATIC_METRICS)
+        assert DYNAMIC_RUNTIME_METRICS | STATIC_METRICS == frozenset(MetricName)
 
     @pytest.mark.parametrize(
         "dynamic_metric",
-        [MetricName.LINE_COVERAGE, MetricName.BRANCH_COVERAGE, MetricName.MUTATION_SCORE],
+        [
+            MetricName.PYTEST_COLLECTION,
+            MetricName.RUNTIME_PASS_RATE,
+            MetricName.LINE_COVERAGE,
+            MetricName.BRANCH_COVERAGE,
+            MetricName.MUTATION_SCORE,
+            MetricName.EXECUTION_DURATION,
+        ],
     )
     def test_dynamic_metrics_fail_closed_by_default_when_sandbox_not_approved(
         self, dynamic_metric: MetricName
@@ -112,8 +129,10 @@ class TestDynamicMetricFailClosedEligibility:
     @pytest.mark.parametrize(
         "static_metric",
         [
+            MetricName.STRUCTURAL_VALIDITY,
             MetricName.SYNTAX_VALIDITY,
             MetricName.ASSERTION_QUALITY,
+            MetricName.GENERATION_SUCCESS_RATE,
             MetricName.GENERATION_SUCCESS,
         ],
     )

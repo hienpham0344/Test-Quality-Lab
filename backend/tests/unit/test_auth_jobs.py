@@ -7,7 +7,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
+from app.core.config import Settings
 from app.jobs import tasks
+from app.modules.audit.models import AuditEvent
 from app.modules.auth.models import AuthToken
 
 
@@ -78,3 +80,43 @@ def test_scheduled_cleanup_removes_only_records_past_retention(worker_env, auth,
 
 def test_ping_is_a_safe_probe():
     assert tasks.ping.run() == {"status": "ok"}
+
+
+def test_scheduled_retention_task_prunes_expired_audit_and_backup_records(
+    worker_env, db, monkeypatch, tmp_path
+):
+    backup_dir = tmp_path / "backups"
+    backup_dir.mkdir()
+    expired_archive = backup_dir / "expired.json"
+    expired_archive.write_text('{"schema_version":"1.0"}', encoding="utf-8")
+    old_epoch = (utcnow() - timedelta(days=35)).timestamp()
+    expired_archive.touch()
+    import os
+
+    os.utime(expired_archive, (old_epoch, old_epoch))
+
+    old_event = AuditEvent(
+        action="project.created",
+        created_at=utcnow() - timedelta(days=95),
+    )
+    db.add(old_event)
+    db.commit()
+    old_event_id = old_event.id
+
+    monkeypatch.setattr(
+        tasks,
+        "_worker_settings",
+        lambda: Settings(
+            _env_file=None,
+            artifact_dir=str(tmp_path / "artifacts"),
+            backup_storage_dir=str(backup_dir),
+        ),
+    )
+
+    result = tasks.run_retention_cleanup.run()
+    assert result["pruned_audit_events"] >= 1
+    assert result["pruned_backup_archives"] == 1
+    assert result["backup_pruning_enabled"] is True
+    assert not expired_archive.exists()
+    db.expire_all()
+    assert db.get(AuditEvent, old_event_id) is None

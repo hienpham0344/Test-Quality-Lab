@@ -734,5 +734,35 @@ describe('ProjectEditorPage', () => {
     await act(async () => setSessionExternal(s3))
     await vi.waitFor(() => expect(container.textContent).toContain('Recovered Experiment'))
   })
+
+  it('counts Unicode code points with Array.from in edit mode consistently with ProjectCreateModal (M04)', async () => {
+    fetchMock.mockImplementation(async (url, options) => {
+      if (options?.method === 'PATCH') {
+        const body = JSON.parse(options.body)
+        return Response.json({ ...mockProject, ...body, current_revision: 3 })
+      }
+      if (url.endsWith('/history')) return Response.json(mockHistory)
+      return Response.json(mockProject)
+    })
+
+    await renderEditor('/projects/p-1')
+    await vi.waitFor(() => expect(container.querySelector('#edit-project-name').value).toBe('LLM Evaluator'))
+
+    const nameInput = container.querySelector('#edit-project-name')
+    const saveButton = [...container.querySelectorAll('button')].find((b) => b.textContent.includes('Save changes'))
+
+    // 120 astral emoji (240 UTF-16 code units, 120 Unicode code points) must be valid!
+    const validEmojiName = '🧪'.repeat(120)
+    await act(async () => setInputValue(nameInput, validEmojiName))
+    expect(container.textContent).toContain('120 / 120')
+    expect(container.querySelector('#edit-project-name-error')).toBeNull()
+    expect(saveButton.disabled).toBe(false)
+
+    // 121 astral emoji (121 code points) must be rejected
+    await act(async () => setInputValue(nameInput, '🧪'.repeat(121)))
+    expect(container.textContent).toContain('121 / 120')
+    expect(container.querySelector('#edit-project-name-error').textContent).toContain('cannot exceed 120 characters')
+    expect(saveButton.disabled).toBe(true)
+  })
 })
 

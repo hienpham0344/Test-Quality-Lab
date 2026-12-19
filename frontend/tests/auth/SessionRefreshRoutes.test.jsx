@@ -3,9 +3,12 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { BrowserRouter, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../src/App'
+import { preloadWorkspaceRoutes } from '../../src/routes'
 import { RequireSession } from '../../src/components/auth/RequireSession'
+
+beforeAll(() => preloadWorkspaceRoutes(), 20000)
 
 let container
 let root
@@ -120,8 +123,9 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
           ? makeHistoryResponse('Suite A')
           : new Response(null, { status: 401 })
       }
-      if (url.endsWith('/projects/p-1/reports/results')) {
+      if (url.includes('/projects/p-1/reports/results')) {
         calls.results += 1
+        expect(new URL(url).searchParams.get('experiment_id')).toBe('e-1')
         return request.headers?.Authorization === 'Bearer access-2'
           ? Response.json({
             project_id: 'p-1',
@@ -295,7 +299,8 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
         }
         return new Response(null, { status: 401 })
       }
-      if (url.endsWith('/projects/p-1/reports/results')) {
+      if (url.includes('/projects/p-1/reports/results')) {
+        expect(new URL(url).searchParams.get('experiment_id')).toBe('e-1')
         if (request.headers?.Authorization === 'Bearer access-3') {
           resultsAttemptsAfterSecondLogin += 1
           return Response.json({
@@ -462,8 +467,9 @@ describe('FE-01 route-wide session refresh and returnTo preservation', () => {
           ? makeHistoryResponse('Suite A')
           : new Response(null, { status: 401 })
       }
-      if (url.endsWith('/projects/p-1/reports/results')) {
+      if (url.includes('/projects/p-1/reports/results')) {
         calls.results += 1
+        expect(new URL(url).searchParams.get('experiment_id')).toBe('e-1')
         return request.headers?.Authorization === 'Bearer access-2'
           ? Response.json({
             project_id: 'p-1',

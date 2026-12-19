@@ -210,4 +210,59 @@ describe('Generation artifacts (#43)', () => {
     await vi.waitFor(() => expect(container.querySelector('[data-testid=run-status]')?.textContent).toBe('COMPLETED'))
     expect(container.querySelector('a[href*="/executions?runId="]')).toBeNull()
   })
+
+  it('displays rendered_prompt_redacted tab, dispatch attempts history, and honest sandbox disabled stage copy', async () => {
+    fetchMock.mockResolvedValueOnce(
+      Response.json({
+        status: 'COMPLETED',
+        raw_response: '{"test_module":"def test_add(): assert add(1, 2) == 3"}',
+        parsed_test: 'def test_add(): assert add(1, 2) == 3',
+        rendered_prompt_redacted: {
+          rendered_system: 'System prompt [REDACTED]',
+          rendered_user: 'Write pytest tests for add(a, b)',
+        },
+        rendered_prompt_sha256: 'd'.repeat(64),
+        artifact_sha256: 'e'.repeat(64),
+        attempts: [
+          {
+            id: 'att-1',
+            attempt_no: 1,
+            dispatch_state: 'SENT',
+            created_at: '2026-12-01T10:00:00Z',
+            dispatched_at: '2026-12-01T10:00:01Z',
+            rendered_prompt_sha256: 'd'.repeat(64),
+            artifact_sha256: 'e'.repeat(64),
+          },
+        ],
+        validation: {
+          eligible: true,
+          stages: {
+            generated: 'PASSED',
+            parsed: 'PASSED',
+            syntax_valid: 'PASSED',
+            structure_valid: 'PASSED',
+            target_linked: 'PASSED',
+            pytest_collection: 'NOT_VERIFIED',
+            executable: 'NOT_VERIFIED',
+          },
+        },
+      }),
+    )
+
+    await renderViewer()
+    await vi.waitFor(() => expect(container.querySelector('[data-testid="attempts-history"]')).not.toBeNull())
+
+    expect(container.querySelector('[data-testid="stage-executable"]').textContent).toContain('Not verified (sandbox disabled)')
+    expect(container.querySelector('[data-testid="stage-pytest_collection"]').textContent).toContain('Not verified (sandbox disabled)')
+    expect(container.querySelector('[data-testid="attempts-history"]').textContent).toContain('SENT')
+    expect(container.querySelector('[aria-labelledby="rendered-prompt"] code').textContent).toContain('System prompt [REDACTED]')
+    expect(container.querySelector('[aria-labelledby="rendered-prompt"] code').textContent).toContain('Write pytest tests for add(a, b)')
+
+    // Switch exclusively to Redacted rendered prompt tab
+    const promptTab = [...container.querySelectorAll('[role="tab"]')].find((tab) => tab.textContent.includes('Redacted rendered prompt'))
+    expect(promptTab).toBeDefined()
+    await act(async () => promptTab.click())
+    expect(container.querySelector('[aria-labelledby="rendered-prompt"]')).not.toBeNull()
+    expect(container.querySelector('[aria-labelledby="parsed-test"]')).toBeNull()
+  })
 })

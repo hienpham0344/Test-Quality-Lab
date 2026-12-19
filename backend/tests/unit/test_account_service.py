@@ -63,15 +63,18 @@ def test_verified_email_cannot_register_again_in_any_case(auth, db):
     assert user_count(db) == 1
 
 
-def test_unverified_retry_with_same_password_only_resends_the_link(auth, db):
+def test_unverified_duplicate_never_checks_password_or_resends(auth, db, monkeypatch):
     auth.register()
-    auth.register()
-
-    assert user_count(db) == 1
-    assert auth.queued == [(LinkKind.VERIFY, "user@example.com")] * 2
-    assert error_code(lambda: auth.register(password="another-password-1")) == (
-        ErrorCode.AUTH_DUPLICATE_EMAIL
+    monkeypatch.setattr(
+        "app.modules.auth.security.verify_password", lambda *_: pytest.fail("password probe")
     )
+    for password in (PASSWORD, "another-password-1"):
+        assert error_code(lambda: auth.register(" USER@example.com ", password)) == (
+            ErrorCode.AUTH_DUPLICATE_EMAIL
+        )
+    assert user_count(db) == 1
+    assert auth.queued == [(LinkKind.VERIFY, "user@example.com")]
+    assert actions(db) == ["auth.registered"]
 
 
 def test_queue_outage_keeps_account_inactive_and_retry_recovers(db, auth):
@@ -83,13 +86,14 @@ def test_queue_outage_keeps_account_inactive_and_retry_recovers(db, auth):
 
     assert code == ErrorCode.SERVICE_UNAVAILABLE
     assert db.scalar(select(User)).email_verified_at is None
-    auth.register()
+    assert error_code(lambda: auth.register()) == ErrorCode.AUTH_DUPLICATE_EMAIL
+    auth.accounts.request_verification_email("user@example.com")
     assert auth.queued == [(LinkKind.VERIFY, "user@example.com")]
 
 
 def test_concurrent_duplicate_insert_is_reported_as_duplicate(auth, db, monkeypatch):
     auth.register()
-    monkeypatch.setattr(auth.accounts.repo, "user_by_email", lambda *_args, **_kw: None)
+    monkeypatch.setattr(auth.accounts.repo, "email_exists", lambda *_args, **_kw: False)
 
     assert error_code(lambda: auth.register()) == ErrorCode.AUTH_DUPLICATE_EMAIL
     assert user_count(db) == 1
@@ -235,3 +239,24 @@ def test_reset_rejects_short_password_and_unknown_token(auth):
     assert error_code(lambda: auth.accounts.reset_password("unknown", "new-password-long")) == (
         ErrorCode.AUTH_INVALID_TOKEN
     )
+
+
+@pytest.mark.parametrize("kind", [LinkKind.VERIFY, LinkKind.RESET])
+def test_replaced_link_cannot_be_claimed_after_validation(auth, db, monkeypatch, kind):
+    user = auth.register() if kind == LinkKind.VERIFY else auth.register_verified()
+    raw = auth.latest_link(kind) if kind == LinkKind.VERIFY else reset_link(auth)
+    repo = auth.accounts.repo
+    claim = repo.claim_token
+
+    def consume_first(token_id, when):
+        repo.consume_user_tokens(user.id, kind, when)
+        return claim(token_id, when)
+
+    monkeypatch.setattr(repo, "claim_token", consume_first)
+    if kind == LinkKind.VERIFY:
+        code = error_code(lambda: auth.accounts.verify_email(raw))
+        assert user.email_verified_at is None
+    else:
+        code = error_code(lambda: auth.accounts.reset_password(raw, "replacement-password"))
+        assert user.auth_epoch == 0
+    assert code == ErrorCode.AUTH_INVALID_TOKEN

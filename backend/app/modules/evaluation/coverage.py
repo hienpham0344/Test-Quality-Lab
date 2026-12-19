@@ -169,7 +169,7 @@ def score_branch_coverage(
     if branches is None:
         return MetricOutcome(MetricName.BRANCH_COVERAGE, MetricState.NOT_APPLICABLE,
                              reason="Coverage was measured without branch tracing")
-    details = {"covered_branches": branches.covered, "total_branches": branches.total,
+    details = {"unit": "percent", "covered_branches": branches.covered, "total_branches": branches.total,
                "missing_arcs": branches.missing_arcs, "partial_lines": branches.partial_lines}
     if branches.total == 0:
         return MetricOutcome(MetricName.BRANCH_COVERAGE, MetricState.NOT_APPLICABLE,

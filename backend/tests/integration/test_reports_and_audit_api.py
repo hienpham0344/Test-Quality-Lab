@@ -306,9 +306,13 @@ class TestReportsAndExportsApi:
         comp_rows = list(csv.DictReader(io.StringIO(comp_csv_res.text)))
         assert required_provenance <= set(comp_rows[0].keys())
         comp_by_strat = {r["strategy"]: r for r in comp_rows}
-        assert comp_by_strat["L1"]["avg_coverage"] == "0.0"
-        assert comp_by_strat["L1"]["avg_mutation_score"] == "N/A"
+        # Single engine: an INCOMPARABLE group withholds every pooled value (never averages across conditions).
         assert comp_by_strat["L1"]["comparability_status"] == "INCOMPARABLE"
+        assert comp_by_strat["L1"]["avg_coverage"] == ""
+        assert comp_by_strat["L1"]["avg_mutation_score"] == ""
+        assert comp_by_strat["L1"]["line_coverage_mean"] == ""
+        assert comp_by_strat["L1"]["line_coverage_valid_samples"] == "1"
+        assert "target_source_sha256" in comp_by_strat["L1"]["comparability_reasons"]
 
         # Delete the divergent and timeout runs -> recomputed summary returns to COMPATIBLE!
         del_incomp = api.client.delete(
@@ -326,6 +330,25 @@ class TestReportsAndExportsApi:
         assert del_caution.status_code == 200
         assert del_caution.json()["total_runs"] == 2
         assert del_caution.json()["comparability"]["status"] == "COMPATIBLE"
+
+        # Same engine for JSON summary rows and CSV: comparable again -> numeric 0.0 preserved, N/A kept distinct.
+        comp_after = {
+            r["strategy"]: r
+            for r in csv.DictReader(
+                io.StringIO(
+                    api.client.get(
+                        f"/api/v1/projects/{project_id}/reports/exports/strategy-comparison.csv",
+                        headers=bearer(owner_tokens),
+                    ).text
+                )
+            )
+        }
+        assert comp_after["L1"]["comparability_status"] == "COMPARABLE"
+        assert comp_after["L1"]["avg_coverage"] == "0.0"
+        assert comp_after["L1"]["avg_mutation_score"] == "N/A"
+        json_rows = {r["strategy"]: r for r in del_caution.json()["strategy_comparison"]}
+        assert json_rows["L1"]["avg_coverage"] == 0.0
+        assert json_rows["L1"]["comparability_status"] == comp_after["L1"]["comparability_status"]
 
     def test_delete_run_removes_safe_artifact_and_blocks_traversal_or_symlink(
         self, api: Api, engine: Engine, tmp_path: Path
@@ -801,6 +824,7 @@ class TestStackedGenerationAndEvaluationAdapter:
                     updated_at=now_dt,
                 )
             )
+            db.flush()
             for m_name, m_state, m_val in (
                 ("syntax_validity", "MEASURED", 100.0),
                 ("line_coverage", "MEASURED", 0.0),
@@ -965,7 +989,7 @@ def test_reports_results_and_csv_model_filter_exact_match_and_run_provenance(
             srun = ExperimentSnapshotRun(
                 id=uuid.uuid4(),
                 snapshot_id=snap.id,
-                ordinal=idx,
+                ordinal=idx + 1,
                 function_name="solve",
                 function_line=1,
                 provider="openai",
@@ -1067,3 +1091,163 @@ def test_reports_results_and_csv_model_filter_exact_match_and_run_provenance(
     assert csv_res.status_code == 200
     csv_rows = list(csv.DictReader(io.StringIO(csv_res.text)))
     assert [row["model"] for row in csv_rows] == ["gpt-4"]
+
+
+
+def test_csv_only_backup_export_verify_and_restore_http_round_trip(
+    api: Api, engine: Engine, tmp_path: Path
+) -> None:
+    """NFR-DAT-001/002: CSV_ONLY snapshot (source_id=None) exports, passes integrity, rejects tamper, and restores."""
+    artifact_dir = tmp_path / "artifacts"
+    artifact_dir.mkdir(parents=True)
+    _override_artifact_dir(artifact_dir)
+
+    tokens = api.register_and_login("csv-only-backup@example.com")
+    project_id = uuid.UUID(
+        api.client.post(
+            "/api/v1/projects",
+            headers=bearer(tokens),
+            json={"name": "CSV Only Backup Project", "description": None},
+        ).json()["id"]
+    )
+
+    ds_res = api.client.post(
+        f"/api/v1/projects/{project_id}/datasets",
+        headers=bearer(tokens),
+        json={
+            "rows": [
+                {
+                    "row_number": 2,
+                    "task_id": "T-1",
+                    "function_name": "cube",
+                    "python_source": "def cube(x: int) -> int:\n    return x * x * x\n",
+                    "input_data": '{"x": 2}',
+                    "expected_output": "8",
+                }
+            ]
+        },
+    )
+    assert ds_res.status_code == 201, ds_res.text
+    dataset_id = uuid.UUID(ds_res.json()["dataset_id"])
+
+    pv_res = api.client.post(
+        f"/api/v1/projects/{project_id}/prompts/L1/versions",
+        headers=bearer(tokens),
+        json={
+            "system_template": None,
+            "user_template": "Write tests for {function_name}:\n{function_code}",
+            "notes": "CSV_ONLY prompt",
+        },
+    )
+    assert pv_res.status_code == 201, pv_res.text
+    assert (
+        api.client.post(
+            f"/api/v1/projects/{project_id}/prompts/L1/versions/1/approve",
+            headers=bearer(tokens),
+        ).status_code
+        == 200
+    )
+
+    with Session(engine) as db:
+        from cryptography.fernet import Fernet
+        from pydantic import SecretStr
+
+        from app.core.security import CredentialVault
+        from app.infrastructure.llm import GenerationParameters, ProviderId
+        from app.modules.ai_config.schemas import ProviderCredentialInput
+        from app.modules.ai_config.service import AIConfigService
+        from app.modules.experiments.schemas import (
+            ExperimentConfigInput,
+            ExperimentCreateInput,
+            ModelTargetInput,
+        )
+        from app.modules.experiments.service import ExperimentService
+        from app.modules.prompts.models import StrategyCode
+
+        owner_uuid = uuid.UUID(
+            str(
+                db.scalar(
+                    text("SELECT owner_id FROM projects WHERE id = :pid"),
+                    {"pid": project_id.hex},
+                )
+            )
+        )
+        vault = CredentialVault(f"k1:{Fernet.generate_key().decode('ascii')}")
+        AIConfigService(db, vault).upsert_credential(
+            owner_uuid,
+            project_id,
+            "groq",
+            ProviderCredentialInput(
+                api_key=SecretStr("gsk_csvOnlySecretKey8888888888"),
+                default_model="llama-3.3-70b-versatile",
+                default_params=GenerationParameters(),
+            ),
+        )
+        exp_svc = ExperimentService(db)
+        exp = exp_svc.create(
+            owner_uuid,
+            project_id,
+            ExperimentCreateInput(
+                name="CSV Only Experiment",
+                description=None,
+                config=ExperimentConfigInput(
+                    source_id=None,
+                    source_revision=None,
+                    dataset_id=dataset_id,
+                    dataset_revision=1,
+                    selected_rows=[2],
+                    function_names=["cube"],
+                    models=[
+                        ModelTargetInput(
+                            provider=ProviderId.GROQ, model="llama-3.3-70b-versatile"
+                        )
+                    ],
+                    strategies=[StrategyCode.L1],
+                    parameters=GenerationParameters(),
+                    repeats=1,
+                ),
+            ),
+        )
+        snap = exp_svc.freeze_snapshot(owner_uuid, project_id, exp.id)
+        assert snap.source_id is None
+        db.commit()
+
+    integ_res = api.client.get(
+        f"/api/v1/projects/{project_id}/audit/integrity",
+        headers=bearer(tokens),
+    )
+    assert integ_res.status_code == 200
+    assert integ_res.json()["ok"] is True, integ_res.json()
+
+    export_res = api.client.post(
+        f"/api/v1/projects/{project_id}/audit/backup-export",
+        headers=bearer(tokens),
+    )
+    assert export_res.status_code == 200, export_res.text
+    bundle = export_res.json()
+    assert "gsk_csvOnlySecretKey8888888888" not in export_res.text
+    assert bundle["snapshots"][0]["source_id"] is None
+
+    tampered = copy.deepcopy(bundle)
+    tampered["snapshots"][0]["snapshot_sha256"] = "0" * 64
+    bad_restore = api.client.post(
+        "/api/v1/audit/backup-restore",
+        headers=bearer(tokens),
+        json=tampered,
+    )
+    assert bad_restore.status_code == 422
+
+    restore_res = api.client.post(
+        "/api/v1/audit/backup-restore",
+        headers=bearer(tokens),
+        json=bundle,
+    )
+    assert restore_res.status_code == 201, restore_res.text
+    restored_id = restore_res.json()["project_id"]
+
+    restored_integ = api.client.get(
+        f"/api/v1/projects/{restored_id}/audit/integrity",
+        headers=bearer(tokens),
+    )
+    assert restored_integ.status_code == 200
+    assert restored_integ.json()["ok"] is True, restored_integ.json()

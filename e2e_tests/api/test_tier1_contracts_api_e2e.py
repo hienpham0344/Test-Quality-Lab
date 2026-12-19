@@ -240,36 +240,44 @@ def test_fe06_execution_scoped_evaluate_and_get_with_metric_states(
     run = runs[0]
     exec1 = client.trigger_execution_and_wait(project_id, generation_run_id=run["id"])
 
+    # Public HTTP anti-spoofing rejects client-supplied coverage_trace with 422 INPUT_INVALID
+    spoof_resp = client.request(
+        "POST",
+        f"/api/v1/projects/{project_id}/evaluations/runs/{run['id']}/evaluate",
+        json={"execution_id": exec1["id"], "coverage_trace": {"covered_lines": 0, "total_lines": 2}},
+        expected_status=422,
+    )
+    assert spoof_resp.json()["detail"]["code"] == "INPUT_INVALID"
+
     eval_out = client.evaluate_run(
         project_id,
         run["id"],
-        payload={
-            "execution_id": exec1["id"],
-            "coverage_trace": {
-                "covered_lines": 0,
-                "total_lines": 2,
-                "covered_ranges": [],
-                "missed_ranges": ["1-2"],
-                "runner_status": "COMPLETED",
-                "verified": True,
-            },
-        },
+        payload={"execution_id": exec1["id"]},
     )
     assert eval_out["execution_id"] == exec1["id"]
     assert eval_out["evaluation_scope"] == "execution"
+
+    # Submit TRIVIAL rubric reviews across extracted assertions -> numeric 0.0 assertion_quality
+    assertion_ids = [a["id"] for a in eval_out["assertion_details"]["assertions"]]
+    client.upsert_assertion_reviews(
+        project_id,
+        run["id"],
+        [{"assertion_id": aid, "rubric_label": "TRIVIAL"} for aid in assertion_ids],
+    )
+    client.evaluate_run(project_id, run["id"], payload={"execution_id": exec1["id"]})
 
     fetched = client.get_run_evaluation(project_id, run["id"], execution_id=exec1["id"])
     assert fetched["execution_id"] == exec1["id"]
     assert fetched["evaluation_scope"] == "execution"
 
     by_metric = {rec["metric_name"]: rec for rec in fetched["metric_records"]}
+    assert by_metric["structural_validity"]["state"] == "MEASURED"
     assert by_metric["syntax_validity"]["state"] == "MEASURED"
     assert by_metric["syntax_validity"]["numeric_value"] == 100.0
     assert by_metric["assertion_quality"]["state"] == "MEASURED"
-    assert by_metric["assertion_quality"]["numeric_value"] is not None
-    assert by_metric["line_coverage"]["state"] == "MEASURED"
-    assert by_metric["line_coverage"]["numeric_value"] == 0.0
-    assert by_metric["line_coverage"]["numeric_value"] is not None
+    assert by_metric["assertion_quality"]["numeric_value"] == 0.0
+    assert by_metric["line_coverage"]["state"] == "N/A"
+    assert by_metric["line_coverage"]["numeric_value"] is None
     assert by_metric["mutation_score"]["state"] == "N/A"
     assert by_metric["mutation_score"]["numeric_value"] is None
     assert by_metric["syntax_validity"]["provenance"]["inputs"]["execution_id"] == exec1["id"]
@@ -385,9 +393,10 @@ def test_fe02_strategy_summary_comparable_multi_strategy_single_snapshot(
         assert set(group["strategies_with_valid_samples"]) == {"L1", "L2"}
         for row in group["strategies"]:
             cells = {c["metric"]: c for c in row["metrics"]}
+            assert cells["structural_validity"]["mean"] == 100.0
             assert cells["syntax_validity"]["mean"] == 100.0
             assert cells["syntax_validity"]["pooled_value"] is not None
-            assert cells["assertion_quality"]["mean"] is not None
+            assert cells["assertion_quality"]["mean"] is None
 
 
 @pytest.mark.tier1

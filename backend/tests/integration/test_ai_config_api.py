@@ -138,3 +138,19 @@ def test_other_user_cannot_read_modify_or_delete_project_credentials(harness) ->
         == 404
     )
     assert client.delete(f"/api/v1/projects/{project_id}/ai-configs/gemini").status_code == 404
+
+
+
+def test_replacement_preserves_id_and_created_at_and_rejects_bad_headers(harness):
+    client, _, project_id, *_ = harness
+    endpoint = f"/api/v1/projects/{project_id}/ai-configs/groq"
+    first = client.put(endpoint, json={"api_key":uuid.uuid4().hex,"default_model":"test-a"})
+    second = client.put(endpoint, json={"api_key":uuid.uuid4().hex,"default_model":"test-b"})
+    assert first.status_code == second.status_code == 200
+    old, new = first.json(), second.json()
+    assert old["id"] == new["id"] and old["created_at"] == new["created_at"]
+    assert new["default_model"] == "test-b" and new["updated_at"] > old["updated_at"]
+    invalid = uuid.uuid4().hex + "\r\nHeader: invalid"
+    rejected = client.put(endpoint, json={"api_key":invalid,"default_model":"test-c"})
+    assert rejected.status_code == 422 and invalid[:32] not in rejected.text
+    assert client.get(f"/api/v1/projects/{project_id}/ai-configs").json() == [new]

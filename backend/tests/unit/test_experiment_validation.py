@@ -112,3 +112,34 @@ def test_extract_ast_function_map_supports_async_and_wraps_syntax_errors() -> No
     with pytest.raises(AppError) as bad_syntax:
         extract_ast_function_map("def broken(:\n    pass")
     assert bad_syntax.value.code == ErrorCode.INPUT_INVALID
+
+
+
+@pytest.mark.parametrize("code,digest_matches",[
+    ("",True),("def add(x): return x",False),("def invalid(:",True),
+    ("import os\ndef add(x): return x",True),("def different(x): return x",True),
+])
+def test_csv_only_rechecks_source_policy_hash_and_ast(code,digest_matches):
+    import hashlib
+
+    from app.modules.datasets.models import DatasetVersion
+    from app.modules.experiments.validation import resolve_selected_rows
+
+    cfg = ExperimentConfigInput(dataset_id=uuid.uuid4(),dataset_revision=1,function_names=["add"],
+        models=[ModelTargetInput(provider=ProviderId.GROQ,model="model")],strategies=[StrategyCode.L1])
+    digest = hashlib.sha256(code.encode()).hexdigest() if digest_matches else "0"*64
+    dataset = DatasetVersion(dataset_id=cfg.dataset_id,revision=1,selected_rows=[2],
+        input_rows=[{"row_number":2,"function_name":"add","python_source":code}],
+        rows=[{"row_number":2,"source_sha256":digest,"status":"valid"}])
+    with pytest.raises(AppError) as rejected:
+        resolve_selected_rows(cfg,dataset,None)
+    assert rejected.value.code == ErrorCode.INPUT_INVALID
+
+
+def test_csv_target_limit_independent_of_name_count():
+    cfg = ExperimentConfigInput(dataset_id=uuid.uuid4(),dataset_revision=1,function_names=["add"],
+        models=[ModelTargetInput(provider=ProviderId.GROQ,model="model")],strategies=[StrategyCode.L1])
+    assert normalize_experiment_config(cfg,available_functions={"add":1},target_count=500).run_count == 500
+    with pytest.raises(AppError) as rejected:
+        normalize_experiment_config(cfg,available_functions={"add":1},target_count=501)
+    assert rejected.value.code == ErrorCode.INPUT_INVALID

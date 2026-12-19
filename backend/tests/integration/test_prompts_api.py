@@ -253,6 +253,7 @@ def test_prompt_readiness_and_atomic_bundle_finalization_tbd04_compliant(prompt_
     assert r0.status_code == 200
     assert r0.json() == {
         "project_id": str(project_id),
+        "tbd04_official_approved": False,
         "all_approved": False,
         "approved_strategies": [],
         "missing_strategies": ["L1", "L2", "L3", "L4", "L5"],
@@ -329,6 +330,7 @@ def test_prompt_readiness_and_atomic_bundle_finalization_tbd04_compliant(prompt_
     assert r_ready.status_code == 200
     assert r_ready.json() == {
         "project_id": str(project_id),
+        "tbd04_official_approved": False,
         "all_approved": True,
         "approved_strategies": ["L1", "L2", "L3", "L4", "L5"],
         "missing_strategies": [],
@@ -337,3 +339,83 @@ def test_prompt_readiness_and_atomic_bundle_finalization_tbd04_compliant(prompt_
     with Session(engine) as db:
         actions = list(db.scalars(select(AuditEvent.action).where(AuditEvent.user_id == owner_id)))
         assert "prompt_bundle.finalized" in actions
+
+
+@pytest.mark.parametrize("field", ["system_template", "user_template"])
+def test_secrets_rejected_before_draft_or_bundle_write(prompt_api, field):
+    client, engine, project_id, *_ = prompt_api
+    base = f"/api/v1/projects/{project_id}/prompts"
+    value = {"system_template": "Bearer ", "user_template": "gsk_"}[field] + uuid.uuid4().hex
+    payload = {"user_template": "{function_code}", field: value}
+    draft = client.post(f"{base}/L1/versions", json=payload)
+    items = _valid_bundle_items()
+    items[-1][field] = value
+    bundle = client.post(f"{base}/bundles/finalize", json={"strategies": items})
+    for response in (draft, bundle):
+        assert response.status_code == 422
+        assert response.json()["detail"]["fields"][field] == "PROMPT_SECRET_DETECTED"
+        assert value not in response.text
+    with Session(engine) as db:
+        assert db.scalar(select(PromptVersion)) is None
+        assert db.scalar(select(PromptTemplate)) is None
+
+    # Reviewer notes scrub secrets before persisting rather than leaking raw tokens.
+    note_secret = "sk-" + uuid.uuid4().hex
+    noted = client.post(
+        f"{base}/L1/versions",
+        json={"user_template": "{function_code}", "notes": f"Note {note_secret}"},
+    )
+    assert noted.status_code == 201
+    assert note_secret not in noted.text
+    assert "[REDACTED]" in noted.json()["notes"]
+
+
+def test_custom_protocol_defaults_mismatch_and_preview_secret(prompt_api):
+    client, _, project_id, *_ = prompt_api
+    base = f"/api/v1/projects/{project_id}/prompts"
+    draft = {"user_template": "{function_code}"}
+    invalid = client.post(f"{base}/L1/versions", json={**draft, "schema_version":"custom/v2"})
+    assert invalid.status_code == 422
+    assert "output_schema" in invalid.json()["detail"]["fields"]
+    items = _valid_bundle_items()
+    custom = {"type": "object", "properties": {"custom": {"type": "string"}}}
+    items[-1]["output_schema"] = custom
+    assert client.post(f"{base}/bundles/finalize", json={"strategies": items}).status_code == 422
+    assert client.get(f"{base}/L1/versions").json() == []
+    for number, schema in enumerate((None, custom), 1):
+        result = client.post(f"{base}/L1/versions", json={**draft,"output_schema":schema})
+        assert result.status_code == 201
+        body = result.json()
+        assert body["origin"] == "USER_CUSTOM" and body["tbd04_official_approved"] is False
+        assert body["schema_version"] == "pytest-module/v1"
+        if schema is None:
+            assert body["output_schema"]["required"] == ["test_module"]
+        else:
+            assert body["output_schema"] == schema
+        assert client.post(f"{base}/L1/versions/{number}/approve").status_code == 200
+    assert client.post(f"{base}/L1/versions/1/approve").status_code == 200
+    preview = client.post(f"{base}/L1/render", json={"context":{"function_code":"api_key=" + uuid.uuid4().hex}})
+    assert preview.status_code == 422
+    assert preview.json()["detail"]["fields"]["user_template"] == "PROMPT_SECRET_DETECTED"
+
+
+
+def test_legacy_and_malformed_protocol_cannot_be_approved_or_ready(prompt_api):
+    from sqlalchemy import update
+
+    client, engine, project_id, *_ = prompt_api
+    base = f"/api/v1/projects/{project_id}/prompts"
+    versions = f"{base}/L1/versions"
+    assert client.post(versions,json={"user_template":"{function_name}"}).status_code == 201
+    with Session(engine) as db:
+        db.execute(update(PromptVersion).values(origin="LEGACY_UNKNOWN"))
+        db.commit()
+    assert client.post(f"{versions}/1/approve").status_code == 409
+    assert client.post(f"{base}/bundles/finalize",json={"strategies":_valid_bundle_items()}).status_code == 200
+    with Session(engine) as db:
+        db.execute(update(PromptVersion).where(PromptVersion.strategy=="L1").values(output_schema={}))
+        db.commit()
+    state = client.get(f"{base}/readiness").json()
+    assert not state["all_approved"] and state["missing_strategies"] == ["L1"]
+    assert client.get(base).json()[0]["approved_version"] is None
+    assert client.post(f"{versions}/2/approve").status_code == 409

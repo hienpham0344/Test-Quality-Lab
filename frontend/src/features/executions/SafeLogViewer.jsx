@@ -96,26 +96,26 @@ export function SafeLogViewer({
   return (
     <div className="space-y-3">
       {/* Header and Safety Notice */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 tabular-nums">
         <div className="flex items-center gap-2">
-          <Terminal size={15} className="text-indigo-400 shrink-0" />
-          <h4 className="text-xs font-semibold text-slate-200 uppercase tracking-wider">
+          <Terminal size={15} className="text-zinc-300 shrink-0" />
+          <h4 className="text-xs font-semibold text-zinc-200 uppercase tracking-wider">
             {title} ({filtered.length} of {parsedLogs.length})
           </h4>
         </div>
 
         {/* Security badge */}
-        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-slate-950 border border-indigo-900/60 text-[11px] text-indigo-300 font-medium">
-          <ShieldCheck size={12} className="text-indigo-400 shrink-0" />
+        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-carbon-900 border border-carbon-700 text-[11px] text-zinc-300 font-medium">
+          <ShieldCheck size={12} className="text-emerald-400 shrink-0" />
           <span>Sanitized Output • Untrusted Execution Disabled</span>
         </div>
       </div>
 
       {/* Case filter notification if active */}
       {activeCaseFilter && (
-        <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-indigo-950/40 border border-indigo-800/60 text-xs text-indigo-200">
+        <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-carbon-900 border border-carbon-600 text-xs text-zinc-200">
           <div className="flex items-center gap-2">
-            <Filter size={13} className="text-indigo-400 shrink-0" />
+            <Filter size={13} className="text-sky-400 shrink-0" />
             <span>
               Filtered for test case: <strong className="font-mono text-white">{activeCaseFilter}</strong>
             </span>
@@ -124,7 +124,7 @@ export function SafeLogViewer({
             <button
               type="button"
               onClick={onClearCaseFilter}
-              className="inline-flex items-center gap-1 text-[11px] text-indigo-300 hover:text-white transition"
+              className="inline-flex items-center gap-1 text-[11px] text-zinc-300 hover:text-white transition"
             >
               <X size={12} />
               <span>Clear filter</span>
@@ -134,16 +134,16 @@ export function SafeLogViewer({
       )}
 
       {/* Toolbar: Stream tabs + Search + Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 p-2 rounded-lg bg-slate-950/70 border border-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 p-2 rounded-lg bg-carbon-900 border border-carbon-700">
         {/* Stream Filter Pills */}
-        <div className="flex items-center gap-1 text-xs">
+        <div className="flex items-center gap-1 text-xs tabular-nums">
           <button
             type="button"
             onClick={() => setStreamFilter('all')}
             className={`px-2.5 py-1 rounded font-medium transition cursor-pointer ${
               streamFilter === 'all'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-400 hover:text-white hover:bg-slate-800'
+                ? 'bg-zinc-100 text-zinc-950'
+                : 'text-zinc-400 hover:text-white hover:bg-carbon-800'
             }`}
           >
             All ({counts.all})
@@ -193,7 +193,7 @@ export function SafeLogViewer({
               placeholder="Search logs..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-40 sm:w-48 pl-8 pr-6 py-1 bg-slate-900 border border-slate-700 rounded text-xs text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+              className="w-40 sm:w-48 pl-8 pr-6 py-1 bg-carbon-950 border border-carbon-600 rounded text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-zinc-400"
             />
             {searchQuery && (
               <button
@@ -213,8 +213,8 @@ export function SafeLogViewer({
             onClick={() => setShowExplanations(!showExplanations)}
             className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-medium transition cursor-pointer ${
               showExplanations
-                ? 'bg-indigo-950/70 border-indigo-700 text-indigo-200'
-                : 'bg-slate-900 border-slate-700 text-slate-400 hover:text-white'
+                ? 'bg-carbon-800 border-carbon-600 text-zinc-100'
+                : 'bg-carbon-950 border-carbon-700 text-zinc-400 hover:text-white'
             }`}
             title="Toggle diagnostic explanations for error and event logs"
           >
@@ -267,7 +267,7 @@ export function SafeLogViewer({
       <div
         tabIndex={0}
         aria-label="Sandbox Execution Logs Viewer"
-        className="rounded-lg border border-slate-800 bg-slate-950 max-h-72 overflow-y-auto font-mono text-xs focus:outline-none focus:ring-1 focus:ring-indigo-500 shadow-inner"
+        className="rounded-lg border border-carbon-700 bg-carbon-950 max-h-72 overflow-y-auto font-mono text-xs focus:outline-none focus:ring-1 focus:ring-zinc-400 shadow-inner"
       >
         {filtered.length === 0 ? (
           <div className="p-6 text-center text-slate-500 text-xs italic">
@@ -292,9 +292,9 @@ export function SafeLogViewer({
                 textColor = 'text-rose-300'
                 streamBadgeBg = 'bg-rose-900/60 text-rose-300 border border-rose-800/80'
               } else if (isSecurity) {
-                lineBg = 'bg-indigo-950/20 hover:bg-indigo-950/30'
-                textColor = 'text-indigo-300'
-                streamBadgeBg = 'bg-indigo-900/60 text-indigo-300 border border-indigo-800/80'
+                lineBg = 'bg-sky-950/20 hover:bg-sky-950/30'
+                textColor = 'text-sky-200'
+                streamBadgeBg = 'bg-sky-950 text-sky-200 border border-sky-800'
               } else if (isWarning) {
                 lineBg = 'bg-amber-950/20 hover:bg-amber-950/30'
                 textColor = 'text-amber-300'
@@ -333,7 +333,7 @@ export function SafeLogViewer({
                       <button
                         type="button"
                         onClick={() => toggleLineExplanation(item.id)}
-                        className="inline-flex items-center gap-0.5 text-[10px] text-indigo-400 hover:text-indigo-200 transition shrink-0 ml-1 underline cursor-pointer"
+                        className="inline-flex items-center gap-0.5 text-[10px] text-zinc-300 hover:text-white transition shrink-0 ml-1 underline cursor-pointer"
                       >
                         <span>Explain</span>
                         {isExpanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
@@ -343,17 +343,17 @@ export function SafeLogViewer({
 
                   {/* Diagnostic Explanation Callout */}
                   {hasExplanation && isExpanded && (
-                    <div className="mt-1.5 ml-8 mr-2 p-2 rounded border bg-slate-900/90 border-slate-700/80 text-[11px] font-sans space-y-1">
-                      <div className="flex items-center gap-1.5 font-semibold text-slate-200">
-                        <Info size={12} className="text-indigo-400 shrink-0" />
+                    <div className="mt-1.5 ml-8 mr-2 p-2 rounded border bg-carbon-900 border-carbon-700 text-[11px] font-sans space-y-1">
+                      <div className="flex items-center gap-1.5 font-semibold text-zinc-200">
+                        <Info size={12} className="text-sky-400 shrink-0" />
                         <span>{item.explanation.headline}</span>
                       </div>
-                      <p className="text-slate-300 leading-snug">
+                      <p className="text-zinc-300 leading-snug">
                         {item.explanation.description}
                       </p>
                       {item.explanation.recommendation && (
-                        <p className="text-indigo-300/90 text-[10px]">
-                          <strong className="font-medium text-indigo-200">Action: </strong>
+                        <p className="text-zinc-300 text-[10px]">
+                          <strong className="font-medium text-zinc-100">Action: </strong>
                           {item.explanation.recommendation}
                         </p>
                       )}

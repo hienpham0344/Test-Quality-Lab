@@ -36,37 +36,37 @@ export function ProjectCreateModal({ duplicate, onClose, onCreate, isCreating, e
 
   return (
     <Modal labelledBy="modal-title" onClose={onClose} dismissible={!isCreating}
-      initialFocusRef={nameInputRef} className="max-w-lg border-slate-700">
-      <div className="space-y-6 p-6 md:p-8">
-        <div className="flex items-center justify-between border-b border-slate-800 pb-4">
-          <h2 id="modal-title" className="text-xl font-bold text-white tracking-tight">
+      initialFocusRef={nameInputRef} className="max-w-lg border-carbon-700 bg-carbon-850">
+      <div className="space-y-5 p-5">
+        <div className="flex items-center justify-between border-b border-carbon-700 pb-3">
+          <h2 id="modal-title" className="text-lg font-semibold tracking-tight text-zinc-100">
             {duplicate ? 'Duplicate project' : 'Create new project'}
           </h2>
           <button
             type="button"
             onClick={onClose}
             disabled={isCreating}
-            className="text-slate-400 hover:text-white min-h-8 min-w-8 inline-flex items-center justify-center rounded-lg hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-300"
+            className="inline-flex min-h-8 min-w-8 items-center justify-center rounded-md text-zinc-400 hover:bg-carbon-800 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]"
             aria-label="Close dialog"
           >
             <X size={16} aria-hidden="true" className="shrink-0" />
           </button>
         </div>
 
-        {duplicate && <p className="text-sm text-slate-300">Copy the project name and description into a new project.</p>}
+        {duplicate && <p className="text-sm text-zinc-300">Copy the project name and description into a new project.</p>}
         {error?.message && (
-          <p role="alert" className="rounded-lg border border-rose-800/80 bg-rose-950/50 p-3 text-sm text-rose-300">
+          <p role="alert" className="rounded-lg border border-red-800 bg-red-950/60 p-3 text-sm text-red-200">
             {error.message}
           </p>
         )}
 
         <form noValidate onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
-            <div className="flex justify-between items-center">
-              <label htmlFor="project-create-name" className="text-sm font-medium text-slate-200">
-                Project name <span className="text-rose-400">*</span>
+            <div className="flex items-center justify-between">
+              <label htmlFor="project-create-name" className="text-sm font-medium text-zinc-200">
+                Project name <span className="text-red-400">*</span>
               </label>
-              <span id="project-name-count" className="text-xs text-slate-400">
+              <span id="project-name-count" className="font-mono text-xs tabular-nums text-zinc-400">
                 {nameLength} / 120
               </span>
             </div>
@@ -86,19 +86,19 @@ export function ProjectCreateModal({ duplicate, onClose, onCreate, isCreating, e
                 setTouched(true)
                 setEditedFields((fields) => ({ ...fields, name: true }))
               }}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              className="w-full rounded-lg border border-carbon-600 bg-carbon-900 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:border-zinc-300 focus:outline-none"
             />
             {nameError && (
-              <p id="project-name-error" role="alert" className="text-xs text-rose-400">{nameError}</p>
+              <p id="project-name-error" role="alert" className="text-xs text-red-300">{nameError}</p>
             )}
           </div>
 
           <div className="space-y-1.5">
-            <div className="flex justify-between items-center">
-              <label htmlFor="project-create-description" className="text-sm font-medium text-slate-200">
-                Description <span className="text-xs text-slate-400">(optional)</span>
+            <div className="flex items-center justify-between">
+              <label htmlFor="project-create-description" className="text-sm font-medium text-zinc-200">
+                Description <span className="text-xs text-zinc-400">(optional)</span>
               </label>
-              <span className="text-xs text-slate-400">
+              <span className="font-mono text-xs tabular-nums text-zinc-400">
                 {descriptionLength} / 2000
               </span>
             </div>
@@ -109,25 +109,25 @@ export function ProjectCreateModal({ duplicate, onClose, onCreate, isCreating, e
               readOnly={isCreating}
               aria-invalid={Boolean(descriptionError)}
               aria-describedby={descriptionError ? 'project-description-error' : undefined}
-              placeholder="Describe the scope, datasets, or evaluation objectives..."
+              placeholder="Scope, target modules, or evaluation criteria..."
               value={description}
               onChange={(e) => {
                 setDescription(e.target.value)
                 setEditedFields((fields) => ({ ...fields, description: true }))
               }}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              className="w-full rounded-lg border border-carbon-600 bg-carbon-900 px-3 py-2 text-sm text-zinc-100 placeholder-zinc-500 focus:border-zinc-300 focus:outline-none"
             />
             {descriptionError && (
-              <p id="project-description-error" role="alert" className="text-xs text-rose-400">{descriptionError}</p>
+              <p id="project-description-error" role="alert" className="text-xs text-red-300">{descriptionError}</p>
             )}
           </div>
 
-          <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-800">
+          <div className="flex items-center justify-end gap-2.5 border-t border-carbon-700 pt-4">
             <button
               type="button"
               onClick={onClose}
               disabled={isCreating}
-              className="inline-flex min-h-11 rounded-lg border border-slate-600 px-4 text-sm font-medium text-slate-300 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-50 items-center gap-2"
+              className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-carbon-600 bg-carbon-900 px-4 text-sm font-medium text-zinc-200 hover:bg-carbon-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7] disabled:opacity-50"
             >
               <ArrowLeft size={16} aria-hidden="true" className="shrink-0" />
               Cancel
@@ -135,7 +135,7 @@ export function ProjectCreateModal({ duplicate, onClose, onCreate, isCreating, e
             <button
               type="submit"
               disabled={!isValid || isCreating}
-              className="inline-flex min-h-11 rounded-lg bg-indigo-600 px-5 text-sm font-medium text-white hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-50 items-center gap-2"
+              className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-zinc-100 px-4 text-sm font-medium text-zinc-950 hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7] disabled:opacity-50"
             >
               <Plus size={16} aria-hidden="true" className="shrink-0" />
               {isCreating ? 'Creating…' : duplicate ? 'Create copy' : 'Create project'}

@@ -60,7 +60,7 @@ describe('Python source (#27)', () => {
     const code = 'def greet():\n    return "<tag>" # comment'
     await act(async () => typeInto(editor, code))
     const preview = container.querySelector('pre[aria-hidden="true"]')
-    expect(preview.querySelector('.text-violet-300').textContent).toBe('def')
+    expect(preview.querySelector('.text-sky-300').textContent).toBe('def')
     expect(preview.querySelector('.text-emerald-300').textContent).toBe('"<tag>"')
     expect(preview.querySelector('tag')).toBeNull()
     expect(editor.value).toBe(code)
@@ -86,6 +86,82 @@ describe('Python source (#27)', () => {
     expect(url).toContain('/projects/project-1/sources')
     expect(container.textContent).toContain('Untitled source source-1')
     expect(container.querySelector('[aria-label="Detected functions"]').textContent).toContain('addLine 1')
+  })
+
+  it('renders the server AST signature for detected functions (M10)', async () => {
+    fetchMock.mockImplementation(async (_url, options) => ({
+      ok: true,
+      json: async () => options.method === 'POST'
+        ? { source_id: 'source-sig', revision: 1, functions: [{ name: 'add', line: 3, signature: 'add(a: int, b: int = 0) -> int' }] } : [],
+    }))
+    await renderScreen('sources/new')
+    await act(async () => typeInto(container.querySelector('#python-code'), 'def add(a: int, b: int = 0) -> int: return a + b'))
+    await act(async () => container.querySelector('form').requestSubmit())
+    const detected = container.querySelector('[aria-label="Detected functions"]')
+    expect(detected.querySelector('code').textContent).toBe('add(a: int, b: int = 0) -> int')
+    expect(detected.textContent).toContain('Line 3')
+    expect(detected.textContent).toContain('1 / 500')
+  })
+
+  it('saves a new revision of an existing source and browses immutable revisions (M11)', async () => {
+    const posts = []
+    fetchMock.mockImplementation(async (url, options) => {
+      const method = options?.method ?? 'GET'
+      if (url.endsWith('/sources') && method === 'GET') {
+        return { ok: true, json: async () => [{ id: 's-1', filename: 'calc.py', current_revision: 2 }] }
+      }
+      if (url.endsWith('/sources/s-1/versions') && method === 'POST') {
+        posts.push(JSON.parse(options.body))
+        return { ok: true, json: async () => ({ source_id: 's-1', revision: 3, sha256: 'c'.repeat(64), functions: [{ name: 'mul', line: 1, signature: 'mul(a, b)' }] }) }
+      }
+      if (url.endsWith('/sources/s-1/versions') && method === 'GET') {
+        return { ok: true, json: async () => [{ revision: 1, sha256: 'a'.repeat(64) }, { revision: 2, sha256: 'b'.repeat(64) }] }
+      }
+      if (url.endsWith('/sources/s-1/versions/2')) {
+        return { ok: true, json: async () => ({ revision: 2, sha256: 'b'.repeat(64), code: 'def add(a, b): return a + b', functions: [{ name: 'add', line: 1, signature: 'add(a, b)' }] }) }
+      }
+      if (url.endsWith('/sources/s-1/versions/1')) {
+        return { ok: true, json: async () => ({ revision: 1, sha256: 'a'.repeat(64), code: 'def old(): pass', functions: [{ name: 'old', line: 1, signature: 'old()' }] }) }
+      }
+      return { ok: true, json: async () => [] }
+    })
+    await renderScreen('sources/new')
+    const fileBtn = await vi.waitFor(() => {
+      const btn = [...container.querySelectorAll('button')].find((b) => b.textContent.includes('calc.py'))
+      expect(btn).toBeDefined()
+      return btn
+    })
+    await act(async () => fileBtn.click())
+    await vi.waitFor(() => expect(container.querySelector('#python-code').value).toBe('def add(a, b): return a + b'))
+    const save = container.querySelector('[data-tour="sources-save"]')
+    expect(save.textContent).toContain('Save new revision')
+    expect(save.disabled).toBe(true)
+    expect(container.textContent).toContain('SHA-256: bbbbbbbbbbbb')
+
+    const selector = container.querySelector('select[aria-label="Source revision"]')
+    expect([...selector.options].map((option) => option.value)).toEqual(['2', '1'])
+    await act(async () => {
+      selector.value = '1'
+      selector.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await vi.waitFor(() => expect(container.querySelector('#python-code').value).toBe('def old(): pass'))
+    expect(container.querySelector('#python-code').readOnly).toBe(true)
+    expect(container.querySelector('[data-tour="sources-save"]')).toBeNull()
+    expect(container.textContent).toContain('Rev. 1 · Read-only')
+
+    await act(async () => {
+      const latest = container.querySelector('select[aria-label="Source revision"]')
+      latest.value = '2'
+      latest.dispatchEvent(new Event('change', { bubbles: true }))
+    })
+    await vi.waitFor(() => expect(container.querySelector('#python-code').readOnly).toBe(false))
+    await act(async () => typeInto(container.querySelector('#python-code'), 'def mul(a, b): return a * b'))
+    await act(async () => container.querySelector('form').requestSubmit())
+    expect(posts).toEqual([{ code: 'def mul(a, b): return a * b' }])
+    await vi.waitFor(() => expect(container.textContent).toContain('Revision 3 saved.'))
+    expect(container.querySelector('[aria-label="Detected functions"] code').textContent).toBe('mul(a, b)')
+    expect([...container.querySelector('select[aria-label="Source revision"]').options].map((option) => option.value)).toEqual(['3', '2', '1'])
+    expect(container.querySelector('[aria-label="Uploaded files"]').textContent).toContain('Rev. 3')
   })
 
   it('saves multiple Python files and retries only the failed file', async () => {
@@ -124,7 +200,7 @@ describe('Python source (#27)', () => {
     await act(async () => typeInto(container.querySelector('#python-code'), 'def broken('))
     await act(async () => container.querySelector('form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
     await vi.waitFor(() => expect(container.querySelector('[role=alert]')?.textContent).toContain('Syntax error'))
-    expect(container.querySelector('.bg-rose-950.text-rose-200')?.textContent).toBe('1')
+    expect(container.querySelector('.bg-red-950.text-red-200')?.textContent).toBe('1')
   })
 
   it('refreshes 401 on listPythonSources and calls onExpire(refreshed) if retry still returns 401', async () => {

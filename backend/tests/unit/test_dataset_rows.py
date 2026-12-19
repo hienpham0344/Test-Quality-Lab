@@ -6,6 +6,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from starlette.responses import JSONResponse
 
+from app.core.exceptions import AppError, ErrorCode
 from app.infrastructure.database.base import Base
 from app.modules.auth.models import User
 from app.modules.datasets.constants import MAX_JSON_NESTING_DEPTH
@@ -439,3 +440,35 @@ def test_dataset_service_create_handles_max_depth_and_rejects_cyclic_or_overdeep
             )
         assert len(datasets.db.scalars(select(Dataset)).all()) == before_ds
         assert len(datasets.db.scalars(select(DatasetVersion)).all()) == before_dv
+
+
+def test_unsafe_embedded_python_preserves_valid_neighbors():
+    rows = validate_rows([
+        {"row_number": 2, "function_name": "bad", "python_source": "def bad(x=open): pass"},
+        {"row_number": 3, "function_name": "ok", "python_source": "def ok(): return 0"},
+        {"row_number": 4, "function_name": "bad", "python_source": "def bad(a, a): pass"},
+    ])
+    assert [row["status"] for row in rows] == ["invalid", "valid", "invalid"]
+    assert "Unsupported" in rows[0]["reasons"][0]
+    assert "syntax" in rows[2]["reasons"][0]
+
+
+def test_dataset_immutability_and_project_cascade_with_linked_source(auth, db):
+    owner = auth.register()
+    project = ProjectService(db).create(owner.id, "Cascade", None)
+    source = SourceService(db).create(owner.id, project.id, b"def f(): pass")
+    service = DatasetService(db)
+    initial = service.import_csv(owner.id, project.id, b"name\nf\n", {"function_name": "name"})
+    version = service.link_reference(owner.id, project.id, initial.dataset_id, source.source_id, 1)
+    version_id, dataset_id = version.id, version.dataset_id
+    version.delimiter = ";"
+    with pytest.raises(AppError) as error:
+        db.flush()
+    assert error.value.code == ErrorCode.SNAPSHOT_IMMUTABLE
+    db.rollback()
+    db.delete(project)
+    db.commit()
+    db.expunge_all()
+    assert db.get(DatasetVersion, version_id) is None
+    assert db.get(Dataset, dataset_id) is None
+    assert db.scalar(select(DatasetVersion)) is None

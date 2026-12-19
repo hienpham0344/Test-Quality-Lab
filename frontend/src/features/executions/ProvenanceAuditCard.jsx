@@ -46,83 +46,83 @@ export function ProvenanceAuditCard({ execution }) {
   return (
     <div
       data-testid="provenance-audit-card"
-      className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 shadow-sm space-y-4"
+      className="rounded-lg border border-carbon-700 bg-carbon-850 p-5 space-y-4"
     >
-      <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
+      <div className="flex items-center justify-between border-b border-carbon-700 pb-3">
         <div className="flex items-center gap-2">
           <ShieldCheck size={18} className="text-emerald-400" aria-hidden="true" />
-          <h4 className="text-sm font-semibold text-white tracking-tight">
-            Source provenance & metric integrity
+          <h4 className="text-sm font-semibold text-zinc-100 tracking-tight">
+            Source provenance &amp; metric integrity
           </h4>
         </div>
         <span
           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium border font-mono ${
             complete
               ? 'bg-emerald-950/60 text-emerald-300 border-emerald-800/80'
-              : 'bg-slate-800 text-slate-300 border-slate-700'
+              : 'bg-carbon-800 text-zinc-300 border-carbon-600'
           }`}
         >
           {complete ? 'Hashes reported by the server' : 'Provenance incomplete'}
         </span>
       </div>
 
-      <p className="text-xs text-slate-300 leading-relaxed">
+      <p className="text-xs text-zinc-300 leading-relaxed">
         Only values recorded with this run are shown. Missing values are marked &quot;{NOT_REPORTED}&quot; and are never
         replaced with example data.
       </p>
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-        <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5 space-y-2">
-          <div className="flex items-center gap-1.5 font-semibold text-white">
-            <FileCode size={14} className="text-cyan-400" aria-hidden="true" />
+        <div className="rounded-lg border border-carbon-700 bg-carbon-900 p-3.5 space-y-2">
+          <div className="flex items-center gap-1.5 font-semibold text-zinc-100">
+            <FileCode size={14} className="text-sky-400" aria-hidden="true" />
             <span>Target Source Artifact</span>
           </div>
           <div className="space-y-1 font-mono text-[11px]">
-            <p className="text-slate-300">
-              <span className="text-slate-500">File: </span>
+            <p className="text-zinc-300">
+              <span className="text-zinc-500">File: </span>
               <ReportedValue value={sourceName} />
             </p>
-            <p className="text-slate-400 truncate" title={sourceHash ?? NOT_REPORTED}>
-              <span className="text-slate-500">SHA-256: </span>
-              <ReportedValue value={sourceHash} className="text-cyan-300/90" />
+            <p className="text-zinc-400 truncate" title={sourceHash ?? NOT_REPORTED}>
+              <span className="text-zinc-500">SHA-256: </span>
+              <ReportedValue value={sourceHash} className="text-zinc-200" />
             </p>
           </div>
         </div>
 
-        <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3.5 space-y-2">
-          <div className="flex items-center gap-1.5 font-semibold text-white">
-            <Database size={14} className="text-indigo-400" aria-hidden="true" />
+        <div className="rounded-lg border border-carbon-700 bg-carbon-900 p-3.5 space-y-2">
+          <div className="flex items-center gap-1.5 font-semibold text-zinc-100">
+            <Database size={14} className="text-zinc-300" aria-hidden="true" />
             <span>Dataset Snapshot</span>
           </div>
           <div className="space-y-1 font-mono text-[11px]">
-            <p className="text-slate-300">
-              <span className="text-slate-500">Dataset: </span>
+            <p className="text-zinc-300">
+              <span className="text-zinc-500">Dataset: </span>
               <ReportedValue value={datasetName} />
             </p>
-            <p className="text-slate-400 truncate" title={datasetHash ?? NOT_REPORTED}>
-              <span className="text-slate-500">Dataset SHA-256: </span>
-              <ReportedValue value={datasetHash} className="text-indigo-300/90" />
+            <p className="text-zinc-400 truncate" title={datasetHash ?? NOT_REPORTED}>
+              <span className="text-zinc-500">Dataset SHA-256: </span>
+              <ReportedValue value={datasetHash} className="text-zinc-200" />
             </p>
           </div>
         </div>
       </div>
 
-      <div className="rounded-lg border border-slate-800 bg-slate-950/40 p-3 text-xs space-y-1.5">
-        <div className="flex items-center justify-between text-slate-400">
+      <div className="rounded-lg border border-carbon-700 bg-carbon-900 p-3 text-xs space-y-1.5">
+        <div className="flex items-center justify-between text-zinc-400">
           <span>Sandbox network:</span>
-          <span className="font-mono text-slate-200">{networkLabel(policy)}</span>
+          <span className="font-mono text-zinc-200">{networkLabel(policy)}</span>
         </div>
-        <div className="flex items-center justify-between text-slate-400">
+        <div className="flex items-center justify-between text-zinc-400">
           <span>Root filesystem:</span>
-          <span className="font-mono text-slate-200">{rootFsLabel(policy)}</span>
+          <span className="font-mono text-zinc-200">{rootFsLabel(policy)}</span>
         </div>
-        <div className="flex items-center justify-between text-slate-400">
+        <div className="flex items-center justify-between text-zinc-400">
           <span>Time limit:</span>
-          <span className="font-mono text-slate-200">{timeout}</span>
+          <span className="font-mono text-zinc-200 tabular-nums">{timeout}</span>
         </div>
-        <div className="flex items-center justify-between text-slate-400">
+        <div className="flex items-center justify-between text-zinc-400">
           <span>Metric State Semantics:</span>
-          <span className="font-mono text-slate-300">
+          <span className="font-mono text-zinc-300">
             Explicit separation of 0.0% (Zero), N/A, TIMEOUT, and FAILED
           </span>
         </div>

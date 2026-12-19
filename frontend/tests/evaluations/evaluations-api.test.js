@@ -1,10 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { APP_CONFIG } from '../../src/config'
 import {
+  APPENDIX_D_METRIC_KEYS,
   ApiError,
+  canonicalMetricName,
   computeSnapshotGenerationSuccess,
   evaluateRun,
+  evaluateSnapshot,
   getRunEvaluation,
+  indexMetricsByCanonicalName,
+  normalizeMetricRecord,
 } from '../../src/services/api'
 
 const token = 'test-access-token'
@@ -64,5 +69,33 @@ describe('evaluation api client', () => {
     await expect(computeSnapshotGenerationSuccess(token, 'project/ #', 'snap/1')).resolves.toEqual(body)
     expect(fetchMock.mock.calls[0][0]).toBe(`${projectUrl}/snapshots/snap%2F1/generation-success`)
     expect(fetchMock.mock.calls[0][1].method).toBe('POST')
+  })
+
+  it('supports AbortSignal on evaluateRun and evaluateSnapshot without fabricating request bodies', async () => {
+    const controller = new AbortController()
+    const fetchMock = mockFetch(evaluation)
+    await evaluateRun(token, 'project/ #', 'run-1', controller.signal)
+    expect(fetchMock.mock.calls[0][1].body).toBeUndefined()
+    expect(fetchMock.mock.calls[0][1].signal).toBe(controller.signal)
+
+    await evaluateSnapshot(token, 'project/ #', 'snap-2', controller.signal)
+    expect(fetchMock.mock.calls[1][0]).toBe(`${projectUrl}/snapshots/snap-2/evaluate`)
+    expect(fetchMock.mock.calls[1][1].body).toBeUndefined()
+    expect(fetchMock.mock.calls[1][1].signal).toBe(controller.signal)
+  })
+
+  it('indexes all 10 Appendix D metrics while keeping numeric zero distinct from N/A, FAILED, and TIMEOUT', () => {
+    expect(APPENDIX_D_METRIC_KEYS).toHaveLength(10)
+    expect(canonicalMetricName('generation_success')).toBe('generation_success_rate')
+    expect(normalizeMetricRecord({ metric_name: 'syntax_validity', state: 'MEASURED', numeric_value: 0 }).numeric_value).toBe(0)
+    expect(normalizeMetricRecord({ metric_name: 'pytest_collection', state: 'N/A', numeric_value: null }).numeric_value).toBeNull()
+    const byName = indexMetricsByCanonicalName([
+      { metric_name: 'structural_validity', state: 'MEASURED', numeric_value: 100 },
+      { metric_name: 'pytest_collection', state: 'N/A', numeric_value: null, reason: 'SANDBOX_DISABLED' },
+      { metric_name: 'execution_duration', state: 'TIMEOUT', numeric_value: null },
+    ])
+    expect(byName.structural_validity.numeric_value).toBe(100)
+    expect(byName.pytest_collection.state).toBe('N/A')
+    expect(byName.execution_duration.state).toBe('TIMEOUT')
   })
 })

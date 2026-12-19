@@ -104,10 +104,10 @@ export function AuthPage({ mode, onSignIn }) {
   }
 
   return (
-    <Layout title={screen.title} description={screen.description} centered={usesLoginShell}
+    <Layout title={screen.title} description={screen.description}
       badge={isForgot ? 'Account recovery' : isSignup ? 'Account registration' : isLogin ? 'Account sign-in' : undefined}>
       {isLogin && location.state?.expired && <p role="status" className="text-sm text-amber-200">Your session expired. Sign in again to continue.</p>}
-      {isLogin && location.state?.returnTo && !location.state.expired && <p role="status" className="text-sm text-indigo-200">Sign in to open your workspace.</p>}
+      {isLogin && location.state?.returnTo && !location.state.expired && <p role="status" className="text-sm text-zinc-300">Sign in to open your workspace.</p>}
       {isLogin && location.state?.logoutUnconfirmed && <p role="alert" className="text-sm text-amber-200">You signed out of this tab, but the server could not confirm sign-out.</p>}
       {isLogin && location.state?.loggedOut && <p role="status" className="text-sm text-emerald-200">You have signed out.</p>}
       {done ? (
@@ -125,7 +125,7 @@ export function AuthPage({ mode, onSignIn }) {
             error={errors.email} icon={usesLoginShell ? Mail : undefined}
             placeholder={usesLoginShell ? 'engineer@example.com' : undefined}
             hint={isForgot && <span className="inline-flex items-center gap-2">
-              <ShieldCheck size={16} aria-hidden="true" className="shrink-0 text-indigo-300" />
+              <ShieldCheck size={16} aria-hidden="true" className="shrink-0 text-zinc-400" />
               Reset links expire after 30 minutes.
             </span>} />
           {isSignup && <AuthField name="displayName" label="Display name (optional)" autoComplete="name"
@@ -137,18 +137,16 @@ export function AuthPage({ mode, onSignIn }) {
             action={(
               <button type="button" aria-label={showPassword ? 'Hide password' : 'Show password'}
                 onClick={() => setShowPassword((visible) => !visible)}
-                className="absolute inset-y-0 right-0 grid w-11 cursor-pointer place-items-center rounded-r-lg text-slate-300 hover:text-white focus-visible:outline-2 focus-visible:outline-indigo-300">
+                className="absolute inset-y-0 right-0 grid w-11 cursor-pointer place-items-center rounded-r-md text-zinc-300 hover:text-white focus-visible:outline-2 focus-visible:outline-[#e4e4e7]">
                 {showPassword ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
               </button>
             )}
             hint={isSignup ? 'Use 12 to 1024 characters.' : undefined} error={errors.password} />}
           {isSignup && <AuthField name="confirmation" label="Confirm password" type="password"
             autoComplete="new-password" required icon={LockKeyhole} error={errors.confirmation} />}
-          {isSignup && <p className="text-sm leading-6 text-slate-300">Verify your email after registration to sign in.</p>}
+          {isSignup && <p className="text-sm leading-6 text-zinc-300">Verify your email after registration to sign in.</p>}
           {message && <p role="alert" className="text-sm text-rose-300">{message}</p>}
-          <button className={usesLoginShell
-            ? 'inline-flex min-h-12 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-linear-to-r from-indigo-300 to-sky-400 px-4 py-3 text-base font-semibold text-slate-950 shadow-lg shadow-indigo-600/20 hover:brightness-110 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-indigo-300 disabled:cursor-not-allowed disabled:opacity-60'
-            : authButton} disabled={pending} type="submit">
+          <button className={authButton} disabled={pending} type="submit">
             {pending ? 'Please wait…' : screen.submit}
             {usesLoginShell && !pending && <ArrowRight size={18} aria-hidden="true" />}
           </button>
@@ -156,15 +154,15 @@ export function AuthPage({ mode, onSignIn }) {
       )}
       {isLogin ? (
         <nav aria-label="Account options" className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-sm">
-          <p className="text-[#c7c4d7]">
+          <p className="text-zinc-300">
             Don't have an account?{' '}
-            <Link className={authLink + ' whitespace-nowrap decoration-indigo-300/50'} to="/signup">Create an account</Link>
+            <Link className={authLink + ' whitespace-nowrap'} to="/signup">Create an account</Link>
           </p>
-          <Link className="whitespace-nowrap text-[#a7a5b6] hover:text-indigo-100 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-indigo-300"
+          <Link className="whitespace-nowrap text-zinc-400 hover:text-white hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#e4e4e7]"
             to="/resend-verification">Resend verification email</Link>
         </nav>
       ) : isSignup ? (
-        <p className="text-center text-sm text-slate-300">
+        <p className="text-center text-sm text-zinc-300">
           Already have an account?{' '}<Link className={authLink} to="/login">Sign in</Link>
         </p>
       ) : usesLoginShell ? (

@@ -51,6 +51,7 @@ def register(
     )
 
 
+@router.post("/verify-email/resend", response_model=StatusResponse)
 @router.post("/verification/request", response_model=StatusResponse)
 def request_verification(
     payload: EmailRequest, request: Request,

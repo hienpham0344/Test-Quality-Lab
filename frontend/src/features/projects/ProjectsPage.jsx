@@ -163,15 +163,12 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
   ]
 
   return (
-    <section className="mx-auto max-w-7xl space-y-6 px-4 py-7 sm:px-8 lg:py-10">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-8">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-3xl font-semibold tracking-tight text-white">Projects</h1>
-          <p className="text-sm text-slate-400 mt-1">
-            Manage the projects you use to evaluate Python tests.
-          </p>
-          <p className="text-sm text-slate-400 mt-1">
-            A project holds everything for one piece of Python code: its source files, datasets, AI settings, prompts and experiments.
+          <h1 className="text-2xl font-semibold tracking-tight text-zinc-100">Projects</h1>
+          <p className="mt-1 text-sm text-zinc-400">
+            Workspaces binding Python target sources, CSV datasets, LLM providers, user prompts, and evaluation snapshots.
           </p>
         </div>
         {projects.isSuccess && (
@@ -179,7 +176,7 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
             type="button"
             data-tour="projects-create"
             onClick={() => openCreateModal()}
-            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-indigo-300 shadow-sm transition"
+            className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-zinc-100 px-4 py-2 text-sm font-medium text-zinc-950 hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]"
           >
             <Plus size={16} aria-hidden="true" className="shrink-0" />
             New project
@@ -191,20 +188,20 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
         <span className="sr-only">Checking access to your projects…</span>
         <div aria-hidden="true" className="grid gap-4 motion-safe:animate-pulse md:grid-cols-2">
           {[1, 2].map((item) => (
-            <div key={item} className="space-y-4 rounded-xl border border-slate-700 bg-slate-900 p-5">
-              <div className="h-5 w-1/2 rounded bg-slate-700" />
-              <div className="h-4 w-3/4 rounded bg-slate-800" />
+            <div key={item} className="space-y-4 rounded-lg border border-carbon-700 bg-carbon-850 p-5">
+              <div className="h-5 w-1/2 rounded bg-carbon-700" />
+              <div className="h-4 w-3/4 rounded bg-carbon-800" />
             </div>
           ))}
         </div>
       </div>}
 
       {projects.isError && !isAuthExpired && (
-        <div className="space-y-3">
-          <p role="alert">We couldn’t load your projects. Please try again.</p>
+        <div className="space-y-3 rounded-lg border border-carbon-700 bg-carbon-850 p-4">
+          <p role="alert" className="text-sm text-red-300">We couldn’t load your projects. Please try again.</p>
           <button
             type="button"
-            className="inline-flex min-h-11 cursor-pointer rounded-lg border border-slate-600 px-4 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-300 items-center gap-2"
+            className="inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-lg border border-carbon-600 bg-carbon-900 px-4 text-sm text-zinc-200 hover:bg-carbon-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]"
             disabled={projects.isFetching}
             onClick={() => { void projects.refetch() }}
           >
@@ -217,12 +214,12 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
       {projects.isSuccess && (
         <dl data-tour="projects-summary" className="grid gap-3 sm:grid-cols-3">
           {summaries.map(({ label, value, icon: Icon }) => (
-            <div key={label} className="min-w-0 space-y-2 rounded-xl border border-slate-800 bg-slate-900 px-4 py-3 sm:px-5">
+            <div key={label} className="min-w-0 space-y-2 rounded-lg border border-carbon-700 bg-carbon-850 px-4 py-3.5 sm:px-5">
               <div className="flex items-center justify-between gap-2">
-                <dt className="text-xs font-medium tracking-wide text-slate-400">{label}</dt>
-                <Icon size={17} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-sky-300" />
+                <dt className="text-xs font-medium tracking-wide text-zinc-400">{label}</dt>
+                <Icon size={16} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-zinc-400" />
               </div>
-              <dd className={typeof value === 'number' ? 'text-2xl font-semibold tabular-nums text-white' : 'text-sm font-medium text-slate-300'}>{value}</dd>
+              <dd className={typeof value === 'number' ? 'font-mono text-2xl font-semibold tabular-nums text-zinc-100' : 'text-sm font-medium text-zinc-300'}>{value}</dd>
             </div>
           ))}
         </dl>
@@ -231,23 +228,23 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
       {projects.isSuccess && (
         projects.data.length ? (
           <div className="space-y-4">
-            <div data-tour="projects-search" className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-3">
+            <div data-tour="projects-search" className="flex flex-wrap items-center gap-3 rounded-lg border border-carbon-700 bg-carbon-850 p-3">
               <div className="flex min-w-0 basis-full items-center gap-2 sm:flex-1">
                 <label htmlFor="search-projects" className="sr-only">Search projects</label>
                 <div className="relative min-w-0 flex-1">
-                  <Search size={16} aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-slate-400" />
+                  <Search size={16} aria-hidden="true" className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-zinc-400" />
                   <input
                     id="search-projects"
                     type="search"
                     placeholder="Search by name or description"
                     value={searchQuery}
                     onChange={(event) => setSearchQuery(event.target.value)}
-                    className="min-h-11 w-full rounded-lg border border-slate-700 bg-slate-950 pr-3 pl-9 text-sm text-slate-100 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-indigo-300"
+                    className="min-h-10 w-full rounded-lg border border-carbon-600 bg-carbon-900 pr-3 pl-9 text-sm text-zinc-100 placeholder:text-zinc-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]"
                   />
                 </div>
                 {searchQuery && (
                   <button type="button" onClick={() => setSearchQuery('')}
-                    className="inline-flex min-h-11 rounded-lg px-2 text-sm text-slate-300 hover:text-white focus-visible:outline-2 focus-visible:outline-indigo-300 items-center gap-2">
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2.5 text-sm text-zinc-300 hover:bg-carbon-800 hover:text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]">
                     <X size={16} aria-hidden="true" className="shrink-0" />
                     Clear
                   </button>
@@ -258,17 +255,17 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
                   Sort projects
                 </label>
                 <select id="project-sort" value={sort} onChange={(event) => updateSort(event.target.value)}
-                  className="min-h-11 rounded-lg border border-slate-700 bg-slate-950 px-3 text-sm text-slate-100 focus-visible:outline-2 focus-visible:outline-indigo-300">
+                  className="min-h-10 rounded-lg border border-carbon-600 bg-carbon-900 px-3 text-sm text-zinc-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]">
                   <option value="updated">Recently updated</option>
                   <option value="created">Recently created</option>
                   <option value="name">Name A–Z</option>
                 </select>
-                <div role="group" aria-label="Project view" className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 p-1">
+                <div role="group" aria-label="Project view" className="flex items-center gap-1 rounded-lg border border-carbon-600 bg-carbon-900 p-1">
                   {[[false, 'Cards', LayoutGrid], [true, 'Table', Table2]].map(([table, label, Icon]) => (
                     <button key={label} type="button" aria-label={label} aria-pressed={tableView === table} onClick={() => updateView(table)}
-                      className="group/view relative grid size-9 place-items-center rounded-md text-slate-300 hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-300 aria-pressed:bg-slate-800 aria-pressed:text-indigo-200">
-                      <Icon size={17} aria-hidden="true" />
-                      <span aria-hidden="true" className="pointer-events-none invisible absolute top-full right-0 z-20 mt-2 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-slate-100 shadow-md group-hover/view:visible group-focus-visible/view:visible">
+                      className="group/view relative grid size-8 place-items-center rounded-md text-zinc-400 hover:bg-carbon-800 hover:text-zinc-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7] aria-pressed:bg-carbon-800 aria-pressed:text-zinc-100">
+                      <Icon size={16} aria-hidden="true" />
+                      <span aria-hidden="true" className="pointer-events-none invisible absolute top-full right-0 z-20 mt-2 rounded-md border border-carbon-700 bg-carbon-900 px-2 py-1 text-xs text-zinc-100 shadow-md group-hover/view:visible group-focus-visible/view:visible">
                         {label}
                       </span>
                     </button>
@@ -278,12 +275,12 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
             </div>
             <div data-tour="projects-list">
             {filteredProjects.length === 0 ? (
-              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-8 text-center space-y-2">
-                <p className="text-slate-300">No projects match &ldquo;{query}&rdquo;.</p>
+              <div className="space-y-2 rounded-lg border border-carbon-700 bg-carbon-850 p-6 text-center">
+                <p className="text-sm text-zinc-300">No projects match &ldquo;{query}&rdquo;.</p>
                 <button
                   type="button"
                   onClick={() => { setSearchQuery(''); updateSort('updated') }}
-                  className="inline-flex text-sm font-medium text-indigo-400 hover:underline items-center gap-2"
+                  className="inline-flex items-center gap-2 text-sm font-medium text-zinc-200 underline hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]"
                 >
                   <RotateCcw size={16} aria-hidden="true" className="shrink-0" />
                   Clear filters
@@ -292,7 +289,7 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
             ) : tableView ? (
               <ProjectTable projects={visibleProjects} onDuplicate={openCreateModal} />
             ) : (
-              <ul className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <ul className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 {visibleProjects.map((project) => (
                   <ProjectCard key={project.id} project={project} onDuplicate={openCreateModal} />
                 ))}
@@ -300,27 +297,27 @@ export function ProjectsPage({ session, onExpire, onRefresh }) {
             )}
             </div>
             {filteredProjects.length > PAGE_SIZE && (
-              <nav aria-label="Project pages" className="flex flex-wrap items-center justify-between gap-3 text-sm text-slate-300">
+              <nav aria-label="Project pages" className="flex flex-wrap items-center justify-between gap-3 text-sm tabular-nums text-zinc-300">
                 <span>Page {safePage} of {pageCount} · {filteredProjects.length} projects</span>
                 <div className="flex gap-2">
-                  <button type="button" disabled={safePage === 1} onClick={() => updatePage(safePage - 1)} className="inline-flex min-h-10 rounded-lg border border-slate-700 px-3 hover:bg-slate-800 disabled:opacity-40 items-center gap-2"><ChevronLeft size={16} aria-hidden="true" className="shrink-0" /> Previous</button>
-                  <button type="button" disabled={safePage === pageCount} onClick={() => updatePage(safePage + 1)} className="inline-flex min-h-10 rounded-lg border border-slate-700 px-3 hover:bg-slate-800 disabled:opacity-40 items-center gap-2"><ChevronRight size={16} aria-hidden="true" className="shrink-0" /> Next</button>
+                  <button type="button" disabled={safePage === 1} onClick={() => updatePage(safePage - 1)} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-carbon-600 bg-carbon-900 px-3 hover:bg-carbon-800 disabled:opacity-40"><ChevronLeft size={16} aria-hidden="true" className="shrink-0" /> Previous</button>
+                  <button type="button" disabled={safePage === pageCount} onClick={() => updatePage(safePage + 1)} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-carbon-600 bg-carbon-900 px-3 hover:bg-carbon-800 disabled:opacity-40"><ChevronRight size={16} aria-hidden="true" className="shrink-0" /> Next</button>
                 </div>
               </nav>
             )}
           </div>
         ) : (
-          <div data-tour="projects-list" className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/40 p-12 text-center space-y-4">
-            <h2 className="font-semibold text-white">No projects yet</h2>
-            <p className="text-sm text-slate-400 max-w-md mx-auto">
-              Get started by creating your first project to test and benchmark LLM prompt variations.
+          <div data-tour="projects-list" className="space-y-4 rounded-lg border border-dashed border-carbon-600 bg-carbon-850 p-6 text-center">
+            <h2 className="font-semibold text-zinc-100">No projects yet</h2>
+            <p className="mx-auto max-w-md text-sm text-zinc-400">
+              Create a project to upload Python target modules, datasets, and LLM evaluation runs.
             </p>
             <div>
               <button
                 type="button"
                 data-tour="projects-create"
                 onClick={() => openCreateModal()}
-                className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-indigo-600 px-5 text-sm font-medium text-white hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-indigo-300 shadow-sm transition"
+                className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-zinc-100 px-4 text-sm font-medium text-zinc-950 hover:bg-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e4e4e7]"
               >
                 <Plus size={16} aria-hidden="true" className="shrink-0" />
                 Create your first project

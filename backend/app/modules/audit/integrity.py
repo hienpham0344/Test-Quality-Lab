@@ -22,6 +22,11 @@ from app.modules.audit.cleanup import ArtifactCleanupRepository
 from app.modules.audit.service import AuditAction, AuditService
 from app.modules.datasets.models import Dataset, DatasetVersion
 from app.modules.datasets.service import _snapshot_hash as compute_dataset_sha256
+from app.modules.experiments.frozen import (
+    SNAPSHOT_HASH_VERSION,
+    compute_snapshot_hash,
+    verify_snapshot_hash,
+)
 from app.modules.experiments.models import ExperimentSnapshot, ExperimentSnapshotRun
 from app.modules.projects.repository import ProjectRepository
 from app.modules.prompts.models import PromptTemplate, PromptVersion
@@ -37,26 +42,24 @@ def _canonical_sha256(payload: Any) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
+def _optional_uuid(raw: Any) -> uuid.UUID | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, uuid.UUID):
+        return raw
+    text = str(raw).strip()
+    if not text or text.lower() == "none":
+        return None
+    return uuid.UUID(text)
+
+
 def compute_snapshot_sha256(snap: ExperimentSnapshot, runs: list[ExperimentSnapshotRun]) -> str:
-    return _canonical_sha256(
-        {
-            "source_id": str(snap.source_id),
-            "source_revision": snap.source_revision,
-            "source_sha256": snap.source_sha256,
-            "frozen_code": snap.frozen_code,
-            "frozen_functions": snap.frozen_functions,
-            "dataset_id": str(snap.dataset_id) if snap.dataset_id else None,
-            "dataset_revision": snap.dataset_revision,
-            "dataset_sha256": snap.dataset_sha256,
-            "frozen_rows": snap.frozen_rows,
-            "frozen_selected_rows": snap.frozen_selected_rows,
-            "frozen_models": snap.frozen_models,
-            "frozen_parameters": snap.frozen_parameters,
-            "frozen_prompts": snap.frozen_prompts,
-            "repeats": snap.repeats,
-            "run_hashes": [r.run_hash for r in runs],
-        }
-    )
+    if snap.source_id is None:
+        return compute_snapshot_hash(snap, runs, version=SNAPSHOT_HASH_VERSION)
+    try:
+        return compute_snapshot_hash(snap, runs, version=1)
+    except ValueError:
+        return compute_snapshot_hash(snap, runs, version=SNAPSHOT_HASH_VERSION)
 
 
 class IntegrityReportOutput(BaseModel):
@@ -149,8 +152,25 @@ def verify_project_integrity(
                     }
                 )
 
-    # 2. DatasetVersion SHA-256
-    dataset_ids = list(db.scalars(select(Dataset.id).where(Dataset.project_id == project_id)))
+    # 2. Dataset & DatasetVersion SHA-256
+    datasets = list(
+        db.scalars(select(Dataset).where(Dataset.project_id == project_id).order_by(Dataset.id))
+    )
+    dataset_ids = [ds.id for ds in datasets]
+    for ds in datasets:
+        if ds.original_csv is not None and ds.original_sha256 is not None:
+            checked_records += 1
+            actual_orig_sha = hashlib.sha256(ds.original_csv).hexdigest()
+            if actual_orig_sha != ds.original_sha256:
+                violations.append(
+                    {
+                        "entity": "dataset",
+                        "id": str(ds.id),
+                        "kind": "hash_mismatch",
+                        "expected_sha256": ds.original_sha256,
+                        "actual_sha256": actual_orig_sha,
+                    }
+                )
     if dataset_ids:
         for dv in db.scalars(
             select(DatasetVersion)
@@ -161,7 +181,7 @@ def verify_project_integrity(
             actual_ds_sha = compute_dataset_sha256(
                 dv.input_rows,
                 dv.selected_rows,
-                dv.reference_source_id,
+                _optional_uuid(dv.reference_source_id),
                 dv.reference_revision,
             )
             if actual_ds_sha != dv.sha256:
@@ -214,8 +234,19 @@ def verify_project_integrity(
                 .order_by(ExperimentSnapshotRun.ordinal.asc())
             )
         )
-        actual_snap_sha = compute_snapshot_sha256(snap, snap_runs)
-        if actual_snap_sha != snap.snapshot_sha256:
+        if not verify_snapshot_hash(snap, snap_runs):
+            try:
+                actual_snap_sha = compute_snapshot_hash(
+                    snap, snap_runs, version=SNAPSHOT_HASH_VERSION
+                )
+            except (TypeError, ValueError):
+                actual_snap_sha = _canonical_sha256(
+                    {
+                        "source_id": str(snap.source_id) if snap.source_id is not None else None,
+                        "dataset_id": str(snap.dataset_id) if snap.dataset_id is not None else None,
+                        "run_hashes": [r.run_hash for r in snap_runs],
+                    }
+                )
             violations.append(
                 {
                     "entity": "experiment_snapshot",

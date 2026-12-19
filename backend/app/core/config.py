@@ -1,8 +1,10 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.core.srs_contracts import BACKUP_RETENTION_DAYS, LOG_AUDIT_RETENTION_DAYS
 
 
 class Settings(BaseSettings):
@@ -10,6 +12,9 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     cors_origins: str = "http://localhost:5173"
     artifact_dir: str = "/app/artifacts"
+    backup_storage_dir: str | None = None
+    log_audit_retention_days: int = Field(default=LOG_AUDIT_RETENTION_DAYS, ge=1)
+    backup_retention_days: int = Field(default=BACKUP_RETENTION_DAYS, ge=1)
     smtp_host: str = "localhost"
     smtp_port: int = 1025
     smtp_security: Literal["none", "starttls", "ssl"] = "none"

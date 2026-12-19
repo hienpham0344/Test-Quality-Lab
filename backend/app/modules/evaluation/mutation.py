@@ -21,6 +21,7 @@ class MutantStatus(StrEnum):
     KILLED = "KILLED"
     SURVIVED = "SURVIVED"
     TIMEOUT = "TIMEOUT"
+    ERROR = "ERROR"
     SUSPICIOUS = "SUSPICIOUS"
     SKIPPED = "SKIPPED"
     EQUIVALENT = "EQUIVALENT"
@@ -48,6 +49,9 @@ _STATUS_ALIASES: dict[str, MutantStatus] = {
     "UNTESTED": MutantStatus.SKIPPED,
     "EQUIVALENT": MutantStatus.EQUIVALENT,
     "INVALID": MutantStatus.INVALID,
+    "ERROR": MutantStatus.ERROR,
+    "RUNNER_ERROR": MutantStatus.ERROR,
+    "BAD_ERROR": MutantStatus.ERROR,
 }
 
 _LOGICAL_RE = re.compile(r"\b(?:and|or)\b")
@@ -84,6 +88,8 @@ class MutationReport:
     runner_status: str = "COMPLETED"
     error_message: str | None = None
     verified: bool = True
+    baseline_passed: bool = True
+    tool_version: str | None = None
 
 
 def infer_mutation_operator(original: str, mutated: str) -> MutationOperator:
@@ -171,12 +177,19 @@ def parse_mutmut_report(payload: Mapping[str, Any]) -> MutationReport:
     error_message_raw = payload.get("error_message")
     error_message = str(error_message_raw) if error_message_raw is not None else None
     verified = bool(payload.get("verified", True))
+    baseline_raw = payload.get("baseline_passed", True)
+    if not isinstance(baseline_raw, bool):
+        raise ValueError("Mutation report 'baseline_passed' must be a boolean")
+    tool_version_raw = payload.get("tool_version")
+    tool_version = str(tool_version_raw)[:32] if isinstance(tool_version_raw, str) and tool_version_raw else None
 
     return MutationReport(
         mutants=records,
         runner_status=runner_status,
         error_message=error_message,
         verified=verified,
+        baseline_passed=baseline_raw,
+        tool_version=tool_version,
     )
 
 
@@ -188,9 +201,10 @@ def build_mutation_details(report: MutationReport) -> dict[str, Any]:
     killed = counts[MutantStatus.KILLED]
     survived = counts[MutantStatus.SURVIVED]
     denominator = killed + survived
-    runner_err = 1 if report.runner_status in {"FAILED", "ERROR"} else 0
 
     return {
+        "unit": "percent",
+        "baseline_passed": report.baseline_passed,
         "mutants": [m.to_dict() for m in report.mutants],
         "summary": {
             "killed": killed,
@@ -200,7 +214,7 @@ def build_mutation_details(report: MutationReport) -> dict[str, Any]:
             "skipped": counts[MutantStatus.SKIPPED],
             "equivalent": counts[MutantStatus.EQUIVALENT],
             "invalid": counts[MutantStatus.INVALID],
-            "error": counts[MutantStatus.INVALID] + runner_err,
+            "error": counts[MutantStatus.ERROR],
             "denominator": denominator,
         },
     }
@@ -256,6 +270,17 @@ def score_mutation_results(
             state=MetricState.FAILED,
             numeric_value=None,
             reason=parsed.error_message or "Mutation testing runner failed with an error",
+            details=details,
+        )
+
+    if not parsed.baseline_passed:
+        return MetricOutcome(
+            metric_name=MetricName.MUTATION_SCORE,
+            state=MetricState.NOT_APPLICABLE,
+            numeric_value=None,
+            numerator=0,
+            denominator=0,
+            reason="Baseline test suite must pass before mutation scoring",
             details=details,
         )
 

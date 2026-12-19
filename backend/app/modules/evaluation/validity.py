@@ -3,19 +3,26 @@
 from __future__ import annotations
 
 import ast
+import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from app.modules.evaluation.eligibility import (
     MetricOutcome,
     MetricState,
     RunLifecycleStatus,
-    check_metric_eligibility,
+    normalize_run_status,
 )
 from app.modules.evaluation.models import MetricName
 
 _FENCED_PYTHON_RE = re.compile(r"```(?:python|py)[ \t]*\r?\n(.*?)```", re.IGNORECASE | re.DOTALL)
 _FENCED_GENERIC_RE = re.compile(r"```[ \t]*\r?\n(.*?)```", re.DOTALL)
+_PYTHON_CODE_SIGNAL_RE = re.compile(
+    r"(?:^\s*(?:def|async\s+def|class|import|from|assert|@|return|raise|with|for|while|if|try)\b)",
+    re.MULTILINE,
+)
 
 
 @dataclass(frozen=True)
@@ -247,24 +254,226 @@ def validate_generated_test_code(
     )
 
 
+_JSON_TYPE_CHECKS: dict[str, Any] = {
+    "object": lambda v: isinstance(v, dict),
+    "array": lambda v: isinstance(v, list),
+    "string": lambda v: isinstance(v, str),
+    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "boolean": lambda v: isinstance(v, bool),
+    "null": lambda v: v is None,
+}
+
+
+def _minimal_schema_check(instance: Any, schema: Mapping[str, Any], path: str = "$") -> str | None:
+    """Dependency-free subset of JSON Schema (type, required, properties, items, enum)."""
+    expected = schema.get("type")
+    if isinstance(expected, str):
+        check = _JSON_TYPE_CHECKS.get(expected)
+        if check is not None and not check(instance):
+            return f"{path} must be of type '{expected}'"
+    elif isinstance(expected, list):
+        if not any(_JSON_TYPE_CHECKS.get(t, lambda _v: False)(instance) for t in expected):
+            return f"{path} must be one of types {expected}"
+    enum = schema.get("enum")
+    if isinstance(enum, list) and instance not in enum:
+        return f"{path} must be one of {enum}"
+    if isinstance(instance, dict):
+        for key in schema.get("required") or []:
+            if key not in instance:
+                return f"{path}.{key} is required"
+        props = schema.get("properties")
+        if isinstance(props, Mapping):
+            for key, sub in props.items():
+                if key in instance and isinstance(sub, Mapping):
+                    err = _minimal_schema_check(instance[key], sub, f"{path}.{key}")
+                    if err:
+                        return err
+    if isinstance(instance, list) and isinstance(schema.get("items"), Mapping):
+        for idx, item in enumerate(instance):
+            err = _minimal_schema_check(item, schema["items"], f"{path}[{idx}]")
+            if err:
+                return err
+    return None
+
+
+def _validate_against_output_schema(instance: Any, schema: Mapping[str, Any]) -> str | None:
+    try:
+        from jsonschema.validators import validator_for  # type: ignore[import-untyped]
+    except ImportError:
+        return _minimal_schema_check(instance, schema)
+    try:
+        validator = validator_for(dict(schema))(dict(schema))
+        error = next(iter(validator.iter_errors(instance)), None)
+    except Exception as exc:  # noqa: BLE001 — a broken schema never validates a response
+        return f"invalid output_schema ({type(exc).__name__})"
+    return error.message if error is not None else None
+
+
+def is_response_structurally_valid(
+    raw_output: str | None,
+    *,
+    output_schema: Mapping[str, Any] | None = None,
+    validation: Mapping[str, Any] | None = None,
+) -> tuple[bool, str | None, str | None]:
+    """Determine if a received LLM response conforms to the structural response protocol.
+
+    Returns (schema_valid, extracted_artifact_code, reason).
+    """
+    if validation is not None:
+        if "schema_valid" in validation:
+            ok = bool(validation["schema_valid"])
+            extracted = extract_python_code(raw_output)
+            return ok, (extracted.code if ok and extracted.code.strip() else None), (
+                None if ok else str(validation.get("reason") or "Response failed output_schema validation")
+            )
+        stages = validation.get("stages")
+        if isinstance(stages, Mapping) and "parsed" in stages:
+            if stages.get("parsed") != "PASSED":
+                return False, None, str(validation.get("reason") or "Response failed structural extraction")
+            extracted = extract_python_code(raw_output)
+            if extracted.extracted_from_fence:
+                return True, extracted.code, None
+            if stages.get("syntax_valid") == "PASSED":
+                return True, extracted.code, None
+            if extracted.code and _PYTHON_CODE_SIGNAL_RE.search(extracted.code):
+                return True, extracted.code, None
+            return False, None, "Received response does not conform to pytest module structure"
+
+    if raw_output is None:
+        return False, None, "No response payload received"
+    stripped = raw_output.strip()
+    if not stripped:
+        return False, None, "Received empty response payload"
+
+    if output_schema is not None and stripped.startswith("{"):
+        try:
+            parsed_json = json.loads(stripped)
+        except ValueError as exc:
+            return False, None, f"Response is not valid JSON matching output_schema ({exc})"
+        if not isinstance(parsed_json, dict):
+            return False, None, "JSON response must be an object matching output_schema"
+        schema_error = _validate_against_output_schema(parsed_json, output_schema)
+        if schema_error is not None:
+            return False, None, f"Response failed output_schema validation: {schema_error}"
+        for candidate_key in ("test_code", "pytest_code", "code", "module"):
+            val = parsed_json.get(candidate_key)
+            if isinstance(val, str) and val.strip():
+                return True, extract_python_code(val).code, None
+        first_str = next((v for v in parsed_json.values() if isinstance(v, str) and v.strip()), None)
+        return True, (extract_python_code(first_str).code if first_str else None), None
+
+    extracted = extract_python_code(raw_output)
+    code = extracted.code.strip()
+    if not code or len(code) > 200_000:
+        return False, None, "Response did not yield an extractable Python module within size limits"
+    if extracted.extracted_from_fence:
+        return True, extracted.code, None
+    try:
+        ast.parse(code)
+        return True, extracted.code, None
+    except SyntaxError:
+        if _PYTHON_CODE_SIGNAL_RE.search(code):
+            return True, extracted.code, None
+        return False, None, "Response contains unstructured prose instead of a pytest module"
+
+
+def score_structural_validity(
+    *,
+    received_responses: int,
+    schema_valid_responses: int,
+    schema_version: str | None = None,
+    reason: str | None = None,
+) -> MetricOutcome:
+    """Appendix D #1: schema_valid_responses / received_responses * 100 (0 received -> N/A)."""
+    if received_responses < 0 or schema_valid_responses < 0 or schema_valid_responses > received_responses:
+        raise ValueError("Invalid structural validity counts")
+    details = {
+        "unit": "percent",
+        "received_responses": received_responses,
+        "schema_valid_responses": schema_valid_responses,
+        "schema_version": schema_version,
+    }
+    if received_responses == 0:
+        return MetricOutcome(
+            metric_name=MetricName.STRUCTURAL_VALIDITY,
+            state=MetricState.NOT_APPLICABLE,
+            numeric_value=None,
+            numerator=0,
+            denominator=0,
+            reason=reason or "No LLM response was received",
+            details=details,
+        )
+    pct = round((schema_valid_responses / received_responses) * 100.0, 2)
+    return MetricOutcome(
+        metric_name=MetricName.STRUCTURAL_VALIDITY,
+        state=MetricState.MEASURED,
+        numeric_value=pct,
+        numerator=schema_valid_responses,
+        denominator=received_responses,
+        reason=(
+            None
+            if schema_valid_responses == received_responses
+            else (reason or "One or more received responses failed structural validation")
+        ),
+        details=details,
+    )
+
+
 def score_syntax_validity(
     run_status: RunLifecycleStatus | str,
     raw_output: str | None,
     *,
     target_function: str | None = None,
     failure_reason: str | None = None,
+    schema_valid: bool | None = None,
 ) -> MetricOutcome:
-    """Compute per-run syntax_validity (100.0 valid vs 0.0 invalid syntax/structure)."""
-    gated = check_metric_eligibility(
-        MetricName.SYNTAX_VALIDITY,
-        run_status,
-        failure_reason=failure_reason,
-    )
-    if gated is not None:
-        return gated
+    """Appendix D #2: ast.parse-valid artifacts / parsed artifacts * 100 (pure Python syntax separated from target linkage)."""
+    status = normalize_run_status(run_status)
+    if status in {
+        RunLifecycleStatus.QUEUED,
+        RunLifecycleStatus.PENDING,
+        RunLifecycleStatus.RUNNING,
+        RunLifecycleStatus.PAUSED,
+        RunLifecycleStatus.CANCELLING,
+        RunLifecycleStatus.CANCELLED,
+    } and not (raw_output and raw_output.strip()):
+        return MetricOutcome(
+            metric_name=MetricName.SYNTAX_VALIDITY,
+            state=MetricState.NOT_APPLICABLE,
+            numeric_value=None,
+            numerator=0,
+            denominator=0,
+            reason=f"Run is in state '{status.value}' and produced no parsed artifact",
+            details={"unit": "percent"},
+        )
+
+    if schema_valid is False or raw_output is None or not raw_output.strip():
+        return MetricOutcome(
+            metric_name=MetricName.SYNTAX_VALIDITY,
+            state=MetricState.NOT_APPLICABLE,
+            numeric_value=None,
+            numerator=0,
+            denominator=0,
+            reason=failure_reason or "No artifact extracted from a schema-valid response",
+            details={"unit": "percent", "syntax_valid": False},
+        )
+
+    extracted = extract_python_code(raw_output)
+    if not extracted.code.strip():
+        return MetricOutcome(
+            metric_name=MetricName.SYNTAX_VALIDITY,
+            state=MetricState.NOT_APPLICABLE,
+            numeric_value=None,
+            numerator=0,
+            denominator=0,
+            reason="No Python artifact could be extracted from response",
+            details={"unit": "percent", "syntax_valid": False},
+        )
 
     analysis = validate_generated_test_code(raw_output, target_function=target_function)
     details = {
+        "unit": "percent",
         "syntax_valid": analysis.syntax_valid,
         "structure_valid": analysis.structure_valid,
         "target_referenced": analysis.target_referenced,
@@ -273,7 +482,7 @@ def score_syntax_validity(
         "empty_test_functions": analysis.empty_test_functions,
         "syntax_error": analysis.syntax_error,
     }
-    if analysis.is_valid:
+    if analysis.syntax_valid:
         return MetricOutcome(
             metric_name=MetricName.SYNTAX_VALIDITY,
             state=MetricState.MEASURED,
@@ -289,7 +498,66 @@ def score_syntax_validity(
         numeric_value=0.0,
         numerator=0,
         denominator=1,
-        reason=analysis.reason or "Generated test code is invalid",
+        reason=analysis.reason or "Python syntax error in extracted artifact",
+        details=details,
+    )
+
+
+def score_generation_success_rate(
+    *,
+    dispatched_calls: int,
+    successful_calls: int,
+    unverified_syntax_valid_calls: int = 0,
+    total_planned_runs: int | None = None,
+    metric_name: MetricName = MetricName.GENERATION_SUCCESS_RATE,
+) -> MetricOutcome:
+    """Appendix D #10: dispatched calls passing BOTH syntax and verified pytest_collection / total dispatched calls * 100."""
+    if dispatched_calls < 0 or successful_calls < 0 or unverified_syntax_valid_calls < 0:
+        raise ValueError("Generation success rate counts must be non-negative")
+    if successful_calls + unverified_syntax_valid_calls > dispatched_calls:
+        raise ValueError("successful_calls + unverified_syntax_valid_calls cannot exceed dispatched_calls")
+
+    details: dict[str, Any] = {
+        "unit": "percent",
+        "dispatched_calls": dispatched_calls,
+        "successful_calls": successful_calls,
+        "unverified_syntax_valid_calls": unverified_syntax_valid_calls,
+        "valid_runs": successful_calls,
+        "evaluated_runs": dispatched_calls,
+        "total_planned_runs": total_planned_runs if total_planned_runs is not None else dispatched_calls,
+    }
+
+    if dispatched_calls == 0:
+        return MetricOutcome(
+            metric_name=metric_name,
+            state=MetricState.NOT_APPLICABLE,
+            numeric_value=None,
+            numerator=0,
+            denominator=0,
+            reason="No LLM generation calls were dispatched",
+            details=details,
+        )
+
+    if unverified_syntax_valid_calls > 0:
+        return MetricOutcome(
+            metric_name=metric_name,
+            state=MetricState.NOT_APPLICABLE,
+            numeric_value=None,
+            numerator=None,
+            denominator=dispatched_calls,
+            reason=(
+                "Pytest collection is unverified for syntax-valid artifacts while sandbox execution is disabled"
+            ),
+            details=details,
+        )
+
+    pct = round((successful_calls / dispatched_calls) * 100.0, 2)
+    return MetricOutcome(
+        metric_name=metric_name,
+        state=MetricState.MEASURED,
+        numeric_value=pct,
+        numerator=successful_calls,
+        denominator=dispatched_calls,
         details=details,
     )
 
@@ -299,36 +567,13 @@ def score_generation_success(
     valid_runs: int,
     evaluated_runs: int,
     total_planned_runs: int,
+    unverified_syntax_valid_calls: int = 0,
 ) -> MetricOutcome:
-    """Compute snapshot/batch generation_success (valid_runs / total_planned_runs * 100.0)."""
-    if valid_runs < 0 or evaluated_runs < 0 or total_planned_runs < 0:
-        raise ValueError("Generation success run counts must be non-negative")
-    if valid_runs > evaluated_runs or valid_runs > total_planned_runs:
-        raise ValueError("valid_runs cannot exceed evaluated_runs or total_planned_runs")
-
-    details = {
-        "valid_runs": valid_runs,
-        "evaluated_runs": evaluated_runs,
-        "total_planned_runs": total_planned_runs,
-    }
-
-    if total_planned_runs == 0 or evaluated_runs == 0:
-        return MetricOutcome(
-            metric_name=MetricName.GENERATION_SUCCESS,
-            state=MetricState.NOT_APPLICABLE,
-            numeric_value=None,
-            numerator=None,
-            denominator=total_planned_runs if total_planned_runs > 0 else None,
-            reason="No runs have been evaluated for this snapshot",
-            details=details,
-        )
-
-    pct = round((valid_runs / total_planned_runs) * 100.0, 2)
-    return MetricOutcome(
-        metric_name=MetricName.GENERATION_SUCCESS,
-        state=MetricState.MEASURED,
-        numeric_value=pct,
-        numerator=valid_runs,
-        denominator=total_planned_runs,
-        details=details,
+    """Backward-compatible wrapper delegating to Appendix D generation_success_rate over dispatched calls."""
+    return score_generation_success_rate(
+        dispatched_calls=evaluated_runs,
+        successful_calls=valid_runs,
+        unverified_syntax_valid_calls=unverified_syntax_valid_calls,
+        total_planned_runs=total_planned_runs,
+        metric_name=MetricName.GENERATION_SUCCESS_RATE,
     )

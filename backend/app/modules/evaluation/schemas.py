@@ -4,72 +4,43 @@ import uuid
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.modules.evaluation.assertions import AssertionStrength, AssertionType
-from app.modules.evaluation.eligibility import MetricState, RunLifecycleStatus
+from app.modules.evaluation.eligibility import MetricState
 from app.modules.evaluation.models import MetricName, RubricLabel
 from app.modules.evaluation.mutation import MutantStatus, MutationOperator
 
 
-class CoverageTraceInput(BaseModel):
-    covered_lines: int = Field(ge=0)
-    total_lines: int = Field(ge=0)
-    covered_ranges: list[str] = Field(default_factory=list)
-    missed_ranges: list[str] = Field(default_factory=list)
-    runner_status: Literal["COMPLETED", "FAILED", "TIMEOUT", "ERROR"] = "COMPLETED"
-    error_message: str | None = None
-    verified: bool = True
-
-
-class MutantItemInput(BaseModel):
-    id: str | None = None
-    operator: MutationOperator | None = None
-    line: int = Field(ge=1)
-    original: str
-    mutated: str
-    status: str
-    killed_by: str | None = None
-
-
-class MutationReportInput(BaseModel):
-    runner_status: Literal["COMPLETED", "FAILED", "TIMEOUT", "ERROR"] = "COMPLETED"
-    tool_version: str | None = Field(default=None, max_length=32)
-    error_message: str | None = None
-    verified: bool = True
-    mutants: list[MutantItemInput] = Field(default_factory=list)
-
-
 class EvaluateRunInput(BaseModel):
+    """Public HTTP run evaluation trigger: accepts only an owned execution_id (anti-spoofing H02)."""
+
+    model_config = ConfigDict(extra="forbid")
+
     execution_id: uuid.UUID | None = None
-    run_status: RunLifecycleStatus | None = None
-    generated_code: str | None = None
-    snapshot_id: uuid.UUID | None = None
-    source_id: uuid.UUID | None = None
-    source_revision: int | None = Field(default=None, ge=1)
-    source_code: str | None = None
-    source_sha256: str | None = None
-    target_function: str | None = None
-    failure_reason: str | None = None
-    coverage_trace: CoverageTraceInput | None = None
-    # FR-EVL-003 (#53): raw `coverage json` report (statements + branches); takes precedence over coverage_trace.
-    coverage_report: dict[str, Any] | None = None
-    coverage_runner_status: Literal["COMPLETED", "FAILED", "TIMEOUT", "ERROR"] = "COMPLETED"
-    mutation_report: MutationReportInput | None = None
+
+
+class SnapshotGenerationSuccessInput(BaseModel):
+    """Public HTTP snapshot generation-success trigger: forbids client-supplied run overrides (H02)."""
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class MetricRecordOutput(BaseModel):
     id: uuid.UUID
     project_id: uuid.UUID
     snapshot_id: uuid.UUID | None
-    run_id: uuid.UUID
+    run_id: uuid.UUID | None = None
+    execution_id: uuid.UUID | None = None
+    evaluation_key: str | None = Field(default=None, max_length=64)
+    legacy_run_id: uuid.UUID | None = None
     metric_name: MetricName
     state: MetricState
     numeric_value: float | None
     numerator: int | None
     denominator: int | None
     reason: str | None
-    source_sha256: str
+    source_sha256: str | None = None
     details: dict[str, Any]
     provenance: dict[str, Any] | None = None
     evaluated_at: datetime
@@ -84,6 +55,7 @@ class AssertionItemOutput(BaseModel):
     status: str
     strength: AssertionStrength
     explanation: str
+    rubric_label: RubricLabel | None = None
 
 
 class AssertionDetailsOutput(BaseModel):
@@ -123,9 +95,10 @@ class RunEvaluationOutput(BaseModel):
     project_id: uuid.UUID
     run_id: uuid.UUID
     execution_id: uuid.UUID | None = None
+    evaluation_key: str | None = Field(default=None, max_length=64)
     evaluation_scope: Literal["execution", "run"] = "run"
     snapshot_id: uuid.UUID | None
-    source_sha256: str
+    source_sha256: str | None = None
     evaluated_at: datetime
     metric_records: list[MetricRecordOutput]
     assertion_details: AssertionDetailsOutput
@@ -133,42 +106,36 @@ class RunEvaluationOutput(BaseModel):
     coverage_details: CoverageDetailsOutput | None
 
 
-class SnapshotRunEvaluationItem(BaseModel):
-    run_id: uuid.UUID
-    run_status: RunLifecycleStatus = RunLifecycleStatus.COMPLETED
-    generated_code: str | None = None
-    target_function: str | None = None
-    failure_reason: str | None = None
-
-
-class SnapshotGenerationSuccessInput(BaseModel):
-    runs: list[SnapshotRunEvaluationItem] | None = None
-
-
 class SnapshotGenerationSuccessOutput(BaseModel):
     project_id: uuid.UUID
     snapshot_id: uuid.UUID
-    source_sha256: str
+    source_sha256: str | None = None
     total_planned_runs: int
+    dispatched_runs: int = 0
     evaluated_runs: int
     valid_runs: int
     metric: MetricRecordOutput
 
 
 class AssertionReviewItemInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     assertion_id: str = Field(min_length=1, max_length=64)
     rubric_label: RubricLabel
     notes: str | None = Field(default=None, max_length=4000)
 
 
 class AssertionReviewBatchInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     reviews: list[AssertionReviewItemInput] = Field(min_length=1)
 
 
 class AssertionReviewOutput(BaseModel):
     id: uuid.UUID
     project_id: uuid.UUID
-    run_id: uuid.UUID
+    run_id: uuid.UUID | None = None
+    legacy_run_id: uuid.UUID | None = None
     assertion_id: str
     rubric_label: RubricLabel
     notes: str | None

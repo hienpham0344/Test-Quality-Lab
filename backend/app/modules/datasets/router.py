@@ -9,7 +9,7 @@ from app.core.exceptions import AppError, ErrorCode
 from app.infrastructure.database.session import get_db
 from app.modules.auth.dependencies import current_user
 from app.modules.auth.models import User
-from app.modules.datasets.constants import MAX_REQUEST_BYTES
+from app.modules.datasets.constants import DEFAULT_SCHEMA_VERSION, MAX_REQUEST_BYTES
 from app.modules.datasets.csv_import import PREVIEW_ROWS, decode_mapping
 from app.modules.datasets.service import DatasetService
 
@@ -19,6 +19,7 @@ router = APIRouter(prefix="/projects/{project_id}/datasets", tags=["datasets"])
 class DatasetInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     rows: list[dict]
+    schema_version: str = DEFAULT_SCHEMA_VERSION
 
 
 class SelectionInput(BaseModel):
@@ -37,6 +38,7 @@ class DatasetOutput(BaseModel):
     id: uuid.UUID
     project_id: uuid.UUID
     current_revision: int
+    original_sha256: str | None
     created_at: datetime
     updated_at: datetime
 
@@ -46,6 +48,10 @@ class VersionOutput(BaseModel):
     dataset_id: uuid.UUID
     revision: int
     sha256: str
+    original_sha256: str | None
+    mapping: dict[str, str] | None
+    delimiter: str | None
+    schema_version: str | None
     rows: list[dict]
     selected_rows: list[int]
     reference_source_id: uuid.UUID | None
@@ -117,6 +123,7 @@ async def preview_csv(
 async def import_csv(
     project_id: uuid.UUID,
     request: Request,
+    schema_version: str = Query(default=DEFAULT_SCHEMA_VERSION),
     mapping: str | None = Query(default=None, description="JSON canonical field -> CSV header"),
     delimiter: str | None = Query(default=None, description="Comma or semicolon; omit to detect"),
     user: User = Depends(current_user),
@@ -127,7 +134,7 @@ async def import_csv(
     )
     try:
         version = DatasetService(db).import_csv(
-            user.id, project_id, data, decode_mapping(mapping), delimiter
+            user.id, project_id, data, decode_mapping(mapping), delimiter, schema_version=schema_version
         )
     except (TypeError, ValueError) as exc:
         raise AppError(ErrorCode.CSV_SCHEMA, str(exc)) from exc
@@ -145,7 +152,9 @@ async def create_dataset(
 ):
     payload = await _dataset_input(request)
     try:
-        version = DatasetService(db).create(user.id, project_id, payload.rows)
+        version = DatasetService(db).create(
+            user.id, project_id, payload.rows, schema_version=payload.schema_version
+        )
     except (TypeError, ValueError) as exc:
         raise AppError(ErrorCode.CSV_SCHEMA, str(exc)) from exc
     if version is None:

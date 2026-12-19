@@ -3,10 +3,36 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from string import Formatter
 
 from app.core.exceptions import AppError, ErrorCode
+from app.core.logging import REDACTED, redact_secrets
+
+_SECRET_ASSIGNMENT = re.compile(
+    r"""(?i)(\b(?:api[_-]?key|secret|password|access_token|refresh_token|token)\b["']?\s*[:=]\s*)"""
+    r"""(?:(["'])(?:\\.|(?!\2)[^\\\r\n])+\2|[^\s,;]+)"""
+)
+
+
+def scrub_text(text: str, extra_secrets: Sequence[str] = ()) -> str:
+    def replace(match: re.Match[str]) -> str:
+        quote = match.group(2) or ""
+        return f"{match.group(1)}{quote}{REDACTED}{quote}"
+
+    return _SECRET_ASSIGNMENT.sub(replace, redact_secrets(text, extra_secrets))
+
+
+def reject_prompt_secrets(**fields: str | None) -> None:
+    for field, value in fields.items():
+        if value and scrub_text(value) != value:
+            raise AppError(
+                ErrorCode.INPUT_INVALID,
+                "PROMPT_SECRET_DETECTED: Raw credentials or secrets are not allowed in prompt templates",
+                fields={field: "PROMPT_SECRET_DETECTED"},
+            )
+
 
 ALLOWED_PROMPT_VARIABLES: frozenset[str] = frozenset(
     {
@@ -78,13 +104,13 @@ def extract_template_variables(system_template: str | None, user_template: str) 
     return sorted(vars_found)
 
 
-def compute_template_sha256(
-    strategy: str, system_template: str | None, user_template: str
-) -> str:
+def compute_template_sha256(strategy: str, system_template: str | None, user_template: str) -> str:
     canonical = json.dumps(
         {
             "strategy": strategy,
-            "system_template": normalize_newlines(system_template) if system_template is not None else None,
+            "system_template": normalize_newlines(system_template)
+            if system_template is not None
+            else None,
             "user_template": normalize_newlines(user_template),
         },
         sort_keys=True,

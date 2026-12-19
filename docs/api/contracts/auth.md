@@ -8,14 +8,14 @@ Base URL: `/api/v1/auth` · Machine-readable schema: `GET /openapi.json` · Manu
 - JSON bodies, `snake_case` fields. Unknown request fields are rejected.
 - Authenticated routes need `Authorization: Bearer <access_token>`.
 - Tokens are opaque random strings, not JWTs. Do not decode them.
-- Lifetimes: access token **15 min**, refresh token **1 day**, verification link **24 h**,
+- Lifetimes (`NFR-SEC-001`): access token **1 hour (`3600` s)**, refresh token **1 day (`86400` s)**, verification link **24 h**,
   reset link **30 min**.
 - Public routes are rate limited per IP (and per email where the request has one):
 
   | Route | Limit per IP | Limit per email |
   |---|---|---|
   | register | 5/min | 3/hour |
-  | login | 20/min | 10/15 min |
+  | login | 20/min | 10 per 900 s |
   | verification/request | 5/min | 3/hour |
   | password/forgot | 5/min | 3/hour |
   | verify | 20/min | — |
@@ -56,7 +56,7 @@ Base URL: `/api/v1/auth` · Machine-readable schema: `GET /openapi.json` · Manu
 
 | Field | Type | Required | Rules |
 |---|---|---|---|
-| email | string | yes | valid address, ≤ 320 chars; trimmed and lower-cased |
+| email | string | yes | strict RFC address (no `..`, leading/trailing `.` or `-` domain labels, valid TLD), ≤ 320 chars; trimmed and lower-cased |
 | password | string | yes | 12–1024 characters |
 | confirm_password | string | yes | must equal `password` |
 | display_name | string \| null | no | trimmed, ≤ 100 chars; blank → `null` |
@@ -74,15 +74,18 @@ All invalid fields are reported together.
 | 409 AUTH_DUPLICATE_EMAIL | email taken | show error on email, link to sign in |
 | 503 SERVICE_UNAVAILABLE | email queue down | "try again"; the account stays inactive |
 
-Retry rule: registering again with the **same email and password** while unverified only re-sends
-the link (no duplicate account). Another password → 409.
+Duplicate rule (`SRS §3.15`): re-registering an existing email (verified or unverified) returns a uniform
+`409 AUTH_DUPLICATE_EMAIL` without probing password digests or leaking verification state. Use
+`POST /verification/request` (or alias `POST /verify-email/resend`) to request a fresh verification link.
 
-### POST /verification/request — UC-01 A1 (resend)
+### POST /verification/request (and alias POST /verify-email/resend) — UC-01 A1 (resend)
 
 Body `{ "email": "user@example.com" }` → **200**
 `{ "status": "request_accepted", "message": "…" }`.
-Same answer for unknown, verified and unverified emails (no account disclosure). A new link
-**invalidates all older verification links**. Errors: 400 (bad email), 429, 503.
+Same answer for unknown, verified and unverified emails (no account disclosure). Prior active
+verification links are invalidated **only after** the replacement token is persisted and queued
+for delivery (preserving the existing active link if queueing fails). Final worker retry exhaustion
+records an `auth.verification_delivery_failed` audit event without secrets. Errors: 400 (bad email), 429, 503.
 
 ### POST /verify — FR-AUT-005
 
@@ -100,7 +103,7 @@ from the address bar and POSTs it. Errors: `400 AUTH_INVALID_TOKEN`; show a rese
 
 Body `{ "email": "user@example.com", "password": "…" }` → **200**
 ```json
-{ "access_token": "…", "refresh_token": "…", "token_type": "bearer", "expires_in": 900 }
+{ "access_token": "…", "refresh_token": "…", "token_type": "bearer", "expires_in": 3600 }
 ```
 
 | Error | When | Frontend should |
@@ -119,8 +122,10 @@ Bearer access token → **200** `{ "id": "uuid", "email": "…", "display_name":
 
 ### POST /refresh — FR-AUT-003
 
-Body `{ "token": "<refresh_token>" }` → **200** new token pair (same shape as login).
-The old access **and** refresh tokens stop working immediately (rotation).
+Body `{ "token": "<refresh_token>" }` → **200** new token pair (same shape as login, `expires_in: 3600`).
+The old access **and** refresh tokens stop working immediately (rotation). Concurrent `/refresh` and
+`/logout` calls are serialized via `user -> session` locks and conditional SQL revocation checks against
+`revoked_at IS NULL` and `User.auth_epoch` so a revoked session never mints an unrevoked replacement.
 `401 AUTH_SESSION_INVALID` when the refresh token is unknown, used, expired or revoked.
 
 Frontend rule: on a `401` from an authenticated call, call `/refresh` **once** and retry;
@@ -144,6 +149,9 @@ Revokes the session and its refresh token. Repeating it, or using an unknown tok
 
 ## Change log
 
+- 2026-12-18 — SRS v1.2 alignment: access token TTL updated to **1 hour (`3600` s)** per `NFR-SEC-001`;
+  strict RFC email validation; uniform `409 AUTH_DUPLICATE_EMAIL` on duplicate registration; safe link
+  replacement + delivery-failure audit + `/verify-email/resend` alias; serialized concurrent `refresh` vs `logout`.
 - 2026-11-08 — UC-01/UC-02 completed. **Breaking:** error bodies use the standard shape;
   register requires `confirm_password`; duplicate email is 409 (was 422); invalid input is 400
   (was 422); unverified login is 403 (was 401); refresh token lifetime 1 day (was 7); added

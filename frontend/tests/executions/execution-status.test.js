@@ -58,26 +58,25 @@ describe('execution-status utility (UC-08 / UC-10)', () => {
     })
   })
 
-  describe('calculateMutationScore (UC-10 DoD)', () => {
-    it('calculates mutation score percentage according to equation', () => {
-      // 15 killed out of 20 total = 75.0%
-      expect(calculateMutationScore(15, 20)).toBe(75.0)
-      // 18 killed out of 22 total with 2 equivalent = 18 / 20 = 90.0%
-      expect(calculateMutationScore(18, 22, 2)).toBe(90.0)
+  describe('calculateMutationScore (SRS v1.2 Appendix D & BR-10)', () => {
+    it('calculates mutation score using strictly Killed / (Killed + Survived) * 100', () => {
+      // 15 killed, 5 survived -> 15 / 20 = 75.0%
+      expect(calculateMutationScore(15, 5)).toBe(75.0)
+      // 18 killed, 2 survived -> 18 / 20 = 90.0%
+      expect(calculateMutationScore(18, 2)).toBe(90.0)
     })
 
-    it('returns true numeric 0 when 0 mutants killed (distinct from N/A)', () => {
+    it('returns true numeric 0 when 0 mutants killed and >= 1 survived (distinct from N/A)', () => {
       const res = calculateMutationScore(0, 15)
       expect(res).toBe(0)
       expect(typeof res).toBe('number')
     })
 
-    it('returns N/A for non-viable pools or missing data without fabricating values', () => {
+    it('returns N/A when viable denominator (Killed + Survived) is 0 or invalid', () => {
       expect(calculateMutationScore(0, 0)).toBe('N/A')
       expect(calculateMutationScore(null, 10)).toBe('N/A')
       expect(calculateMutationScore(5, null)).toBe('N/A')
-      // equivalent equals total
-      expect(calculateMutationScore(0, 5, 5)).toBe('N/A')
+      expect(calculateMutationScore(-1, 5)).toBe('N/A')
     })
   })
 
@@ -192,23 +191,23 @@ describe('execution-status utility (UC-08 / UC-10)', () => {
       })
     })
 
-    describe('calculateAssertionQualityScore', () => {
-      it('calculates score according to equation and coverage factor', () => {
-        expect(calculateAssertionQualityScore(8, 10, 1.0)).toBe(80.0)
-        expect(calculateAssertionQualityScore(10, 10, 0.9)).toBe(90.0)
+    describe('calculateAssertionQualityScore (SRS v1.2 Appendix D)', () => {
+      it('calculates score according to Meaningful reviewed assertions / Reviewed assertions * 100', () => {
+        expect(calculateAssertionQualityScore(8, 10)).toBe(80.0)
+        expect(calculateAssertionQualityScore(9, 10)).toBe(90.0)
       })
 
-      it('returns true numeric 0 when 0 effective assertions', () => {
-        const res = calculateAssertionQualityScore(0, 10, 1.0)
+      it('returns true numeric 0 when 0 meaningful assertions among reviewed assertions', () => {
+        const res = calculateAssertionQualityScore(0, 10)
         expect(res).toBe(0)
         expect(typeof res).toBe('number')
       })
 
       it('clamps score between 0 and 100', () => {
-        expect(calculateAssertionQualityScore(15, 10, 1.5)).toBe(100.0)
+        expect(calculateAssertionQualityScore(15, 10)).toBe(100.0)
       })
 
-      it('returns N/A when total assertions is 0 or invalid', () => {
+      it('returns N/A when reviewed assertions is 0 (0 assertions or unreviewed) or invalid', () => {
         expect(calculateAssertionQualityScore(0, 0)).toBe('N/A')
         expect(calculateAssertionQualityScore(null, 10)).toBe('N/A')
       })
