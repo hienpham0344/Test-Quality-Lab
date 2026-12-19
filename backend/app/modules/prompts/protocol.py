@@ -3,7 +3,7 @@
 import json
 import re
 from copy import deepcopy
-from typing import Any
+from typing import Any, Literal
 
 from app.core.exceptions import AppError, ErrorCode
 from app.core.srs_contracts import PromptOrigin
@@ -14,7 +14,7 @@ try:
 except ImportError:
     validator_for = None
 
-TBD04_OFFICIAL_TEMPLATES_APPROVED = False
+TBD04_OFFICIAL_TEMPLATES_APPROVED: Literal[False] = False
 _VERSION = re.compile(r"[A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*")
 _TYPES = {"array", "boolean", "integer", "null", "number", "object", "string"}
 

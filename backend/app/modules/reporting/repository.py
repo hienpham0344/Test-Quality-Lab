@@ -6,11 +6,12 @@ import uuid
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 import sqlalchemy as sa
 from sqlalchemy import delete, func, or_, select
 from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from app.modules.evaluation.models import AssertionReview, MetricName, MetricRecord
@@ -1280,7 +1281,7 @@ class ReportingRepository:
                     Execution.id.in_(target.execution_ids),
                 )
             )
-            exec_deleted = int(exec_res.rowcount or 0)
+            exec_deleted = int(cast(CursorResult[Any], exec_res).rowcount or 0)
 
         if target.has_generation_run:
             self.db.execute(
@@ -1303,6 +1304,6 @@ class ReportingRepository:
 
         return {
             "deleted_executions": exec_deleted,
-            "deleted_metrics": int(met_res.rowcount or 0),
-            "deleted_reviews": int(rev_res.rowcount or 0),
+            "deleted_metrics": int(cast(CursorResult[Any], met_res).rowcount or 0),
+            "deleted_reviews": int(cast(CursorResult[Any], rev_res).rowcount or 0),
         }

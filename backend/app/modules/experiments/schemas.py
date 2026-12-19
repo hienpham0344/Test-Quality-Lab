@@ -151,7 +151,7 @@ class SnapshotSummaryOutput(BaseModel):
     snapshot_sha256: str
     created_at: datetime
 
-    @computed_field
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def input_mode(self) -> ExperimentInputMode:
         return derive_experiment_input_mode(self.source_id, self.dataset_id)

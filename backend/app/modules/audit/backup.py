@@ -515,11 +515,14 @@ def export_project_backup(
         )
         snap_mode = derive_experiment_input_mode(snap.source_id, snap.dataset_id).value
         if snap.source_id is not None and snap.frozen_code is not None:
-            clean_code: str | None = redact_secrets(snap.frozen_code)
-            clean_src_sha: str | None = hashlib.sha256(clean_code.encode("utf-8")).hexdigest()
+            redacted_snap_code = redact_secrets(snap.frozen_code)
+            snap_clean_code: str | None = redacted_snap_code
+            clean_src_sha: str | None = hashlib.sha256(
+                redacted_snap_code.encode("utf-8")
+            ).hexdigest()
             clean_src_rev: int | None = snap.source_revision
         else:
-            clean_code = None
+            snap_clean_code = None
             clean_src_sha = None
             clean_src_rev = None
 
@@ -592,7 +595,7 @@ def export_project_backup(
             source_id=snap.source_id,
             source_revision=clean_src_rev,
             source_sha256=clean_src_sha,
-            frozen_code=clean_code,
+            frozen_code=snap_clean_code,
             frozen_functions=clean_fns,
             dataset_id=snap.dataset_id,
             dataset_revision=snap.dataset_revision,
@@ -619,7 +622,7 @@ def export_project_backup(
                 "source_id": _uuid_or_none(snap.source_id),
                 "source_revision": clean_src_rev,
                 "source_sha256": clean_src_sha,
-                "frozen_code": clean_code,
+                "frozen_code": snap_clean_code,
                 "frozen_functions": clean_fns,
                 "dataset_id": _uuid_or_none(snap.dataset_id),
                 "dataset_revision": snap.dataset_revision,
@@ -1184,15 +1187,17 @@ def _verify_bundle_integrity(bundle: dict[str, Any]) -> None:
                 "Snapshot references unknown experiment_id in backup bundle",
                 {"snapshots": str(exp_uuid)},
             )
-        src_uuid = _parse_optional_uuid(snap.get("source_id"), field_name="snapshots.source_id")
+        snap_src_uuid = _parse_optional_uuid(
+            snap.get("source_id"), field_name="snapshots.source_id"
+        )
         ds_uuid = _parse_optional_uuid(snap.get("dataset_id"), field_name="snapshots.dataset_id")
-        if src_uuid is None and ds_uuid is None:
+        if snap_src_uuid is None and ds_uuid is None:
             raise AppError(
                 ErrorCode.INPUT_INVALID,
                 "ExperimentSnapshot requires source_id or dataset_id",
                 {"snapshots": str(snap_uuid)},
             )
-        derived_snap_mode = derive_experiment_input_mode(src_uuid, ds_uuid).value
+        derived_snap_mode = derive_experiment_input_mode(snap_src_uuid, ds_uuid).value
         if snap.get("input_mode") is not None and snap.get("input_mode") != derived_snap_mode:
             raise AppError(
                 ErrorCode.INPUT_INVALID,
@@ -1203,7 +1208,7 @@ def _verify_bundle_integrity(bundle: dict[str, Any]) -> None:
         src_rev = snap.get("source_revision")
         src_sha = snap.get("source_sha256")
         frozen_code = snap.get("frozen_code")
-        if src_uuid is None:
+        if snap_src_uuid is None:
             if src_rev is not None or src_sha is not None or frozen_code is not None:
                 raise AppError(
                     ErrorCode.INPUT_INVALID,
@@ -1254,7 +1259,7 @@ def _verify_bundle_integrity(bundle: dict[str, Any]) -> None:
                 {"snapshots": str(snap_uuid)},
             )
 
-        is_csv_only = src_uuid is None
+        is_csv_only = snap_src_uuid is None
         _validate_embedded_python_rows(
             snap.get("frozen_rows"),
             field_name="snapshots.frozen_rows",
@@ -1353,7 +1358,7 @@ def _verify_bundle_integrity(bundle: dict[str, Any]) -> None:
             experiment_id=exp_uuid,
             project_id=uuid.uuid4(),
             snapshot_number=int(snap.get("snapshot_number") or 1),
-            source_id=src_uuid,
+            source_id=snap_src_uuid,
             source_revision=int(src_rev) if src_rev is not None else None,
             source_sha256=str(src_sha) if src_sha is not None else None,
             frozen_code=frozen_code,
@@ -1903,8 +1908,9 @@ def restore_project_backup(
         if old_src_uuid is not None:
             mapped_src_id: uuid.UUID | None = source_id_map.get(str(old_src_uuid), old_src_uuid)
             src_rev: int | None = int(snap_data["source_revision"])
-            frozen_code: str | None = redact_secrets(str(snap_data["frozen_code"]))
-            src_sha: str | None = hashlib.sha256(frozen_code.encode("utf-8")).hexdigest()
+            redacted_frozen = redact_secrets(str(snap_data["frozen_code"]))
+            frozen_code: str | None = redacted_frozen
+            src_sha: str | None = hashlib.sha256(redacted_frozen.encode("utf-8")).hexdigest()
         else:
             mapped_src_id = None
             src_rev = None
@@ -1916,9 +1922,10 @@ def restore_project_backup(
         )
         if old_ds_uuid is not None:
             mapped_ds_id: uuid.UUID | None = dataset_id_map.get(str(old_ds_uuid), old_ds_uuid)
-            ds_rev: int | None = int(snap_data["dataset_revision"])
+            ds_rev_int = int(snap_data["dataset_revision"])
+            ds_rev: int | None = ds_rev_int
             mapped_ds_sha: str | None = dataset_rev_sha_map.get(
-                (str(old_ds_uuid), ds_rev), str(snap_data["dataset_sha256"]).lower()
+                (str(old_ds_uuid), ds_rev_int), str(snap_data["dataset_sha256"]).lower()
             )
         else:
             mapped_ds_id = None

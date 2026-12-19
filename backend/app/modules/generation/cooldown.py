@@ -5,6 +5,7 @@ import math
 import time
 import uuid
 from threading import Lock
+from typing import cast
 
 from redis import Redis
 from redis.backoff import NoBackoff
@@ -40,7 +41,7 @@ class ProviderCooldown:
             return local
         if self.redis is not None:
             try:
-                return max(0.0, self.redis.pttl(key) / 1000)
+                return max(0.0, cast(int, self.redis.pttl(key)) / 1000)
             except (RedisError, OSError, ValueError):
                 pass
         return 0.0
@@ -60,7 +61,7 @@ class ProviderCooldown:
                     "redis.call('set',KEYS[1],'1','EX',ARGV[1]) end",
                     1,
                     key,
-                    seconds,
+                    str(seconds),
                 )
             except (RedisError, OSError, ValueError):
                 pass

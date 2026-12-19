@@ -542,9 +542,9 @@ class StrategySummaryService:
                 )
             )
 
-        for rep, snap in qres.standalone_report_runs:
-            view = ReportingRepository._from_report_record(rep, snap=snap)
-            entries.append(self._entry_from_unified_view(view, snap=snap))
+        for rep, rep_snap in qres.standalone_report_runs:
+            view = ReportingRepository._from_report_record(rep, snap=rep_snap)
+            entries.append(self._entry_from_unified_view(view, snap=rep_snap))
 
         return entries
 

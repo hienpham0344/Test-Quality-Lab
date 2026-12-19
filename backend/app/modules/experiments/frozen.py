@@ -24,7 +24,7 @@ class FrozenTargetKey(NamedTuple):
     function_name: str
 
 
-def frozen_target_key(target_source_sha256: str, function_name: str) -> FrozenTargetKey:
+def frozen_target_key(target_source_sha256: object, function_name: object) -> FrozenTargetKey:
     if not isinstance(target_source_sha256, str) or not re.fullmatch(
         r"[0-9a-fA-F]{64}", target_source_sha256
     ):

@@ -138,7 +138,7 @@ class PromptRegistryService:
         return PromptVersionOutput(
             id=row.id,
             template_id=row.template_id,
-            origin=row.origin,
+            origin=PromptOrigin(row.origin),
             schema_version=row.schema_version,
             output_schema=row.output_schema,
             strategy=StrategyCode(row.strategy),

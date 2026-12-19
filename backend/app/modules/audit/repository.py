@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import typing
 import uuid
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Text, cast, delete, func, or_, select
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
 from app.modules.audit.models import AuditEvent
@@ -55,7 +57,7 @@ class AuditRepository:
         if not expired:
             return 0
         result = self.db.execute(delete(AuditEvent).where(AuditEvent.created_at < cutoff))
-        return int(result.rowcount or 0)
+        return int(typing.cast(CursorResult[Any], result).rowcount or 0)
 
     def prune_terminal_execution_logs_before(self, cutoff: datetime) -> int:
         """Clear raw runner log payloads on terminal executions older than cutoff.

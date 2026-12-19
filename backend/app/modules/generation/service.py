@@ -773,7 +773,7 @@ class GenerationExecutionService:
                     "syntax_valid": "syntax",
                     "structure_valid": "structure",
                     "target_linked": "target_link",
-                }.get(check.failed_stage, "collection")
+                }.get(check.failed_stage or "", "collection")
                 result.error = RunErrorClass(
                     ProviderErrorKind.ARTIFACT, stage, RunErrorCode.ARTIFACT_INVALID, False
                 )
