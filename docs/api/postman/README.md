@@ -29,7 +29,7 @@ See the [source](../contracts/sources.md) and [dataset](../contracts/datasets.md
 | `generation` | Inspect the dashboard, start a job, inspect artifacts and cancel an active job. A live start can contact the configured provider. |
 | `executions` | Trigger, list, read and cancel executions. Untrusted execution stays blocked by `SANDBOX_DISABLED`. |
 | `evaluations` | Evaluate a run, check rejected client evidence, review assertions and compute generation success. |
-| `reports` | Summary, progress with optional `snapshot_id` and `experiment_id`, history, strategy summary and results. Successful CSV checks need matching rows. The collection checks 137 `results.csv` columns, nine fields per metric in `strategy-comparison.csv`, and `422 INPUT_INVALID` for empty exports. Run deletion is destructive and rejects non-terminal states with `409 RUN_INVALID_STATE`. |
+| `reports` | Summary, progress with optional `snapshot_id` and `experiment_id`, history, strategy summary and results. Successful CSV checks need matching rows. The collection checks 137 `runs.csv` columns, nine fields per metric in `strategy-comparison.csv`, and `422 INPUT_INVALID` for empty exports. Run deletion is destructive and rejects non-terminal states with `409 RUN_INVALID_STATE`. |
 | `audit` | Read audit events, check integrity, clean up orphaned artifacts and export or restore backups. |
 
 Keep passwords, tokens and provider keys out of shared files. Clear local values and captured responses before exporting a collection or environment.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import math
 from pathlib import Path
 
@@ -35,6 +36,7 @@ from app.modules.evaluation.mutation import (
     parse_mutmut_report,
     score_mutation_results,
 )
+from app.modules.evaluation.service import EvaluationService
 from app.modules.evaluation.validity import (
     extract_python_code,
     is_response_structurally_valid,
@@ -44,6 +46,41 @@ from app.modules.evaluation.validity import (
     score_syntax_validity,
     validate_generated_test_code,
 )
+from app.modules.generation.artifacts import check_generated_output
+from app.modules.generation.models import GenerationAttempt, GenerationRun
+from app.modules.prompts.protocol import DEFAULT_PYTEST_MODULE_SCHEMA
+
+
+@pytest.mark.parametrize("module", ["", " \t\n", "\u2003"])
+@pytest.mark.parametrize("recorded_attempt", [False, True])
+def test_no_module_has_no_syntax_denominator(db, module, recorded_attempt):
+    raw = json.dumps({"test_module": module})
+    schema = DEFAULT_PYTEST_MODULE_SCHEMA
+    check = check_generated_output(raw, "f", schema)
+    assert check.failed_stage == "parsed" and check.parsed_code is None
+    run = GenerationRun(generated_code=raw, validation=check.to_json())
+    attempts = [GenerationAttempt(attempt_no=1, validation=check.to_json())] if recorded_attempt else []
+    received, valid, ok, code, _ = EvaluationService(db)._evaluate_attempts_structural(
+        run, attempts, output_schema=schema
+    )
+    assert (received, valid, ok, code) == (1, 0, False, None)
+    for candidate in (raw, code):
+        score = score_syntax_validity("FAILED", candidate)
+        assert score.state == MetricState.NOT_APPLICABLE
+        assert score.denominator == 0 and score.numeric_value is None
+
+
+def test_schema_valid_non_python_payload_does_not_become_a_python_dict_artifact(db):
+    schema = {"type": "object", "required": ["cases"], "properties": {"cases": {"type": "array"}}}
+    run = GenerationRun(generated_code='{"cases":[]}')
+    attempt = GenerationAttempt(attempt_no=1, validation={"schema_valid": True})
+    received, valid, ok, code, _ = EvaluationService(db)._evaluate_attempts_structural(
+        run, [attempt], output_schema=schema
+    )
+    assert (received, valid, ok, code) == (1, 1, True, None)
+    score = score_syntax_validity("FAILED", code, schema_valid=ok)
+    assert score.state == MetricState.NOT_APPLICABLE
+    assert score.denominator == 0 and score.numeric_value is None
 
 
 class TestMetricOutcomeAndEligibility:

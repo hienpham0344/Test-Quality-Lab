@@ -542,6 +542,33 @@ describe('Experiment setup wizard', () => {
     })
   })
 
+  it.each([
+    [{}, true],
+    [{ reference_source_id: 'linked-source' }, false],
+    [{ source_version_id: 'linked-version' }, false],
+    [{ reference_sha256: 'a'.repeat(64) }, false],
+  ])('infers legacy CSV_ONLY targets for version %j', async (reference, expected) => {
+    const row = { status: 'valid', source_sha256: 'a'.repeat(64) }
+    intercept('/datasets/dataset-1/versions/3', () => Response.json({
+      dataset_id: dataset.id, revision: 3, ...reference,
+      rows: [
+        { ...row, row_number: 2, function_name: 'legacy_target' },
+        { ...row, row_number: 3, function_name: 'explicit_target', source_origin: 'embedded' },
+        { ...row, row_number: 4, function_name: 'reference_target', source_origin: 'reference' },
+        { ...row, row_number: 5, function_name: 'excluded_target', has_embedded_source: false },
+      ],
+    }))
+    await renderWizard()
+    await vi.waitFor(() => expect(get('input[value="CSV_ONLY"]')).not.toBeNull())
+    await act(async () => get('input[value="CSV_ONLY"]').click())
+    await vi.waitFor(() => expect(get('#experiment-csv-dataset')).not.toBeNull())
+    await setInput('#experiment-csv-dataset', dataset.id)
+    await vi.waitFor(() => expect(container.textContent).toContain('explicit_target'))
+    expect(container.textContent.includes('legacy_target')).toBe(expected)
+    expect(container.textContent).not.toContain('reference_target')
+    expect(container.textContent).not.toContain('excluded_target')
+  })
+
   it('supports CSV_ONLY input mode with source_id: null and raises function limit to 500 (M06, H05)', async () => {
     const csvRows = [
       { row_number: 2, function_name: 'square', status: 'valid', has_embedded_source: true, source_sha256: 'a'.repeat(64) },

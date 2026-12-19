@@ -334,6 +334,7 @@ class EvaluationService:
             received = 0
             valid_count = 0
             latest_valid = False
+            artifact_code = None
             latest_reason: str | None = None
             for att in attempts:
                 has_response = (
@@ -349,7 +350,7 @@ class EvaluationService:
                 raw_for_attempt = (
                     (gen_run.generated_code or gen_run.parsed_code) if is_final_attempt else None
                 )
-                ok, _, reason = is_response_structurally_valid(
+                ok, extracted_code, reason = is_response_structurally_valid(
                     raw_for_attempt,
                     output_schema=output_schema,
                     validation=att.validation if isinstance(att.validation, Mapping) else None,
@@ -360,7 +361,8 @@ class EvaluationService:
                     latest_reason = reason
                 if is_final_attempt:
                     latest_valid = ok
-            artifact_code = self._artifact_code_for_run(gen_run) if latest_valid else None
+                    if ok and extracted_code:
+                        artifact_code = gen_run.parsed_code or extracted_code
             return received, valid_count, latest_valid, artifact_code, latest_reason
 
         # Legacy fallback when no GenerationAttempt rows exist for this run.
@@ -380,7 +382,7 @@ class EvaluationService:
             output_schema=output_schema,
             validation=gen_run.validation if isinstance(gen_run.validation, Mapping) else None,
         )
-        artifact_code = (gen_run.parsed_code or extracted_code) if ok else None
+        artifact_code = (gen_run.parsed_code or extracted_code) if ok and extracted_code else None
         return 1, (1 if ok else 0), ok, artifact_code, reason
 
     def _unpack_execution_evidence(

@@ -681,7 +681,7 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
     await expect(exportButton).toBeDisabled();
 
     for (const path of [
-      'results.csv?search=nonexistent-filter-xyz',
+      'runs.csv?search=nonexistent-filter-xyz',
       'strategy-comparison.csv?model=nonexistent-filter-xyz',
     ]) {
       const { data } = await apiRequest(`/projects/${fe03Proj.id}/reports/exports/${path}`, {

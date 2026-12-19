@@ -10,10 +10,11 @@ Base path: `/api/v1/projects/{project_id}/reports` (and `/api/v1/audit-events`, 
 2. **State Fidelity (`0.0` vs `N/A` vs `FAILED` vs `TIMEOUT`)**:
    - Finite numeric `0.0` (`MEASURED`) is preserved distinctly across JSON summaries, history rows, strategy matrices, and RFC 4180 CSV cells.
    - Aggregate sets containing only `FAILED` or `TIMEOUT` records preserve `"FAILED"` / `"TIMEOUT"` rather than collapsing to `"N/A"`.
+   - Each result row exposes redacted `metric_reasons` and `metric_provenance` by metric name. Recorded execution duration failures and timeouts retain the evaluator’s reason and versions in JSON and CSV. Execution status supplies a fallback only when the duration record is absent.
 3. **All 10 Official `Phụ lục D` Metrics Exposed Everywhere**:
    - `structural_validity`, `syntax_validity`, `pytest_collection`, `runtime_pass_rate`, `line_coverage` (Statement Coverage), `branch_coverage`, `mutation_score`, `assertion_quality`, `execution_duration` (`seconds`), and `generation_success_rate` (plus `generation_success` compatibility alias).
 4. **Shared Filter Scope (`run_filter_params` / `normalize_run_filters`)**:
-   - `/reports/summary`, `/reports/results`, `/reports/history`, and `/reports/exports/results.csv` share one normalized filter parser (`experiment_id`, `snapshot_id`, `status` in `QUEUED|RUNNING|PAUSED|COMPLETED|FAILED|TIMEOUT|CANCELLED`, `strategy` in `L1..L5`, `provider`, case-insensitive exact `model`, `function_name`, inclusive UTC `from`/`to`, and substring `search`), ensuring dashboard KPI cards always match the active filtered history table and exported CSV rows.
+   - `/reports/summary`, `/reports/results`, `/reports/history`, and `/reports/exports/runs.csv` share one normalized filter parser (`experiment_id`, `snapshot_id`, `status` in `QUEUED|RUNNING|PAUSED|COMPLETED|FAILED|TIMEOUT|CANCELLED`, `strategy` in `L1..L5`, `provider`, case-insensitive exact `model`, `function_name`, inclusive UTC `from`/`to`, and substring `search`), ensuring dashboard KPI cards always match the active filtered history table and exported CSV rows.
 
 ---
 
@@ -54,9 +55,10 @@ Returns `{project_id, snapshot_id, updated_at, planned_runs, total_runs, by_stat
 - Strategies are never ranked and no "winner" is declared.
 
 ### 6. Sanitized 137-Column Results CSV Export (`FR-RPT-005`, `UC-11`, `BR-12`)
-`GET /api/v1/projects/{project_id}/reports/exports/results.csv` -> `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition` exposed via CORS, RFC 4180 `\r\n`)
+`GET /api/v1/projects/{project_id}/reports/exports/runs.csv` -> `200 OK` (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition` exposed via CORS, RFC 4180 `\r\n`)
 
-- Uses the shared filters of `/reports/history` without pagination. `results.csv` has **137 columns**, including `seed_omission_reason`, `timeout_seconds` and `oracle_is_ground_truth`.
+- The legacy path `/reports/exports/results.csv` uses the same handler, filters, permissions and attachment filename.
+- Uses the shared filters of `/reports/history` without pagination. `runs.csv` has **137 columns**, including `seed_omission_reason`, `timeout_seconds` and `oracle_is_ground_truth`.
 - Both CSV endpoints return **`422 INPUT_INVALID`** when no rows match. The JSON error contains `detail.code = "INPUT_INVALID"` and `detail.message = "No matching report rows available to export"`. No CSV attachment is sent.
 - `ResultsDashboardPage` disables `export-csv-btn` while the search debounce is pending and when the history count is `0 matching runs`.
 - Exports full provenance (`project_id`, `experiment_id`, `snapshot_id`, `snapshot_sha256`, `input_mode`, `source_sha256`, `target_source_sha256`, `dataset_sha256`, `function_name`, `strategy`, `prompt_version`, `prompt_origin`, `prompt_sha256`, `schema_version`, `provider`, `model`, `repeat_index`, frozen generation `temperature`/`max_tokens`/`top_p`/`seed`/`seed_omission_reason`/`timeout_seconds`, `oracle_source`, `oracle_is_ground_truth`), plus **all 10 `Phụ lục D` metrics** with per-metric `value`/`state`, `numerator`, `denominator`, `unit`, `reason`, and `evaluator_version` / `formula_version` / `tool_version`.
@@ -67,7 +69,7 @@ Returns `{project_id, snapshot_id, updated_at, planned_runs, total_runs, by_stat
 
 - Uses the same `StrategySummaryService` as `GET /reports/strategy-summary`. Filters include `snapshot_id`, `experiment_id`, `snapshot_ids`, `model`, `baseline_strategy` and `strategies`. Zero rows return `422 INPUT_INVALID` with the message above.
 - Each of the 10 Appendix D metrics uses the nine columns `{metric}_mean`, `{metric}_min`, `{metric}_max`, `{metric}_pooled`, `{metric}_pooled_numerator`, `{metric}_pooled_denominator`, `{metric}_valid_samples`, `{metric}_excluded` and `{metric}_unit`. The CSV suffix `_pooled` corresponds to the JSON field `pooled_value`.
-- Condition and provenance columns are included. Text cells receive the same redaction and formula protection as `results.csv`.
+- Condition and provenance columns are included. Text cells receive the same redaction and formula protection as `runs.csv`.
 
 ### 8. Transactional `UC-13` Cascade Run Deletion (`FR-RPT-006`, `NFR-DAT-002`)
 `DELETE /api/v1/projects/{project_id}/reports/runs/{run_id}` -> `200 OK` (`ReportSummaryOutput`)

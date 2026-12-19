@@ -8,6 +8,7 @@ from app.core.exceptions import AppError, ErrorCode
 from app.core.srs_contracts import MAX_PLANNED_RUNS, MAX_TARGET_FUNCTIONS
 from app.infrastructure.llm import ProviderId, validate_model_id
 from app.modules.datasets.models import DatasetVersion
+from app.modules.datasets.service import with_source_origin
 from app.modules.experiments.frozen import FrozenTargetKey, target_key_from_row
 from app.modules.experiments.schemas import ExperimentConfigInput, ModelTargetInput
 from app.modules.prompts.models import StrategyCode
@@ -219,7 +220,7 @@ def resolve_selected_rows(
             )
         row = {
             **data,
-            **result,
+            **with_source_origin(result, dataset),
             "function_name": name,
             "python_source": data.get("python_source"),
             "dataset_id": str(dataset.dataset_id),
@@ -227,7 +228,7 @@ def resolve_selected_rows(
         }
         if source_sha256 is None:
             try:
-                if result.get("has_embedded_source") is not True or not result.get("source_sha256"):
+                if not row["has_embedded_source"] or not result.get("source_sha256"):
                     raise ValueError("Missing source digest")
                 key = target_key_from_row(row)
                 if key.target_source_sha256 not in inspected:

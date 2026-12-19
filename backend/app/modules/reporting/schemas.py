@@ -176,6 +176,8 @@ class ReportRunItemOutput(BaseModel):
     prompt_origin: str | None = None
     generation_latency_ms: int | None = None
     oracle_provenance: dict[str, Any] | None = None
+    metric_reasons: dict[str, str] = Field(default_factory=dict)
+    metric_provenance: dict[str, dict[str, Any]] = Field(default_factory=dict)
     comparability_status: ComparabilityStatus | None = None
     project_id: uuid.UUID
     snapshot_id: uuid.UUID | None

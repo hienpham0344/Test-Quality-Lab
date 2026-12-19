@@ -55,6 +55,17 @@ def extract_python_code(raw_output: str | None) -> ExtractedPythonCode:
     if not stripped:
         return ExtractedPythonCode(code="", extracted_from_fence=False)
 
+    # Legacy records may contain only the raw JSON wrapper, which is itself valid Python.
+    if stripped.startswith("{") and '"test_module"' in stripped:
+        try:
+            wrapper = json.loads(stripped)
+        except (ValueError, RecursionError):
+            wrapper = None
+        if isinstance(wrapper, dict) and "test_module" in wrapper:
+            module = wrapper["test_module"]
+            raw_output = module if isinstance(module, str) else ""
+            stripped = raw_output.strip()
+
     # If the text does not start with a markdown fence and already parses as valid Python AST,
     # preserve it as raw Python so embedded backticks inside string literals are untouched.
     if not stripped.startswith("```"):
@@ -409,7 +420,11 @@ def is_response_structurally_valid(
         for candidate_key in ("test_module", "test_code", "pytest_code", "code", "module"):
             val = parsed_json.get(candidate_key)
             if isinstance(val, str) and val.strip():
-                return True, extract_python_code(val).code, None
+                code = extract_python_code(val).code
+                if code.strip():
+                    return True, code, None
+        if "test_module" in parsed_json:
+            return False, None, "Response contains no Python test module"
         return True, None, None
 
     extracted = extract_python_code(raw_output)

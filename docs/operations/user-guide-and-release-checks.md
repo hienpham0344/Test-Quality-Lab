@@ -136,7 +136,7 @@ Covers operational workflows across `UC-01`–`UC-13` (`SRS v1.2`, `NFR-MNT-001`
 ### 1.9 Unified Strategy Comparison, 10-Metric CSV Exports, `UC-13` Delete & Retention (`UC-10`, `UC-11`, `UC-13`, `FR-RPT-001`–`006`)
 
 1. **Filter-Scoped Dashboard & Unified Strategy Comparison (`FR-EVL-006`, `FR-RPT-001`–`004`)**:
-   - `/reports/summary`, `/reports/results`, `/reports/history`, and `/reports/exports/results.csv` share identical filter semantics (including `search`) so KPI cards always match the filtered table.
+   - `/reports/summary`, `/reports/results`, `/reports/history`, and `/reports/exports/runs.csv` share identical filter semantics (including `search`) so KPI cards always match the filtered table.
    - Check progress with `snapshot_id` and `experiment_id` individually and together. Verify that CSV export is disabled during search debounce and at zero matches. Both export endpoints must reject an empty selection with `422 INPUT_INVALID`. Verify 137 results columns and the min, max and pooled fraction fields for each comparison metric.
    - `StrategySummaryService` powers both `GET /reports/strategy-summary` and `GET /reports/exports/strategy-comparison.csv`, pooling runs only when target SHA-256, function, provider/model, input mode, dataset selection, parameters, `schema_version`, `prompt_version`, and evaluator/tool version match (`COMPARABLE | INCOMPARABLE | INSUFFICIENT_EVIDENCE`), without ranking a "winner".
 2. **Transactional `UC-13` Cascade Run Deletion (`FR-RPT-006`, `NFR-DAT-002`)**:

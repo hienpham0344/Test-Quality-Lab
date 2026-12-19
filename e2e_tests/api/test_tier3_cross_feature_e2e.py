@@ -557,7 +557,7 @@ def test_t3_fe01_fe02_fe03_auth_gating_on_reports_and_csv_exports(
         for path in (
             f"/api/v1/projects/{project_id}/reports/results",
             f"/api/v1/projects/{project_id}/reports/strategy-summary?snapshot_id={snapshot['id']}",
-            f"/api/v1/projects/{project_id}/reports/exports/results.csv",
+            f"/api/v1/projects/{project_id}/reports/exports/runs.csv",
             f"/api/v1/projects/{project_id}/reports/exports/strategy-comparison.csv",
         ):
             resp = sess.request("GET", path)
@@ -873,6 +873,8 @@ def test_t3_fe06_fe02_fe03_metric_states_zero_na_failed_timeout_propagate_to_rep
     assert csv_by_strat["L2"]["assertion_quality_reason"] == na["reason"]
     for strategy, (state, reason) in faults.items():
         assert res_by_strat[strategy]["metrics"]["execution_duration"] == state
+        assert res_by_strat[strategy]["metric_reasons"]["execution_duration"] == reason
+        provenance = res_by_strat[strategy]["metric_provenance"]["execution_duration"]
         cell = strat_cells[strategy]["execution_duration"]
         assert cell["valid_samples"] == 0
         assert cell["excluded"] == {state: 1}
@@ -880,6 +882,7 @@ def test_t3_fe06_fe02_fe03_metric_states_zero_na_failed_timeout_propagate_to_rep
         assert row["execution_duration"] == state
         assert row["execution_duration_state"] == state
         assert row["execution_duration_reason"] == reason
+        assert row["execution_duration_evaluator_version"] == provenance["evaluator_version"]
 
 
 @pytest.mark.tier3

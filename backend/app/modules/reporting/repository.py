@@ -810,7 +810,11 @@ class ReportingRepository:
                     backed_by_record=False,
                 )
 
-            if selected_exec is not None and selected_exec.status.upper() != "COMPLETED":
+            if (
+                not projections["execution_duration"].backed_by_record
+                and selected_exec is not None
+                and selected_exec.status.upper() != "COMPLETED"
+            ):
                 state = selected_exec.status.upper()
                 projections["execution_duration"] = MetricProjection(
                     state=state if state in {"FAILED", "TIMEOUT"} else "N/A",

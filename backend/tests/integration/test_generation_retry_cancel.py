@@ -5,6 +5,7 @@ import hashlib
 import json
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -316,6 +317,37 @@ def test_transient_503_retries_only_remaining_runs_and_writes_verified_artifacts
         text = artifact_file.read_text(encoding="utf-8")
         assert secret not in text
         assert hashlib.sha256(text.encode("utf-8")).hexdigest() == run_item["artifact_sha256"]
+
+
+@pytest.mark.parametrize("retry_after,delay", [(None, 60), (1.25, 2), (7200, 7200)])
+def test_rate_limit_retry_waits_for_cooldown(gen_qa_api, monkeypatch, retry_after, delay):
+    from app.modules.generation import cooldown
+
+    now = 100.0
+    monkeypatch.setattr(cooldown, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(cooldown, "_expiries", {})
+    client = gen_qa_api["client"]
+    pid = gen_qa_api["proj_a_id"]
+    snap_id = _create_and_freeze_snapshot(client, pid, gen_qa_api["src_a_id"], repeats=1)
+    start = client.post(f"/api/v1/projects/{pid}/generation",
+                        json={"snapshot_id": snap_id, "request_id": "req-cooldown"})
+    assert start.status_code == 202
+    job_id = uuid.UUID(start.json()["job_id"])
+    adapter = MockLLMAdapter(ProviderId.GROQ, steps=[
+        MockHTTPError(status_code=429, body="Rate limited", retry_after=retry_after),
+        MockSuccess(content=json.dumps({"test_module": "def test_ok(): assert divide(4, 2) == 2"})),
+    ])
+    with Session(gen_qa_api["engine"]) as db:
+        service = GenerationExecutionService(
+            db, vault=gen_qa_api["vault"], registry=MockLLMAdapter.build_registry(adapter),
+            settings=gen_qa_api["settings"].model_copy(update={"redis_url": ""}),
+        )
+        with pytest.raises(TransientGenerationError) as retry:
+            service.execute_job(job_id)
+        assert retry.value.countdown == delay
+        now += retry.value.countdown
+        assert service.execute_job(job_id).status == "COMPLETED"
+        assert len(adapter.calls) == 2
 
 
 def test_401_reflected_key_is_redacted_failed_and_timeout_marks_timeout(gen_qa_api) -> None:

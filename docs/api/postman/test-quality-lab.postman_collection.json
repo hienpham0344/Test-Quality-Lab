@@ -3421,12 +3421,12 @@
           ]
         },
         {
-          "name": "GET /projects/{{project_id}}/reports/exports/results.csv",
+          "name": "GET /projects/{{project_id}}/reports/exports/runs.csv",
           "request": {
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/projects/{{project_id}}/reports/exports/results.csv?status=COMPLETED&strategy=L1",
+              "raw": "{{baseUrl}}/projects/{{project_id}}/reports/exports/runs.csv?status=COMPLETED&strategy=L1",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -3435,7 +3435,7 @@
                 "{{project_id}}",
                 "reports",
                 "exports",
-                "results.csv"
+                "runs.csv"
               ],
               "query": [
                 {
@@ -3523,12 +3523,12 @@
           ]
         },
         {
-          "name": "GET /projects/{{project_id}}/reports/exports/results.csv - empty filter (422)",
+          "name": "GET /projects/{{project_id}}/reports/exports/runs.csv - empty filter (422)",
           "request": {
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/projects/{{project_id}}/reports/exports/results.csv?search=nonexistent-filter-xyz",
+              "raw": "{{baseUrl}}/projects/{{project_id}}/reports/exports/runs.csv?search=nonexistent-filter-xyz",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -3537,7 +3537,7 @@
                 "{{project_id}}",
                 "reports",
                 "exports",
-                "results.csv"
+                "runs.csv"
               ],
               "query": [
                 {

@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from app.core.clock import utcnow
 from app.core.config import get_settings
 from app.core.exceptions import AppError, ErrorCode
-from app.core.logging import redact_secrets, redact_value
+from app.core.logging import SENSITIVE_FIELD, redact_secrets, redact_value
 from app.core.srs_contracts import (
     CSV_MAX_REQUEST_BYTES,
     PYTHON_SOURCE_MAX_BYTES,
@@ -143,10 +143,7 @@ def _safe_csv(raw: bytes | None) -> str | None:
         return None
     text = raw.decode("utf-8")
     # A redacted copy cannot be represented as the original bytes. Retain only its digest.
-    if redact_secrets(text) != text or re.search(
-        r"(?i)\b(?:api[_-]?key|password|secret|token|authorization|credential)\b",
-        text.split("\n", 1)[0],
-    ):
+    if SENSITIVE_FIELD.search(text.split("\n", 1)[0]) or redact_secrets(text) != text:
         return None
     return text
 
@@ -624,6 +621,9 @@ def export_project_backup(
         snap_sha = compute_snapshot_hash(
             transient_snap, transient_runs, version=SNAPSHOT_HASH_VERSION
         )
+        # A re-export after restore has a new relational ID but the original prompt inputs.
+        dataset_id = _uuid_or_none(snap.dataset_id)
+        frozen_id = clean_rows[0].get("dataset_id", dataset_id) if clean_rows else dataset_id
         snapshots_out.append(
             {
                 "id": str(snap.id),
@@ -635,7 +635,8 @@ def export_project_backup(
                 "source_sha256": clean_src_sha,
                 "frozen_code": snap_clean_code,
                 "frozen_functions": clean_fns,
-                "dataset_id": _uuid_or_none(snap.dataset_id),
+                "dataset_id": dataset_id,
+                **({"frozen_dataset_id": frozen_id} if frozen_id != dataset_id else {}),
                 "dataset_revision": snap.dataset_revision,
                 "dataset_sha256": clean_ds_sha,
                 "frozen_rows": clean_rows,

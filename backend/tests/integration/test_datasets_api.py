@@ -273,6 +273,38 @@ def api_with_db():
     engine.dispose()
 
 
+@pytest.mark.parametrize("linked", [False, True])
+def test_selection_backfills_legacy_source_origin_only_on_new_revision(api_with_db, linked):
+    client, pid, _, _, engine = api_with_db
+    base = f"/api/v1/projects/{pid}"
+    source = client.post(f"{base}/sources", json={"code": "def f(): return 1\n"}).json()
+    dataset_id = uuid.uuid4()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    rows = [
+        {"row_number": 2, "function_name": "f", "status": "valid", "source_sha256": "a" * 64},
+        {"row_number": 3, "function_name": "g", "status": "valid", "source_sha256": "b" * 64,
+         "source_origin": "embedded"},
+        {"row_number": 4, "status": "preview_only", "source_sha256": None},
+    ]
+    with Session(engine) as db:
+        db.add(Dataset(id=dataset_id, project_id=pid, current_revision=1, created_at=now, updated_at=now))
+        db.add(DatasetVersion(
+            dataset_id=dataset_id, revision=1, sha256="0" * 64, input_rows=rows, rows=rows,
+            selected_rows=[], created_at=now,
+            reference_source_id=uuid.UUID(source["source_id"]) if linked else None,
+            reference_revision=1 if linked else None,
+        ))
+        db.commit()
+    path = f"{base}/datasets/{dataset_id}"
+    result = client.post(f"{path}/selection", json={"row_numbers": [2, 3]})
+    assert result.status_code == 200
+    current = result.json()["rows"]
+    assert [r["has_embedded_source"] for r in current] == [not linked, True, False]
+    assert current[0]["source_origin"] == ("reference" if linked else "embedded")
+    assert current[1]["source_origin"] == "embedded"
+    assert client.get(f"{path}/versions/1").json()["rows"] == rows
+
+
 def test_post_datasets_nested_surrogates_and_vietnamese_emoji_db_consistency(api_with_db):
     client, project_id, _, _, engine = api_with_db
     base = f"/api/v1/projects/{project_id}/datasets"

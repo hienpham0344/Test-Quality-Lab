@@ -17,7 +17,7 @@ import httpx
 
 DEFAULT_PASSWORD = "E2ETestPassword!123"
 DEFAULT_SYSTEM_TEMPLATE = (
-    "You are a concise Python pytest generator. Output only valid Python pytest code."
+    "Return a JSON object with one test_module string containing the Python pytest code."
 )
 DEFAULT_USER_TEMPLATE = (
     "Target: {function_name}\n"
@@ -777,7 +777,7 @@ class E2EClient:
         clean = {k: v for k, v in params.items() if v is not None}
         return self.request(
             "GET",
-            f"/api/v1/projects/{project_id}/reports/exports/results.csv",
+            f"/api/v1/projects/{project_id}/reports/exports/runs.csv",
             params=clean or None,
             expected_status=200,
         ).text

@@ -4,7 +4,7 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -16,6 +16,7 @@ from app.main import app
 from app.modules.ai_config.dependencies import get_vault
 from app.modules.auth.dependencies import current_user
 from app.modules.auth.models import User
+from app.modules.datasets.models import DatasetVersion
 from app.modules.datasets.service import DatasetService
 from app.modules.experiments.models import ExperimentSnapshot
 from app.modules.projects.service import ProjectService
@@ -380,6 +381,36 @@ def _approve_fixture(api, strategy="L1", **protocol):
     draft = client.post(versions,json={"user_template":"{function_name} {function_signature}\n{function_code}\n{csv_cases}", **protocol})
     assert draft.status_code == 201
     assert client.post(f"{versions}/{draft.json()['version']}/approve").status_code == 200
+
+
+@pytest.mark.parametrize("linked,origin,expected", [
+    (False, None, 200), (True, None, 422), (True, "embedded", 200), (False, "reference", 422),
+])
+def test_csv_only_validates_legacy_dataset_rows(exp_api, linked, origin, expected):
+    cfg = _csv_config(exp_api)
+    _approve_fixture(exp_api)
+    with Session(exp_api["engine"]) as db:
+        version = db.scalar(select(DatasetVersion).where(
+            DatasetVersion.dataset_id == uuid.UUID(cfg["dataset_id"]),
+            DatasetVersion.revision == cfg["dataset_revision"],
+        ))
+        rows = [{k: v for k, v in row.items() if k not in {"has_embedded_source", "source_origin"}}
+                for row in version.rows]
+        if origin:
+            for row in rows:
+                row["source_origin"] = origin
+        db.execute(update(DatasetVersion).where(DatasetVersion.id == version.id).values(
+            rows=rows, reference_source_id=exp_api["source_id"] if linked else None,
+            reference_revision=1 if linked else None,
+        ))
+        db.commit()
+    base = f"/api/v1/projects/{exp_api['project_id']}/experiments"
+    result = exp_api["client"].post(f"{base}/validate", json=cfg)
+    assert result.status_code == expected
+    if expected == 200:
+        assert result.json()["run_count"] == 2
+    else:
+        assert "selected_rows" in result.json()["detail"]["fields"]
 
 
 def test_csv_only_distinguishes_source_identity_and_renders_each_case(exp_api,tmp_path):

@@ -85,6 +85,7 @@ def get_project_report_results(
     )
 
 
+@router.get("/exports/results.csv", include_in_schema=False)
 @router.get("/exports/runs.csv")
 def export_project_runs_csv(
     project_id: uuid.UUID,

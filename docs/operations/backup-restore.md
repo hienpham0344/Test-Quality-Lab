@@ -37,6 +37,10 @@ curl -sS -X POST \
 - `executions`, `metric_records` & `assertion_reviews`: Execution records, append-only `evaluation_key` metric batches (`snapshot_id`, `run_id`, `execution_id`, `unit`, `provenance`), and human assertion reviews.
 - `artifact_checksums` & `bundle_sha256`: Manifest of referenced `.py` artifact relative paths/SHA-256 digests and outer canonical SHA-256 checksum.
 
+If an original CSV contains a sensitive header such as `access_token`, the export keeps its digest and omits the raw bytes, even when the import mapping skipped that column.
+
+Restore remaps the snapshot’s dataset reference while keeping the row data used by `{csv_cases}` intact. A subsequent export records `frozen_dataset_id` when the historical ID inside those rows differs from the current dataset ID. This preserves the rendered prompt hash across repeated restores.
+
 ### 2.2 Restore a Project Backup Bundle
 
 Restoring creates a **new** project owned by the authenticated user with freshly remapped entity UUIDs so it never collides with existing projects in the same database:

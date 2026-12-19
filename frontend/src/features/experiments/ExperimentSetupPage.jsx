@@ -122,9 +122,14 @@ function extractCsvOnlyTargets(datasetData) {
     ? new Set(datasetData.selected_rows)
     : null
   const rows = Array.isArray(datasetData.rows) ? datasetData.rows : []
+  const linked = datasetData.reference_source_id || datasetData.reference_revision
+    || datasetData.source_version_id || datasetData.reference_sha256
   for (const row of rows) {
     if (!row || row.status !== 'valid' || !row.function_name) continue
-    if (row.source_origin === 'reference' || (row.has_embedded_source !== true && row.source_origin !== 'embedded')) continue
+    const embedded = row.has_embedded_source === undefined
+      ? row.source_origin === 'embedded' || (row.source_origin == null && Boolean(row.source_sha256) && !linked)
+      : row.has_embedded_source === true
+    if (!embedded || row.source_origin === 'reference') continue
     validRows.push(row)
     if (rawSelection && !rawSelection.has(row.row_number)) continue
     const name = row.function_name

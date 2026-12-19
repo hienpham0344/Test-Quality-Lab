@@ -153,7 +153,7 @@ backend/.venv/bin/python e2e_tests/run_e2e.py --suite browser --tier 1 --feature
 | **`TIMEOUT`** | Vượt `60s`. Nếu nhận `RUNNER_TIMEOUT`, xem chẩn đoán để phân biệt giới hạn thời gian với OOM theo mục Q1 | **Không** — tập tổng hợp toàn `TIMEOUT` giữ nguyên nhãn `"TIMEOUT"` |
 
 - Ngoài ra, `generation_latency_ms` (độ trễ gọi LLM) được tách biệt hoàn toàn và **không bao giờ** báo cáo làm `execution_duration`.
-- Khi xuất CSV (`results.csv`, `strategy-comparison.csv`), hệ thống làm sạch secret (`redact_secrets`) và vô hiệu hóa **CSV formula injection** (thêm dấu `'` trước ô bắt đầu bằng `=`, `+`, `-`, `@`, `\t`, `\r`), đồng thời **không** xếp hạng hay tuyên bố "chiến lược thắng" giữa `L1`–`L5`.
+- Khi xuất CSV (`runs.csv`, `strategy-comparison.csv`), hệ thống làm sạch secret (`redact_secrets`) và vô hiệu hóa **CSV formula injection** (thêm dấu `'` trước ô bắt đầu bằng `=`, `+`, `-`, `@`, `\t`, `\r`), đồng thời **không** xếp hạng hay tuyên bố "chiến lược thắng" giữa `L1`–`L5`.
 
 ### Q4. Ánh xạ bằng chứng kiểm thử Lab 1–3 & CI cục bộ
 

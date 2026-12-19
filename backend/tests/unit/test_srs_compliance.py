@@ -67,9 +67,12 @@ def test_settings_and_service_overrides_enforce_retention_ceiling(db, field, lim
 
 
 def test_provider_overrides_reject_insecure_and_ambiguous_urls():
-    for url in ("http://localhost:11434/v1", "http://127.0.0.1", "https://example.test"):
+    for url in ("http://localhost:11434/v1", "http://127.0.0.1", "http://[::1]:8080",
+                "http://mock_llm:8080/openai/v1", "http://mock-llm", "https://example.test"):
         ProviderRegistry.default(Settings(groq_base_url=url))
-    for url in ("http://example.test", "http://localhost.example", "http://localhost@host", "https:///v1"):
+    for url in ("http://example.test", "http://localhost.example", "http://localhost@host",
+                "https:///v1", "http://api.openai.com", "http://[2001:db8::1]",
+                "http://api%2eexample", "http://2130706433", "http://0x7f000001"):
         with pytest.raises(ValidationError):
             Settings(groq_base_url=url)
         with pytest.raises(ValueError):

@@ -85,14 +85,17 @@ class TransientGenerationError(Exception):
     ``retry_after`` is the provider's Retry-After (seconds) when it sent one (FR-AIC-004).
     """
 
-    def __init__(self, message: str, retry_after: float | None = None) -> None:
+    def __init__(
+        self, message: str, retry_after: float | None = None, *, cooldown_seconds: int = 0
+    ) -> None:
         super().__init__(message)
         self.retry_after = retry_after
+        self.cooldown_seconds = cooldown_seconds
 
     @property
     def countdown(self) -> float:
         wait = self.retry_after if self.retry_after is not None else RETRY_AFTER_DEFAULT_SECONDS
-        return min(max(wait, 1.0), RETRY_AFTER_MAX_SECONDS)
+        return max(self.cooldown_seconds, min(max(wait, 1.0), RETRY_AFTER_MAX_SECONDS))
 
 
 def _sha256(text: str | None) -> str | None:
@@ -527,6 +530,7 @@ class GenerationService:
 @dataclass
 class _Outcome:
     state: DispatchState = DispatchState.NOT_SENT
+    cooldown_seconds: int = 0
     received: datetime | None = None
     raw: str | None = None
     parsed: str | None = None
@@ -778,7 +782,7 @@ class GenerationExecutionService:
                 else classify_run_error(exc)
             )
             if result.state == DispatchState.UNKNOWN and error.pauses_provider:
-                self.cooldown.pause(cooldown_key, error.retry_after)
+                result.cooldown_seconds = self.cooldown.pause(cooldown_key, error.retry_after)
             if result.state == DispatchState.UNKNOWN:
                 if isinstance(exc, AppError) and exc.code in (
                     ErrorCode.CREDENTIAL_MISSING,
@@ -951,7 +955,10 @@ class GenerationExecutionService:
             self._pause_provider_runs(job, run, error, now)
         self.repo.commit()
         if retry and error and result.info:
-            raise TransientGenerationError(result.info["message"], retry_after=error.retry_after)
+            raise TransientGenerationError(
+                result.info["message"], retry_after=error.retry_after,
+                cooldown_seconds=result.cooldown_seconds,
+            )
 
     def execute_job(self, job_id: uuid.UUID) -> GenerationJob:
         job = self.repo.lock_job(job_id)

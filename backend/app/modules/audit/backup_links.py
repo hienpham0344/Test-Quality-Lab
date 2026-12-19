@@ -100,10 +100,14 @@ def prepare_restore(bundle: dict[str, Any], now: str) -> dict[str, uuid.UUID]:
         snapshots[snap["id"]] = snap
         for plan in snap["runs"]:
             plans[plan["id"]] = (snap, plan)
+        # The snapshot FK is remapped separately. The entire CSV row, including the
+        # historical dataset ID, is part of the hashed {csv_cases} prompt text.
+        frozen_id = snap.get("frozen_dataset_id", snap.get("dataset_id"))
+        if frozen_id != snap.get("dataset_id"):
+            _require(snap.get("dataset_id") is not None and frozen_id not in entities
+                     and str(uuid.UUID(frozen_id)) == frozen_id, "frozen_dataset_id")
         for row in snap.get("frozen_rows") or []:
-            _require(row.get("dataset_id", snap.get("dataset_id")) == snap.get("dataset_id"),
-                     "frozen_rows.dataset_id")
-        remap(snap.get("frozen_rows"), nested=True)
+            _require(row.get("dataset_id", frozen_id) == frozen_id, "frozen_rows.dataset_id")
         remap(snap.get("frozen_models"), nested=True)
         remap(snap.get("frozen_functions"), nested=True)
         for prompt in snap.get("frozen_prompts", {}).values():

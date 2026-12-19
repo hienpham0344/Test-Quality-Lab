@@ -13,16 +13,16 @@ _FORMATTER = logging.Formatter()
 _ORIGINAL_FACTORY = logging.getLogRecordFactory()
 _FACTORY_INSTALLED = False
 
+_SECRET_NAME = (
+    r"(?:api[-_]?key|(?:secret|private|access)[-_]?key|client[-_]?secret|"
+    r"(?:(?:access|refresh|auth|id)[-_]?)?token|password|passwd|authorization|"
+    r"credentials?|secret|bearer|x-goog-api-key)"
+)
+SENSITIVE_FIELD = re.compile(rf"\b{_SECRET_NAME}\b", re.IGNORECASE)
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)(authorization\s*:\s*bearer\s+)[^\s\"',;|]+"), rf"\1{REDACTED}"),
     (re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=-]{8,}"), rf"\1{REDACTED}"),
     (re.compile(r"(?i)(x-goog-api-key\s*[:=]\s*)[^\s\"',;|&]+"), rf"\1{REDACTED}"),
-    (
-        re.compile(
-            r'(?i)("(?:api_key|apikey|secret|access_token|refresh_token|password)"\s*:\s*")[^"]+(")'
-        ),
-        rf"\1{REDACTED}\2",
-    ),
     (
         re.compile(r"(?i)([?&](?:key|api_key|apikey|token|secret)=)[^&\s\"'|]+"),
         rf"\1{REDACTED}",
@@ -34,18 +34,67 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+class _ObjectPairs(list[tuple[str, Any]]):
+    """Keep duplicate fields distinct from arrays until every value is scrubbed."""
+
+
+_JSON_DECODER = json.JSONDecoder(object_pairs_hook=_ObjectPairs)
+_JSON_START = re.compile(r'\{\s*"')
+
+
+def _redact_json(value: Any, original: str, extra_secrets: Sequence[str]) -> str:
+    changed = False
+
+    def encode(value: Any) -> str:
+        nonlocal changed
+        if isinstance(value, _ObjectPairs):
+            fields = []
+            for key, item in value:
+                if SENSITIVE_FIELD.fullmatch(key):
+                    changed |= item != REDACTED
+                    item = REDACTED
+                fields.append(f"{json.dumps(key, ensure_ascii=False)}: {encode(item)}")
+            return "{" + ", ".join(fields) + "}"
+        if isinstance(value, list):
+            return "[" + ", ".join(encode(item) for item in value) + "]"
+        if isinstance(value, str):
+            clean = redact_secrets(value, extra_secrets)
+            changed |= clean != value
+            value = clean
+        return json.dumps(value, ensure_ascii=False)
+
+    cleaned = encode(value)
+    return cleaned if changed else original
+
+
+def _redact_embedded_objects(text: str, extra_secrets: Sequence[str]) -> str:
+    """Scrub JSON objects embedded in log lines or prefixed string values."""
+    parts = []
+    start = 0
+    for match in _JSON_START.finditer(text):
+        if match.start() < start:
+            continue
+        try:
+            value, end = _JSON_DECODER.raw_decode(text, match.start())
+        except ValueError:
+            continue
+        parts.append(text[start:match.start()])
+        parts.append(_redact_json(value, text[match.start():end], extra_secrets))
+        start = end
+    return "".join(parts) + text[start:]
+
+
 def redact_secrets(text: str, extra_secrets: Sequence[str] = ()) -> str:
     """Replace known credential headers, token prefixes, and caller-provided secrets."""
-    if text.lstrip().startswith(("{", "[")):
-        try:
-            parsed = json.loads(text)
-            redacted = redact_value(parsed, extra_secrets)
-            if redacted != parsed:
-                return json.dumps(redacted, ensure_ascii=False)
-            return text
-        except (ValueError, RecursionError):
-            pass
-    cleaned = text
+    try:
+        if text.lstrip().startswith(("{", "[", '"')):
+            try:
+                return _redact_json(_JSON_DECODER.decode(text), text, extra_secrets)
+            except ValueError:
+                pass
+        cleaned = _redact_embedded_objects(text, extra_secrets) if "{" in text else text
+    except RecursionError:
+        return REDACTED
     for raw in extra_secrets:
         candidate = raw.strip()
         if candidate:
@@ -55,11 +104,8 @@ def redact_secrets(text: str, extra_secrets: Sequence[str] = ()) -> str:
     return _ASSIGNMENT.sub(_mask_assignment, cleaned)
 
 
-_SENSITIVE = re.compile(
-    r"(?i)(?:api[_-]?key|secret|(?:access_|refresh_)?token|password|authorization|credential|x-goog-api-key)"
-)
 _ASSIGNMENT = re.compile(
-    rf"""(?i)(\b(?:{_SENSITIVE.pattern[4:]}|key)\b["']?\s*[:=]\s*)"""
+    rf"""(?i)(\b{_SECRET_NAME}\b["']?\s*[:=]\s*)"""
     r"""(?:(["'])(?:\\.|(?!\2)[^\\\r\n])*\2|(?:Bearer\s+|Basic\s+)?[^\s,;&|}"']+)"""
 )
 
@@ -74,7 +120,7 @@ def redact_value(value: Any, extra_secrets: Sequence[str] = ()) -> Any:
         return redact_secrets(value, extra_secrets)
     if isinstance(value, Mapping):
         return {
-            key: REDACTED if _SENSITIVE.fullmatch(str(key)) else redact_value(item, extra_secrets)
+            key: REDACTED if SENSITIVE_FIELD.fullmatch(str(key)) else redact_value(item, extra_secrets)
             for key, item in value.items()
         }
     if isinstance(value, (list, tuple)):

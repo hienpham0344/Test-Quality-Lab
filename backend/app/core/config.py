@@ -1,3 +1,4 @@
+import re
 from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlsplit
@@ -14,9 +15,12 @@ def validate_provider_url(value: str) -> str:
             or "\\" in value or any(ch.isspace() for ch in value)
             or url.query or url.fragment or url.port == 0):
         raise ValueError("Invalid LLM provider URL")
-    if url.scheme != "https" and not (
-        url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1"}
-    ):
+    # Docker service names are single labels. Exclude alternative numeric IP spellings.
+    local_host = url.hostname in {"localhost", "127.0.0.1", "::1"} or (
+        re.fullmatch(r"[a-z0-9](?:[a-z0-9_-]{0,61}[a-z0-9])?", url.hostname)
+        and not re.fullmatch(r"(?:[0-9]+|0x[0-9a-f]+)", url.hostname)
+    )
+    if url.scheme != "https" and not (url.scheme == "http" and local_host):
         raise ValueError("LLM provider URL requires HTTPS outside local tests")
     return value
 

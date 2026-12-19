@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.core.clock import utcnow
 from app.core.config import get_settings
 from app.core.exceptions import AppError, ErrorCode
-from app.core.logging import redact_secrets
+from app.core.logging import redact_secrets, redact_value
 from app.infrastructure.queue import artifact_cleanup as artifact_cleanup_queue
 from app.infrastructure.sandbox.policy import SandboxPolicy
 from app.modules.audit.cleanup import ArtifactCleanupRepository
@@ -353,6 +353,16 @@ class ReportingService:
             oracle_provenance=(
                 dict(run.oracle_provenance) if run.oracle_provenance is not None else None
             ),
+            metric_reasons={
+                name: redact_secrets(reason)
+                for name in APPENDIX_D_METRICS
+                if (reason := run.metric(name).reason) is not None
+            },
+            metric_provenance={
+                name: redact_value(provenance)
+                for name in APPENDIX_D_METRICS
+                if (provenance := run.metric(name).provenance) is not None
+            },
             comparability_status=comparability_status,
             project_id=run.project_id,
             snapshot_id=run.snapshot_id,

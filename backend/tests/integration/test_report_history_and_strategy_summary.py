@@ -771,13 +771,14 @@ def _execution(db, project_id, run, *, status="COMPLETED", minutes=0, duration_m
 
 
 def _metric(db, project_id, snap, run, name, state, value, *, num=None, den=None, execution=None,
-            key="batch-1", minutes=0, provenance=PROV_V1, snapshot_level=False) -> MetricRecord:
+            key="batch-1", minutes=0, provenance=PROV_V1, snapshot_level=False,
+            reason="not measured") -> MetricRecord:
     rec = MetricRecord(
         id=uuid.uuid4(), project_id=project_id, snapshot_id=snap.id,
         run_id=None if snapshot_level else run.id,
         execution_id=execution.id if execution is not None else None, evaluation_key=key,
         metric_name=name, state=state, numeric_value=value, numerator=num, denominator=den,
-        reason=None if state == "MEASURED" else "not measured", source_sha256=snap.source_sha256,
+        reason=None if state == "MEASURED" else reason, source_sha256=snap.source_sha256,
         details={}, provenance=provenance, evaluated_at=T0 + timedelta(minutes=minutes),
     )
     db.add(rec)
@@ -1071,6 +1072,33 @@ def test_progress_and_literal_search_are_consistent_across_reports(report_api):
         exported = _csv_run_ids(client.get(f"{base}/exports/runs.csv", params=params))
         assert len(history) == summary["total_runs"] == 2
         assert exported == {r["run_id"] for r in history}
+
+
+@pytest.mark.parametrize("status,reason", [
+    ("FAILED", "Runner exited without structured results"),
+    ("TIMEOUT", "Suite exceeded 60 seconds"),
+])
+def test_recorded_duration_reason_and_provenance_survive_reporting(report_api, status, reason):
+    pid = report_api["project_id"]
+    provenance = {**PROV_V1, "tool_version": "sandbox-runner/1"}
+    with Session(report_api["engine"]) as db:
+        seed = Seed(db, pid)
+        snap = seed.snapshot()
+        run = seed.run(seed.job(snap), snap, 1, "L1")
+        execution = _execution(db, pid, run, status=status)
+        _metric(db, pid, snap, run, "execution_duration", status, None,
+                execution=execution, provenance=provenance, reason=reason)
+        db.commit()
+    base, client = f"/api/v1/projects/{pid}/reports", report_api["client"]
+    [item] = _results(report_api)["runs"]
+    assert item["metrics"]["execution_duration"] == status
+    assert item["metric_reasons"]["execution_duration"] == reason
+    assert item["metric_provenance"]["execution_duration"] == provenance
+    [row] = csv.DictReader(io.StringIO(client.get(f"{base}/exports/runs.csv").text))
+    assert row["execution_duration_state"] == row["execution_duration"] == status
+    assert row["execution_duration_reason"] == reason
+    for field, value in provenance.items():
+        assert row[f"execution_duration_{field}"] == value
 
 
 @pytest.mark.parametrize("status,expected", [

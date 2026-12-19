@@ -29,6 +29,19 @@ from app.modules.sources.repository import SourceRepository
 from app.modules.sources.service import MAX_SOURCE_BYTES
 
 
+def with_source_origin(row: dict, version: DatasetVersion) -> dict:
+    """Resolve legacy row metadata without mutating an immutable dataset version."""
+    linked = any(getattr(version, field, None) for field in (
+        "reference_source_id", "reference_revision", "source_version_id", "reference_sha256"
+    ))
+    origin = row.get("source_origin")
+    inferred = origin == "embedded" or (origin is None and bool(row.get("source_sha256")) and not linked)
+    embedded = row.get("has_embedded_source", inferred) is True and origin != "reference"
+    if origin is None:
+        origin = "embedded" if embedded else ("reference" if linked else None)
+    return {**row, "has_embedded_source": embedded, "source_origin": origin}
+
+
 def _is_valid_utf8(value: str) -> bool:
     try:
         value.encode("utf-8")
@@ -364,7 +377,8 @@ class DatasetService:
         selectable = {row["row_number"] for row in previous.rows if row["status"] == "valid"}
         if not set(row_numbers) <= selectable:
             raise ValueError("One or more rows are not selectable")
-        return self._next(dataset, previous, selected=sorted(row_numbers))
+        rows = [with_source_origin(row, previous) for row in previous.rows]
+        return self._next(dataset, previous, rows=rows, selected=sorted(row_numbers))
 
     def link_reference(self, owner_id: uuid.UUID, project_id: uuid.UUID, dataset_id: uuid.UUID, source_id: uuid.UUID, revision: int) -> DatasetVersion | None:
         dataset = self.repo.dataset(owner_id, project_id, dataset_id, lock=True)
