@@ -120,12 +120,15 @@ Chọn thêm 2–3 lệnh từ thư mục gốc nếu đã cài phụ thuộc ph
 (cd backend && .venv/bin/ruff check app tests ../Lab3_AuthService_Automation.py)
 (cd backend && PYTHONPATH=. .venv/bin/pytest -q ../Lab3_AuthService_Automation.py)
 
-# 2. Lint & chạy toàn bộ Frontend Vitest (54/54 files, 642/642 tests)
+# 2. Kiểm tra lint và chạy Vitest (708/708 ca, 161/161 bộ kiểm thử, 55/55 tệp)
 (cd frontend && npm run lint && npm test -- --run)
 
 # 3. Chạy E2E Playwright trên stack cô lập (không xung đột cổng 5173/8000/8025)
 backend/.venv/bin/python e2e_tests/run_e2e.py --suite infra
 backend/.venv/bin/python e2e_tests/run_e2e.py --suite browser --tier 1 --feature FE-01
+
+# 4. Kiểm tra hồ sơ Lab 4, đối chiếu mã ca kiểm thử và tính lại công thức
+backend/.venv/bin/python scripts/lab4/verify_lab4_deliverables.py
 ```
 
 > Lưu ý: `e2e_tests/run_e2e.py` tự cấp phát tên project riêng (`tql-e2e-<uuid>`) và 6 cổng tạm thời ngẫu nhiên, sau đó tự dọn dẹp nên **không** làm dừng hay đụng chạm dữ liệu stack demo chính.
@@ -155,16 +158,20 @@ backend/.venv/bin/python e2e_tests/run_e2e.py --suite browser --tier 1 --feature
 - Ngoài ra, `generation_latency_ms` (độ trễ gọi LLM) được tách biệt hoàn toàn và **không bao giờ** báo cáo làm `execution_duration`.
 - Khi xuất CSV (`runs.csv`, `strategy-comparison.csv`), hệ thống làm sạch secret (`redact_secrets`) và vô hiệu hóa **CSV formula injection** (thêm dấu `'` trước ô bắt đầu bằng `=`, `+`, `-`, `@`, `\t`, `\r`), đồng thời **không** xếp hạng hay tuyên bố "chiến lược thắng" giữa `L1`–`L5`.
 
-### Q4. Ánh xạ bằng chứng kiểm thử Lab 1–3 & CI cục bộ
+### Q4. Ánh xạ bằng chứng kiểm thử Lab 1–4 & CI cục bộ
+
+Số liệu ngày **2026-12-20** tại `4c13253`. Một ca có thể xuất hiện trong nhiều báo cáo. Ví dụ, 353 ca tích hợp đã nằm trong cả báo cáo Lab 3 và lượt chạy backend của Lab 4.
 
 | Hạng mục / Hồ sơ | Quy mô ghi nhận | Ý nghĩa kiểm chứng |
 | --- | --- | --- |
-| `Lab1_Black_Box_Test_Cases.xlsx` *(24 sheets)* | **989** test cases | Thiết kế kiểm thử hộp đen (Equivalence Partitioning, Boundary Value Analysis) theo SRS |
-| `Lab2_Unit_Test_Cases.xlsx` *(79 sheets)* | **790** test cases | Đặc tả unit test cho các module dịch vụ/validation/repository |
-| `Lab3_AuthService_Automation.py` + `Lab3_Automation_Test_Report.xlsx` *(4 sheets)* | **1,152** cases *(tổng báo cáo Lab 3: `727` unit + `335` integration + `90` Lab 3)* | Hồi quy tự động SRS v1.2 (auth, validation, AST policy, sandbox gate, 10 metrics, lifecycle, bảo mật); chạy riêng `../Lab3_AuthService_Automation.py` với `PYTHONPATH=.` sẽ chạy **90** cases |
-| Backend `pytest` suite (`backend/tests -m "not live"`) | **1,083** tests *(`747` unit + `335` integration + `1` performance; `12` live deselected, `18` `sandbox/tests` riêng)* | Kiểm thử unit & integration backend modular monolith (`router -> service -> repository`) |
-| Frontend `Vitest` suite (`npm test -- --run`) | **642/642** tests *(54/54 files)* | Kiểm thử giao diện feature-oriented, trạng thái API/health, auth và UI guardrails |
-| Playwright E2E *(stack Docker cô lập)* | `infra` (3 API + 1 smoke) & `FE-01` (6 tests) | Xác thực luồng thật trình duyệt -> backend -> Mailpit -> refresh token rotation qua 6 routes |
+| `Lab1_Black_Box_Test_Cases.xlsx` v1.5 (24 trang tính) | **989** ca thuộc 21 mô-đun, gồm 981 Pass, 1 Fail và 7 Untested | Mở `Module5` để xem `BB-053` → `SYS-001`. Bảy ca `LIVE-01`–`LIVE-07` cần dịch vụ ngoài nên chưa chạy. |
+| `Lab2_Unit_Test_Cases.xlsx` v1.6 (87 trang tính) | **870 Passed**, 0 Failed, 0 Untested | 84 trang `Function` ghi kết quả của 807 ca unit và 63 ca chọn từ Lab 3. |
+| `Lab3_AuthService_Automation.py` và `Lab3_Automation_Test_Report.xlsx` (4 trang tính) | **1,250/1,250** ca đạt (807 unit + 353 tích hợp + 90 Lab 3) | Riêng tệp tự động hóa có 90 ca. Độ bao phủ của cả lượt chạy đạt 94.37% câu lệnh, 83.78% nhánh và 91.92% tổng hợp. |
+| [Nhật ký lỗi Lab 4](../testing/lab4/README.md) (`.xlsx` và BIFF8 `.xls`) | **18** lỗi Unit (18 Closed) và **17** lỗi System (1 Open, 16 Closed) | [Báo cáo thực thi và truy vết lỗi](../testing/lab4/Lab4_Test_Execution_And_Defect_Report.md) ghi nhận API trả HTTP 201 nhưng thiếu `end_lineno` khi dán mã hoặc tải tệp Python. |
+| Backend `pytest` (`backend/tests -m "not live"`) | **1,161** ca (807 unit + 353 tích hợp + 1 hiệu năng), loại 12 ca live | 90 ca Lab 3 và 18 ca `sandbox/tests` được tính riêng. Lượt chạy tích hợp và hiệu năng đạt 354/354. |
+| Frontend ESLint và Vitest (`npm test -- --run`) | **708/708** ca đạt trong 161/161 bộ kiểm thử (suite) trên 55/55 tệp | ESLint kiểm tra 183 tệp, không có lỗi hay cảnh báo. Vitest đếm bộ kiểm thử ở `numTotalTestSuites` và liệt kê từng tệp ở `testResults`. |
+| E2E API trên Docker Compose cô lập | **55/58** ca đạt, 3 ca lỗi | Dữ liệu kiểm thử chưa theo kịp thay đổi sau `3cd89fc`. Xem [bằng chứng hệ thống](../testing/lab4/system-execution-evidence.json) để đối chiếu các phản hồi 404 và 422. |
+| Playwright E2E trên trình duyệt | Phần demo `infra` có 2 ca trình duyệt cùng 3 ca API. `FE-01` tầng 1 có 6 ca trình duyệt. | Dùng các lệnh ở mục 3 để kiểm tra đăng nhập qua Mailpit và làm mới phiên. Lab 4 chưa ghi nhận kết quả chạy Playwright. |
 
 ---
 

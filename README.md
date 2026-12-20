@@ -53,6 +53,7 @@ All data is owner-scoped (`404 NOT_FOUND` on foreign resources). Itemized requir
 (cd backend && PYTHONPATH=. .venv/bin/pytest -q ../Lab3_AuthService_Automation.py)
 (cd frontend && npm ci && npm run lint && npm test -- --run && npm run build)
 backend/.venv/bin/python e2e_tests/run_e2e.py --suite infra
+backend/.venv/bin/python scripts/lab4/verify_lab4_deliverables.py
 ```
 
 ## Verification & UIT Demo Artifacts
@@ -60,11 +61,12 @@ backend/.venv/bin/python e2e_tests/run_e2e.py --suite infra
 - **UIT Software Verification demo playbook (Vietnamese, 5–10 min):** [`docs/operations/uit-demo-guide.md`](docs/operations/uit-demo-guide.md) (local dev-only demo flow, Mailpit verification, CLI commands, and Q&A defense notes for `SANDBOX_DISABLED` and `TBD-04`).
 - **Testing & regression docs:** [`docs/testing/release-regression-report.md`](docs/testing/release-regression-report.md), [`docs/testing/test-strategy.md`](docs/testing/test-strategy.md), and [`docs/testing/acceptance-criteria.md`](docs/testing/acceptance-criteria.md).
 - **E2E & API collections:** [`e2e_tests/README.md`](e2e_tests/README.md) (isolated Docker Compose + Playwright suite) and [`docs/api/postman/test-quality-lab.postman_collection.json`](docs/api/postman/test-quality-lab.postman_collection.json).
-- **Lab 1–3 deliverables & baseline counts:**
-  - `Lab1_Black_Box_Test_Cases.xlsx` (`989` black-box cases)
-  - `Lab2_Unit_Test_Cases.xlsx` (`790` unit test cases)
-  - `Lab3_AuthService_Automation.py` (`90` automated tests) & `Lab3_Automation_Test_Report.xlsx` (`1,152` cases: `727` unit + `335` integration + `90` Lab 3)
-  - Current suites: `1,083` non-live backend `pytest` tests + `18` `sandbox/tests` security tests; `642` frontend Vitest tests across `54` files.
+- **Lab 1–4 deliverables & verified counts (2026-12-20)** — [Lab 4 execution and defect report](docs/testing/lab4/Lab4_Test_Execution_And_Defect_Report.md) · [Package index, checksums and verification](docs/testing/lab4/README.md)
+  - [Lab 1 black-box cases](Lab1_Black_Box_Test_Cases.xlsx) v1.5 records 989 cases with 981 Pass, 1 Fail (`BB-053` → `SYS-001`) and 7 Untested.
+  - [Lab 2 unit cases](Lab2_Unit_Test_Cases.xlsx) v1.6 records 870 cases with 870 Passed, 0 Failed and 0 Untested.
+  - [Lab 3 automation](Lab3_AuthService_Automation.py) supplies 90 tests. The [JUnit-backed report](Lab3_Automation_Test_Report.xlsx) covers 1,250 passing cases (807 unit + 353 integration + 90 Lab 3).
+  - **Lab 4 defect logs** in `.xlsx` and BIFF8 `.xls` record 18 Unit defects (18 Closed) and 17 System defects (1 Open, 16 Closed). The open issue is missing `end_lineno` in source ingestion responses.
+  - **Current suites** include 1,161 non-live backend `pytest` tests (807 unit + 353 integration + 1 performance), plus 90 Lab 3 and 18 `sandbox/tests` tests. Frontend Vitest passed 708/708 tests in 161/161 suites across 55/55 files. ESLint checked 183 files with 0 errors and 0 warnings.
 
 ## Git workflow
 `main` <- reviewed `feature/*` pull requests. Keep migrations, app changes, security tests, traceability, and API contracts synchronized in reviewed PRs.
