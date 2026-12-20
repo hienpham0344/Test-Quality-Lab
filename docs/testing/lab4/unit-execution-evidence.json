@@ -1,0 +1,514 @@
+{
+  "backend_app_file_count": 141,
+  "backend_snapshot_sha256": "b4a42dde4fe3d6e955eb622381f5a7e54d6f9f9f077a0479352b8b22ab9f54dd",
+  "branch": "feature/lab4-perform-test-and-report",
+  "coverage": {
+    "branch_pct": 83.78,
+    "branches_covered": 3006,
+    "branches_total": 3588,
+    "combined_pct": 91.92,
+    "statement_pct": 94.37,
+    "statements_covered": 11252,
+    "statements_total": 11923
+  },
+  "execution_date": "2026-12-20",
+  "generated_at": "2026-12-20T21:32:05.303127+07:00",
+  "head_commit": "4c13253ca44eeb19b16213f95c6d6088f297815f",
+  "lab2_workbook": {
+    "abnormal": 540,
+    "boundary": 82,
+    "consolidated_cases": [
+      "UT-087 merged into UT-086 per 3cd89fc"
+    ],
+    "document_code": "TQL_LAB2_UTC_v1.6",
+    "failed": 0,
+    "function_sheets": 84,
+    "new_unit_case_range": "UT-728..UT-808",
+    "new_unit_cases_added": 81,
+    "normal": 248,
+    "passed": 870,
+    "report_code": "TQL_LAB2_REPORT_v1.6",
+    "total_cases": 870,
+    "untested": 0,
+    "version": "v1.6"
+  },
+  "lab3_script_sha256": "9a1b2079715a4a6d78e162a1cf84c235069b92586e7bc8d962afefa079e1d034",
+  "lab3_workbook": {
+    "failed": 0,
+    "integration_cases": 353,
+    "lab3_cases": 90,
+    "passed": 1250,
+    "total_cases": 1250,
+    "unit_cases": 807
+  },
+  "pytest_execution": {
+    "breakdown": {
+      "integration": 353,
+      "lab3": 90,
+      "unit": 807
+    },
+    "command": "PYTHONPATH=backend PYTHONDONTWRITEBYTECODE=1 COVERAGE_FILE=/tmp/lab4_unit_runner/.coverage /home/hien/Project/Test-Quality-Lab/backend/.venv/bin/python -B -m pytest -c backend/pyproject.toml Lab3_AuthService_Automation.py backend/tests/unit backend/tests/integration -q --tb=short -o cache_dir=/tmp/lab4_unit_runner/pytest_cache --junitxml=/tmp/lab4_unit_runner/junit.xml --cov=app --cov-branch --cov-report=json:/tmp/lab4_unit_runner/coverage.json --cov-report=xml:/tmp/lab4_unit_runner/coverage.xml --cov-report=term",
+    "duration_seconds": 268.785,
+    "errors": 0,
+    "failed": 0,
+    "junit_timestamp": "2026-12-20T21:32:05.303127+07:00",
+    "passed": 1250,
+    "skipped": 0,
+    "total": 1250
+  },
+  "snapshot_verification": "target commit vs. workspace before and after evidence checks",
+  "static_gates": {
+    "mypy": "PASS (141 source files)",
+    "ruff": "PASS"
+  },
+  "unchanged_after_execution": true,
+  "unit_defect_log": {
+    "by_module": {
+      "Function11": 1,
+      "Function14": 1,
+      "Function22": 1,
+      "Function31": 1,
+      "Function35": 1,
+      "Function4": 1,
+      "Function48": 4,
+      "Function49": 2,
+      "Function56": 1,
+      "Function61": 1,
+      "Function69": 1,
+      "Function79": 1,
+      "Function80": 1,
+      "Function81": 1
+    },
+    "by_priority": {
+      "High": 16,
+      "Medium": 2
+    },
+    "by_severity": {
+      "Medium": 4,
+      "Serious": 14
+    },
+    "by_status": {
+      "Closed": 18,
+      "Open": 0,
+      "Pending": 0
+    },
+    "by_type": {
+      "Business Logic": 3,
+      "Coding Logic": 15
+    },
+    "defects": [
+      {
+        "actual": "System info returned scaffold metadata",
+        "case_ids": [
+          "UT-141",
+          "P1-01"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-001",
+        "description": "[Function35 | BE-HEALTH-1 | health] Case ID: UT-141, Lab3 P1-01 | File: backend/app/api/v1/router.py:32-33 | Historical unit defect (introduced 5b1932d, fixed in 3713f9f; retested PASS on 2026-12-20 at 4c13253).\nActual: System info returned scaffold metadata.\nExpected result: Return the FastAPI name and version.",
+        "expected_result": "Return the FastAPI name and version",
+        "file": "backend/app/api/v1/router.py:32-33",
+        "fixed_in": "3713f9f",
+        "function_code": "BE-HEALTH-1",
+        "function_name": "health",
+        "introduced": "5b1932d",
+        "module": "Function35",
+        "priority": "Medium",
+        "severity": "Medium",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "actual": "Clearing record.args broke Uvicorn access logging",
+        "case_ids": [
+          "UT-588",
+          "UT-590"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-002",
+        "description": "[Function56 | BE-SECRET_REDACTION-1 | secret_redaction] Case ID: UT-588, UT-590 | File: backend/app/core/logging.py:131-152 | Historical unit defect (introduced 9c0fecd, fixed in faadebb; retested PASS on 2026-12-20 at 4c13253).\nActual: Clearing record.args broke Uvicorn access logging.\nExpected result: Preserve the sanitized formatter arguments.",
+        "expected_result": "Preserve the sanitized formatter arguments",
+        "file": "backend/app/core/logging.py:131-152",
+        "fixed_in": "faadebb",
+        "function_code": "BE-SECRET_REDACTION-1",
+        "function_name": "secret_redaction",
+        "introduced": "9c0fecd",
+        "module": "Function56",
+        "priority": "High",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "actual": "Waiting before draining the pipe could block large output",
+        "case_ids": [
+          "UT-477"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-003",
+        "description": "[Function48 | BE-SANDBOX_EXECUTION_UNITS-2 | sandbox_execution_units (2/4)] Case ID: UT-477 | File: backend/app/infrastructure/sandbox/launcher.py:79-109,167-168 | Historical unit defect (introduced d1bf0b4, fixed in e606448; retested PASS on 2026-12-20 at 4c13253).\nActual: Waiting before draining the pipe could block large output.\nExpected result: Drain concurrently with a bounded buffer and retain the JUnit tail.",
+        "expected_result": "Drain concurrently with a bounded buffer and retain the JUnit tail",
+        "file": "backend/app/infrastructure/sandbox/launcher.py:79-109,167-168",
+        "fixed_in": "e606448",
+        "function_code": "BE-SANDBOX_EXECUTION_UNITS-2",
+        "function_name": "sandbox_execution_units (2/4)",
+        "introduced": "d1bf0b4",
+        "module": "Function48",
+        "priority": "High",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "actual": "A cancellation callback exception skipped container cleanup",
+        "case_ids": [
+          "UT-480"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-004",
+        "description": "[Function48 | BE-SANDBOX_EXECUTION_UNITS-2 | sandbox_execution_units (2/4)] Case ID: UT-480 | File: backend/app/infrastructure/sandbox/launcher.py:176-185 | Historical unit defect (introduced d1bf0b4, fixed in e606448; retested PASS on 2026-12-20 at 4c13253).\nActual: A cancellation callback exception skipped container cleanup.\nExpected result: Terminate the container in finally.",
+        "expected_result": "Terminate the container in finally",
+        "file": "backend/app/infrastructure/sandbox/launcher.py:176-185",
+        "fixed_in": "e606448",
+        "function_code": "BE-SANDBOX_EXECUTION_UNITS-2",
+        "function_name": "sandbox_execution_units (2/4)",
+        "introduced": "d1bf0b4",
+        "module": "Function48",
+        "priority": "High",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "actual": "Cleanup ignored every exit code 1",
+        "case_ids": [
+          "UT-484"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-005",
+        "description": "[Function48 | BE-SANDBOX_EXECUTION_UNITS-2 | sandbox_execution_units (2/4)] Case ID: UT-484 | File: backend/app/infrastructure/sandbox/launcher.py:131-143 | Historical unit defect (introduced d1bf0b4, fixed in e606448; retested PASS on 2026-12-20 at 4c13253).\nActual: Cleanup ignored every exit code 1.\nExpected result: Ignore only a missing container and report daemon failures.",
+        "expected_result": "Ignore only a missing container and report daemon failures",
+        "file": "backend/app/infrastructure/sandbox/launcher.py:131-143",
+        "fixed_in": "e606448",
+        "function_code": "BE-SANDBOX_EXECUTION_UNITS-2",
+        "function_name": "sandbox_execution_units (2/4)",
+        "introduced": "d1bf0b4",
+        "module": "Function48",
+        "priority": "High",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "actual": "Multiple markers selected the first JUnit report",
+        "case_ids": [
+          "UT-490"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-006",
+        "description": "[Function48 | BE-SANDBOX_EXECUTION_UNITS-2 | sandbox_execution_units (2/4)] Case ID: UT-490 | File: backend/app/infrastructure/sandbox/results.py:51-61 | Historical unit defect (introduced d1bf0b4, fixed in e606448; retested PASS on 2026-12-20 at 4c13253).\nActual: Multiple markers selected the first JUnit report.\nExpected result: Reject ambiguous reports with JUnitError.",
+        "expected_result": "Reject ambiguous reports with JUnitError",
+        "file": "backend/app/infrastructure/sandbox/results.py:51-61",
+        "fixed_in": "e606448",
+        "function_code": "BE-SANDBOX_EXECUTION_UNITS-2",
+        "function_name": "sandbox_execution_units (2/4)",
+        "introduced": "d1bf0b4",
+        "module": "Function48",
+        "priority": "High",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "actual": "JUnit counts could contradict the pytest exit code",
+        "case_ids": [
+          "UT-497",
+          "UT-498",
+          "UT-499"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-007",
+        "description": "[Function49 | BE-SANDBOX_EXECUTION_UNITS-3 | sandbox_execution_units (3/4)] Case ID: UT-497, UT-498, UT-499 | File: backend/app/infrastructure/sandbox/results.py:123-128 | Historical unit defect (introduced d1bf0b4, fixed in e606448; retested PASS on 2026-12-20 at 4c13253).\nActual: JUnit counts could contradict the pytest exit code.\nExpected result: Reject conflicts including an empty suite with exit code 0.",
+        "expected_result": "Reject conflicts including an empty suite with exit code 0",
+        "file": "backend/app/infrastructure/sandbox/results.py:123-128",
+        "fixed_in": "e606448",
+        "function_code": "BE-SANDBOX_EXECUTION_UNITS-3",
+        "function_name": "sandbox_execution_units (3/4)",
+        "introduced": "d1bf0b4",
+        "module": "Function49",
+        "priority": "High",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "actual": "CSV mapping accepted lone surrogates or NaN",
+        "case_ids": [
+          "UT-268",
+          "UT-269",
+          "UT-270"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-008",
+        "description": "[Function22 | BE-CSV_IMPORT-4 | csv_import (4/4)] Case ID: UT-268, UT-269, UT-270 | File: backend/app/modules/datasets/csv_import.py:114-133 | Historical unit defect (introduced 762cf92, fixed in 38f99aa; retested PASS on 2026-12-20 at 4c13253).\nActual: CSV mapping accepted lone surrogates or NaN.\nExpected result: Require strict UTF-8 JSON and report a mapping error.",
+        "expected_result": "Require strict UTF-8 JSON and report a mapping error",
+        "file": "backend/app/modules/datasets/csv_import.py:114-133",
+        "fixed_in": "38f99aa",
+        "function_code": "BE-CSV_IMPORT-4",
+        "function_name": "csv_import (4/4)",
+        "introduced": "762cf92",
+        "module": "Function22",
+        "priority": "High",
+        "severity": "Medium",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "actual": "Lone surrogates broke UTF-8 serialization",
+        "case_ids": [
+          "AUD-CSV-01",
+          "UT-274"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-009",
+        "description": "[Function69 | AUD-CSV-UNICODE | validate_rows: Unicode không hợp lệ] Case ID: UT-274, Lab3 AUD-CSV-01 | File: backend/app/modules/datasets/service.py:53-110 | Historical unit defect (introduced b8da9f3, fixed in 38f99aa; retested PASS on 2026-12-20 at 4c13253).\nActual: Lone surrogates broke UTF-8 serialization.\nExpected result: Flag the row as invalid, clear bad values and serialize JSONResponse safely.",
+        "expected_result": "Flag the row as invalid, clear bad values and serialize JSONResponse safely",
+        "file": "backend/app/modules/datasets/service.py:53-110",
+        "fixed_in": "38f99aa",
+        "function_code": "AUD-CSV-UNICODE",
+        "function_name": "validate_rows: Unicode không hợp lệ",
+        "introduced": "b8da9f3",
+        "module": "Function69",
+        "priority": "High",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "actual": "A superseded link could still be used after validation",
+        "case_ids": [
+          "UT-182",
+          "UT-183"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-010",
+        "description": "[Function4 | BE-ACCOUNT_SERVICE-2 | account_service (2/2)] Case ID: UT-182, UT-183 | File: backend/app/modules/auth/account_service.py:93-108, repository.py:99-105 | Historical unit defect (introduced 6339f66, fixed in d570c86; retested PASS on 2026-12-20 at 4c13253).\nActual: A superseded link could still be used after validation.\nExpected result: Atomically claim only an unused, current, unexpired link.",
+        "expected_result": "Atomically claim only an unused, current, unexpired link",
+        "file": "backend/app/modules/auth/account_service.py:93-108, repository.py:99-105",
+        "fixed_in": "d570c86",
+        "function_code": "BE-ACCOUNT_SERVICE-2",
+        "function_name": "account_service (2/2)",
+        "introduced": "6339f66",
+        "module": "Function4",
+        "priority": "High",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Business Logic"
+      },
+      {
+        "actual": "Concurrent refresh replay or competing refresh and logout calls could consume the same SQLite session twice",
+        "case_ids": [
+          "UT-211",
+          "UT-212",
+          "UT-213"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-011",
+        "description": "[Function11 | BE-AUTH_SECURITY-1 | auth_security] Case ID: UT-211, UT-212, UT-213 | File: backend/app/modules/auth/repository.py:74-90, session_service.py:77,107 | Historical unit defect (introduced 6339f66, fixed in d570c86; retested PASS on 2026-12-20 at 4c13253).\nActual: Concurrent refresh replay or competing refresh and logout calls could consume the same SQLite session twice.\nExpected result: Allow one claim and recheck the auth epoch in SQL.",
+        "expected_result": "Allow one claim and recheck the auth epoch in SQL",
+        "file": "backend/app/modules/auth/repository.py:74-90, session_service.py:77,107",
+        "fixed_in": "d570c86",
+        "function_code": "BE-AUTH_SECURITY-1",
+        "function_name": "auth_security",
+        "introduced": "6339f66",
+        "module": "Function11",
+        "priority": "High",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Business Logic"
+      },
+      {
+        "actual": "Oversized email parts passed validation",
+        "case_ids": [
+          "UT-233",
+          "UT-234",
+          "UT-235",
+          "EM-07"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-012",
+        "description": "[Function14 | BE-AUTH_VALIDATION-3 | auth_validation (3/3)] Case ID: UT-233, UT-234, UT-235, Lab3 EM-07 | File: backend/app/modules/auth/validation.py:31-46 | Historical unit defect (introduced 6339f66, fixed in d570c86; retested PASS on 2026-12-20 at 4c13253).\nActual: Oversized email parts passed validation.\nExpected result: Return AUTH_INVALID_INPUT for local >64, label >63 or domain >255.",
+        "expected_result": "Return AUTH_INVALID_INPUT for local >64, label >63 or domain >255",
+        "file": "backend/app/modules/auth/validation.py:31-46",
+        "fixed_in": "d570c86",
+        "function_code": "BE-AUTH_VALIDATION-3",
+        "function_name": "auth_validation (3/3)",
+        "introduced": "6339f66",
+        "module": "Function14",
+        "priority": "High",
+        "severity": "Medium",
+        "status": "Closed",
+        "type": "Business Logic"
+      },
+      {
+        "actual": "Direct-call checks missed aliases of forbidden builtins",
+        "case_ids": [
+          "UT-627"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-013",
+        "description": "[Function61 | BE-SOURCE_POLICY-4 | source_policy (4/7)] Case ID: UT-627 | File: backend/app/modules/sources/policy.py:83-89 | Historical unit defect (introduced e6848f3, fixed in d570c86; retested PASS on 2026-12-20 at 4c13253).\nActual: Direct-call checks missed aliases of forbidden builtins.\nExpected result: Reject forbidden references at AST Load.",
+        "expected_result": "Reject forbidden references at AST Load",
+        "file": "backend/app/modules/sources/policy.py:83-89",
+        "fixed_in": "d570c86",
+        "function_code": "BE-SOURCE_POLICY-4",
+        "function_name": "source_policy (4/7)",
+        "introduced": "e6848f3",
+        "module": "Function61",
+        "priority": "High",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "actual": "1254 ms and 4 ms rounded to 1.25 s and 0 s",
+        "case_ids": [
+          "UT-344"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-014",
+        "description": "[Function31 | BE-EVALUATION_METRICS-2 | evaluation_metrics (2/3)] Case ID: UT-344 | File: backend/app/modules/evaluation/eligibility.py:506-515 | Historical unit defect (introduced bec0c0f, fixed in 3cd89fc; retested PASS on 2026-12-20 at 4c13253).\nActual: 1254 ms and 4 ms rounded to 1.25 s and 0 s.\nExpected result: Preserve 1.254 s and 0.004 s.",
+        "expected_result": "Preserve 1.254 s and 0.004 s",
+        "file": "backend/app/modules/evaluation/eligibility.py:506-515",
+        "fixed_in": "3cd89fc",
+        "function_code": "BE-EVALUATION_METRICS-2",
+        "function_name": "evaluation_metrics (2/3)",
+        "introduced": "bec0c0f",
+        "module": "Function31",
+        "priority": "Medium",
+        "severity": "Medium",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "actual": "The JSON string \"null\" was indistinguishable from null",
+        "case_ids": [
+          "UT-505"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-015",
+        "description": "[Function49 | BE-SANDBOX_EXECUTION_UNITS-3 | sandbox_execution_units (3/4)] Case ID: UT-505 | File: backend/app/modules/execution/oracle.py:96-102 | Historical unit defect (introduced bec0c0f, fixed in 3cd89fc; retested PASS on 2026-12-20 at 4c13253).\nActual: The JSON string \"null\" was indistinguishable from null.\nExpected result: Distinguish string, JSON null and missing input.",
+        "expected_result": "Distinguish string, JSON null and missing input",
+        "file": "backend/app/modules/execution/oracle.py:96-102",
+        "fixed_in": "3cd89fc",
+        "function_code": "BE-SANDBOX_EXECUTION_UNITS-3",
+        "function_name": "sandbox_execution_units (3/4)",
+        "introduced": "bec0c0f",
+        "module": "Function49",
+        "priority": "High",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "actual": "Redaction corrupted Python key= arguments and missed duplicate or nested JSON keys",
+        "case_ids": [
+          "UT-769",
+          "UT-770",
+          "UT-771",
+          "UT-772",
+          "UT-773",
+          "UT-774",
+          "UT-775",
+          "UT-776",
+          "UT-777",
+          "UT-778",
+          "UT-779",
+          "UT-780",
+          "UT-781",
+          "UT-782",
+          "UT-783",
+          "UT-784",
+          "UT-785",
+          "UT-786",
+          "UT-787",
+          "UT-761"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-016",
+        "description": "[Function81 | BE-SECRET_REDACTION-81 | secret_redaction (1/2)] Case ID: UT-769, UT-770, UT-771, UT-772, UT-773, UT-774, UT-775, UT-776, UT-777, UT-778, UT-779, UT-780, UT-781, UT-782, UT-783, UT-784, UT-785, UT-786, UT-787, UT-761 | File: backend/app/core/logging.py:37-116 | Historical unit defect (introduced 3cd89fc, fixed in 4c13253; retested PASS on 2026-12-20 at 4c13253).\nActual: Redaction corrupted Python key= arguments and missed duplicate or nested JSON keys.\nExpected result: Preserve Python arguments and mask all sensitive JSON values.",
+        "expected_result": "Preserve Python arguments and mask all sensitive JSON values",
+        "file": "backend/app/core/logging.py:37-116",
+        "fixed_in": "4c13253",
+        "function_code": "BE-SECRET_REDACTION-81",
+        "function_name": "secret_redaction (1/2)",
+        "introduced": "3cd89fc",
+        "module": "Function81",
+        "priority": "High",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "actual": "Remapping frozen_rows changed prompt SHA-256 and export kept sensitive unmapped CSV headers",
+        "case_ids": [
+          "UT-748",
+          "UT-749",
+          "UT-750",
+          "UT-751",
+          "UT-752",
+          "UT-753",
+          "UT-754",
+          "UT-755",
+          "UT-756",
+          "UT-757",
+          "UT-758",
+          "UT-759",
+          "UT-760",
+          "UT-761"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-017",
+        "description": "[Function79 | BE-BACKUP_INTEGRITY-79 | backup_csv_and_frozen_prompts] Case ID: UT-748, UT-749, UT-750, UT-751, UT-752, UT-753, UT-754, UT-755, UT-756, UT-757, UT-758, UT-759, UT-760, UT-761 | File: backend/app/modules/audit/backup.py:145-147,627-641, backup_links.py:103-111 | Historical unit defect (introduced 3cd89fc, fixed in 4c13253; retested PASS on 2026-12-20 at 4c13253).\nActual: Remapping frozen_rows changed prompt SHA-256 and export kept sensitive unmapped CSV headers.\nExpected result: Keep frozen dataset IDs and prompt hashes, omit unsafe CSV.",
+        "expected_result": "Keep frozen dataset IDs and prompt hashes, omit unsafe CSV",
+        "file": "backend/app/modules/audit/backup.py:145-147,627-641, backup_links.py:103-111",
+        "fixed_in": "4c13253",
+        "function_code": "BE-BACKUP_INTEGRITY-79",
+        "function_name": "backup_csv_and_frozen_prompts",
+        "introduced": "3cd89fc",
+        "module": "Function79",
+        "priority": "High",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "actual": "The parser treated JSON wrappers with blank modules as Python and evaluation counted non-Python JSON as a test artifact",
+        "case_ids": [
+          "UT-762",
+          "UT-763",
+          "UT-764",
+          "UT-765",
+          "UT-766",
+          "UT-767",
+          "UT-768"
+        ],
+        "created_date": "2026-12-20",
+        "defect_id": "UD-018",
+        "description": "[Function80 | BE-EVALUATION_METRICS-80 | evaluation_json_artifacts] Case ID: UT-762, UT-763, UT-764, UT-765, UT-766, UT-767, UT-768 | File: backend/app/modules/evaluation/validity.py:58-69,422-429; backend/app/modules/evaluation/service.py:353-365,380-385 | Historical unit defect (introduced bec0c0f, fixed in 4c13253; retested PASS on 2026-12-20 at 4c13253).\nActual: The parser treated JSON wrappers with blank modules as Python and evaluation counted non-Python JSON as a test artifact.\nExpected result: Reject empty test modules and exclude schema-valid JSON without extracted Python from syntax scoring (N/A).",
+        "expected_result": "Reject empty test modules and exclude schema-valid JSON without extracted Python from syntax scoring (N/A)",
+        "file": "backend/app/modules/evaluation/validity.py:58-69,422-429; backend/app/modules/evaluation/service.py:353-365,380-385",
+        "fixed_in": "4c13253",
+        "function_code": "BE-EVALUATION_METRICS-80",
+        "function_name": "evaluation_json_artifacts",
+        "introduced": "bec0c0f",
+        "module": "Function80",
+        "priority": "High",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Coding Logic"
+      }
+    ],
+    "total_defects": 18
+  }
+}
