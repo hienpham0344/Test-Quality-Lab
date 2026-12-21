@@ -187,8 +187,9 @@ def check_metric_eligibility(
             reason=failure_reason or "Run failed before metric evaluation could complete",
         )
 
-    if metric_name in DYNAMIC_RUNTIME_METRICS and not (
-        execution_enabled or has_verified_runtime_trace
+    # Enabling execution cannot turn an unverified mutation report into a measurement.
+    if metric_name in DYNAMIC_RUNTIME_METRICS and not has_verified_runtime_trace and (
+        not execution_enabled or metric_name == MetricName.MUTATION_SCORE
     ):
         return MetricOutcome(
             metric_name=metric_name,

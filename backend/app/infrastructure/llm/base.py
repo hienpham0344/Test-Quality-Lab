@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from app.core.exceptions import AppError, ErrorCode
 from app.core.logging import redact_secrets
 
-_MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$")
+_MODEL_ID_RE = re.compile(r"^(?=.*[A-Za-z])[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$")
 
 
 class ProviderId(StrEnum):
@@ -63,7 +63,12 @@ def validate_model_id(raw: str) -> str:
         raise AppError(
             ErrorCode.INPUT_INVALID,
             "Invalid model identifier",
-            {"model": "Must be 1..120 safe characters without spaces or path traversal"},
+            {
+                "model": (
+                    "Must be 1..120 safe characters containing at least one letter, "
+                    "without spaces or path traversal"
+                )
+            },
         )
     return candidate
 
@@ -119,11 +124,29 @@ class LLMResponse:
     latency_ms: int
 
 
+@dataclass(frozen=True)
+class ProviderModelOption:
+    id: str
+    label: str
+    context_length: int | None = None
+
+
+DEFAULT_MODEL_LIST_TIMEOUT_SECONDS = 10.0
+MAX_LISTED_MODELS = 1000
+
+
 class ProviderHTTPError(AppError):
     """Provider answered with an HTTP error. Keeps the status and Retry-After for classification (FR-AIC-004)."""
 
-    def __init__(self, message: str, *, status_code: int, retry_after: float | None = None) -> None:
-        super().__init__(ErrorCode.PROVIDER_UPSTREAM_ERROR, message)
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int,
+        retry_after: float | None = None,
+        fields: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(ErrorCode.PROVIDER_UPSTREAM_ERROR, message, fields=fields)
         self.status_code = status_code
         self.retry_after = retry_after
 
@@ -150,6 +173,13 @@ class ProviderAdapter(Protocol):
     def provider_id(self) -> ProviderId: ...
 
     def generate(self, request: LLMRequest, api_key: SecretStr) -> LLMResponse: ...
+
+    def list_models(
+        self,
+        api_key: SecretStr | None = None,
+        *,
+        timeout_seconds: float = DEFAULT_MODEL_LIST_TIMEOUT_SECONDS,
+    ) -> list[ProviderModelOption]: ...
 
 
 def execute_json_post(
@@ -245,3 +275,106 @@ def parse_openai_chat_response(
         usage=usage,
         latency_ms=latency_ms,
     )
+
+
+def execute_json_get(
+    *,
+    provider: ProviderId,
+    url: str,
+    headers: dict[str, str],
+    timeout_seconds: float = DEFAULT_MODEL_LIST_TIMEOUT_SECONDS,
+    raw_secret: str | None = None,
+    params: dict[str, Any] | None = None,
+    client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Perform a JSON GET with secret-scrubbed error handling."""
+    extra_secrets = [raw_secret] if raw_secret else []
+    owns_client = client is None
+    active_client = client or httpx.Client(timeout=timeout_seconds)
+    try:
+        response = active_client.get(
+            url, headers=headers, params=params, timeout=timeout_seconds
+        )
+    except httpx.TimeoutException as exc:
+        safe_reason = redact_secrets(str(exc), extra_secrets=extra_secrets)
+        raise AppError(
+            ErrorCode.PROVIDER_UPSTREAM_ERROR,
+            f"{provider.value} request timed out: {safe_reason}",
+            {"reason": "timeout"},
+        ) from exc
+    except httpx.HTTPError as exc:
+        safe_reason = redact_secrets(str(exc), extra_secrets=extra_secrets)
+        raise AppError(
+            ErrorCode.PROVIDER_UPSTREAM_ERROR,
+            f"{provider.value} request failed: {safe_reason}",
+        ) from exc
+    finally:
+        if owns_client:
+            active_client.close()
+
+    if response.status_code >= 400:
+        safe_body = redact_secrets(response.text, extra_secrets=extra_secrets)[:500]
+        raise ProviderHTTPError(
+            f"{provider.value} returned HTTP {response.status_code}: {safe_body}",
+            status_code=response.status_code,
+            retry_after=parse_retry_after(response.headers.get("Retry-After")),
+            fields={"upstream_status": str(response.status_code)},
+        )
+
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise AppError(
+            ErrorCode.PROVIDER_UPSTREAM_ERROR,
+            f"{provider.value} returned malformed JSON response",
+        ) from exc
+    if not isinstance(data, dict):
+        raise AppError(
+            ErrorCode.PROVIDER_UPSTREAM_ERROR,
+            f"{provider.value} returned unexpected JSON shape",
+        )
+    return data
+
+
+def _safe_model_id(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        return validate_model_id(raw)
+    except AppError:
+        return None
+
+
+def parse_openai_models_response(
+    provider: ProviderId,
+    data: dict[str, Any],
+    *,
+    skip_inactive: bool = False,
+) -> list[ProviderModelOption]:
+    raw_models = data.get("data")
+    if not isinstance(raw_models, list):
+        raise AppError(
+            ErrorCode.PROVIDER_UPSTREAM_ERROR,
+            f"{provider.value} response contained invalid models list",
+        )
+    seen: dict[str, ProviderModelOption] = {}
+    for item in raw_models:
+        if not isinstance(item, dict):
+            continue
+        if skip_inactive and item.get("active") is False:
+            continue
+        model_id = _safe_model_id(item.get("id"))
+        if not model_id or model_id in seen:
+            continue
+        raw_name = item.get("name")
+        label = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else model_id
+        context_length = strict_int(item.get("context_length"))
+        if context_length is None:
+            context_length = strict_int(item.get("context_window"))
+        seen[model_id] = ProviderModelOption(
+            id=model_id,
+            label=label,
+            context_length=context_length,
+        )
+    ordered = sorted(seen.values(), key=lambda entry: entry.id.lower())
+    return ordered[:MAX_LISTED_MODELS]

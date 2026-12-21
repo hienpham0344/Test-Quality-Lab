@@ -182,11 +182,11 @@ function StrategySelector({ slots, selected, onSelect, disabled }) {
   )
 }
 
-function TextField({ label, value, onChange, required, rows = 3, monospace = false }) {
+function TextField({ label, value, onChange, required, rows = 3, monospace = false, inputRef }) {
   return (
     <label className="block space-y-1 text-sm font-medium text-zinc-200">
       <span>{label}</span>
-      <textarea value={value} onChange={(event) => onChange(event.target.value)} required={required}
+      <textarea ref={inputRef} value={value} onChange={(event) => onChange(event.target.value)} required={required}
         rows={rows} spellCheck={false} autoComplete="off"
         className={`block w-full resize-y rounded-lg border border-carbon-600 bg-carbon-900 px-3 py-2 text-sm text-zinc-100 ${focusClass} ${monospace ? 'font-mono text-xs' : ''}`} />
     </label>
@@ -252,12 +252,12 @@ function ProtocolFields({ schemaVersion, outputSchemaText, onSchemaVersionChange
   )
 }
 
-function TemplateFields({ values, onChange }) {
+function TemplateFields({ values, onChange, userTemplateRef }) {
   return (
     <>
       <TextField label="System template (optional)" value={values.system_template} monospace
         onChange={(text) => onChange('system_template', text)} />
-      <TextField label="User template" value={values.user_template} rows={5} required monospace
+      <TextField label="User template" inputRef={userTemplateRef} value={values.user_template} rows={5} required monospace
         onChange={(text) => onChange('user_template', text)} />
     </>
   )
@@ -287,7 +287,7 @@ function Digest({ label, value }) {
   return <div><dt className="text-xs text-zinc-400">{label}</dt><dd className="break-all font-mono text-xs text-zinc-200">{value}</dd></div>
 }
 
-function VersionHistory({ history, onApprove, writing, error, notice }) {
+function VersionHistory({ history, onApprove, onLoadVersion, writing, error, notice }) {
   return (
     <section aria-label="Version history" data-tour="prompts-versions" className={panelClass}>
       <h3 className={headingClass}>Version history</h3>
@@ -307,7 +307,11 @@ function VersionHistory({ history, onApprove, writing, error, notice }) {
                   <Badge variant="neutral" className="font-mono">{version.schema_version}</Badge>
                 )}
                 <StatusBadge status={versionStatuses[version.status]} />
-                {version.status === 'UNAPPROVED' && (
+                <button type="button" className={secondaryButton} disabled={Boolean(writing) || history.isError}
+                  onClick={() => onLoadVersion(version)}>
+                  Load into form
+                </button>
+                {version.status !== 'APPROVED' && (
                   <button
                     type="button"
                     disabled={Boolean(writing) || history.isError || !canApprove}
@@ -315,16 +319,16 @@ function VersionHistory({ history, onApprove, writing, error, notice }) {
                     onClick={() => onApprove(version.version)}
                     className={secondaryButton}
                   >
-                    Approve v{version.version}
+                    {version.status === 'DEPRECATED' ? `Re-approve v${version.version}` : `Approve v${version.version}`}
                   </button>
                 )}
               </div>
-              {!canApprove && version.status === 'UNAPPROVED' && (
+              {!canApprove && version.status !== 'APPROVED' && (
                 <p className="text-xs text-amber-300">
                   Approval requires a valid <code className="font-mono">output_schema</code>. Create a new <code className="font-mono">USER_CUSTOM</code> version to approve.
                 </p>
               )}
-              <details className="text-sm text-zinc-300">
+              <details key={version.status} open={version.status === 'APPROVED'} className="text-sm text-zinc-300">
                 <summary className={`cursor-pointer rounded text-xs text-zinc-400 hover:text-zinc-200 ${focusClass}`}>View template, schema, and notes</summary>
                 <div className="mt-3 space-y-3">
                   <TemplateText label="System template" value={version.system_template} />
@@ -402,12 +406,25 @@ function RenderPreview({ projectId, strategy, approved, request }) {
 }
 
 function StrategyPanel({ projectId, strategy, slot, history, draft, updateDraft, request, runWrite, writing }) {
+  const userTemplateRef = useRef(null)
   const [createError, setCreateError] = useState(null)
   const [approvalError, setApprovalError] = useState(null)
   const [approvalNotice, setApprovalNotice] = useState('')
   const approved = history.isError ? undefined : history.data?.find(
     (item) => item.version === slot?.approved_version && item.status === 'APPROVED' && validPromptVersion(item),
   )
+
+  function loadVersion(version) {
+    updateDraft({
+      system_template: version.system_template ?? '',
+      user_template: version.user_template ?? '',
+      schema_version: version.schema_version || DEFAULT_SCHEMA_VERSION,
+      output_schema_text: version.output_schema == null ? DEFAULT_OUTPUT_SCHEMA_JSON : JSON.stringify(version.output_schema, null, 2),
+      notes: version.notes ?? '',
+    })
+    setCreateError(null)
+    userTemplateRef.current?.focus()
+  }
 
   function createVersion(event) {
     event.preventDefault()
@@ -448,11 +465,14 @@ function StrategyPanel({ projectId, strategy, slot, history, draft, updateDraft,
         <h2 className="text-lg font-semibold text-zinc-100">{strategy} prompt</h2>
         <Badge variant="info" className="font-mono">Origin: USER_CUSTOM</Badge>
       </div>
+      <VersionHistory history={history} onApprove={approve} onLoadVersion={loadVersion} writing={writing}
+        error={approvalError} notice={approvalNotice} />
       <section aria-label="Create new version" data-tour="prompts-create" className={panelClass}>
         <h3 className={headingClass}>Create new version</h3>
         <form noValidate onSubmit={createVersion}>
           <fieldset disabled={Boolean(writing)} className="space-y-3">
-            <TemplateFields values={draft} onChange={(field, value) => updateDraft({ ...draft, [field]: value })} />
+            <TemplateFields values={draft} userTemplateRef={userTemplateRef}
+              onChange={(field, value) => updateDraft({ ...draft, [field]: value })} />
             <ProtocolFields
               idPrefix={`prompt-${strategy}`}
               schemaVersion={draft.schema_version ?? DEFAULT_SCHEMA_VERSION}
@@ -466,7 +486,6 @@ function StrategyPanel({ projectId, strategy, slot, history, draft, updateDraft,
           </fieldset>
         </form>
       </section>
-      <VersionHistory history={history} onApprove={approve} writing={writing} error={approvalError} notice={approvalNotice} />
       <RenderPreview key={approved?.id} projectId={projectId} strategy={strategy} approved={approved} request={request} />
     </div>
   )

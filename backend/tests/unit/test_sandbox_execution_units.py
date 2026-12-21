@@ -3,25 +3,43 @@ No container is started and no generated code is executed by these tests."""
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import io
+import json
+import secrets
 import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
 
+import httpx
 import pytest
+from fastapi.testclient import TestClient
 
+from app.core.config import Settings
 from app.infrastructure.sandbox.launcher import (
     DisabledLauncher,
     DockerSandboxLauncher,
     LaunchRequest,
+    LaunchResult,
+    RemoteHttpSandboxLauncher,
     SandboxDisabledError,
     get_launcher,
+    request_signature,
 )
 from app.infrastructure.sandbox.policy import SandboxPolicy, build_docker_run_args, pytest_command
 from app.infrastructure.sandbox.results import (
+    EVIDENCE_BEGIN,
+    EVIDENCE_END,
     JUNIT_BEGIN,
     JUNIT_END,
+    EvidenceError,
     JUnitError,
     check_exit_code,
     extract_junit,
+    extract_verified_evidence,
     parse_junit_xml,
     reconcile_with_collected,
     sanitize_logs,
@@ -52,6 +70,8 @@ def test_docker_args_enforce_every_isolation_control():
 
 @pytest.mark.parametrize("kwargs", [
     {"cpus": 2.0}, {"memory_bytes": 2 * 1024**3}, {"timeout_seconds": 61}, {"network": "bridge"},
+    {"pids_limit": 257}, {"pids_limit": 0}, {"ulimits": ()}, {"tmpfs_bytes": 0},
+    {"security_opts": ()}, {"security_opts": ("no-new-privileges:false",)}, {"user": "1:1"},
     {"user": "0:0"}, {"user": "root"}, {"read_only_root": False}, {"drop_capabilities": ("NET_RAW",)},
     {"env": {"GROQ_API_KEY": "x"}}, {"env": {"DATABASE_URL": "postgres://"}},
 ])
@@ -72,13 +92,18 @@ def test_command_builder_rejects_unsafe_values(field, value):
         pytest_command("../x.py")
 
 
-def test_launcher_is_disabled_unless_flag_and_review_id_are_both_set():
-    assert isinstance(get_launcher(enabled=False, security_review_id="SR-1", image=PINNED), DisabledLauncher)
-    assert isinstance(get_launcher(enabled=True, security_review_id=None, image=PINNED), DisabledLauncher)
-    assert isinstance(get_launcher(enabled=True, security_review_id="  ", image=PINNED), DisabledLauncher)
-    # A tag can be moved to another image, so only a digest counts as the reviewed one.
-    assert isinstance(get_launcher(enabled=True, security_review_id="SR-1", image="tql:reviewed"), DisabledLauncher)
-    assert isinstance(get_launcher(enabled=True, security_review_id="SR-1", image=PINNED), DockerSandboxLauncher)
+@pytest.mark.parametrize("override", [
+    {"enabled": False}, {"security_review_id": None}, {"security_review_id": " "},
+    {"image": "tql:reviewed"}, {"launcher_url": None}, {"launcher_url": "ftp://host"},
+    {"launcher_url": "http://"}, {"launcher_url": "http://user@host"},
+    {"launcher_secret": None}, {"launcher_secret": "x" * 31}, {"launcher_secret": " " * 32},
+])
+def test_launcher_requires_all_five_gates(override):
+    settings = dict(enabled=True, security_review_id="SR-1", image=PINNED,
+                    launcher_url="http://host:8788", launcher_secret=secrets.token_hex(32))
+    assert isinstance(get_launcher(**settings), RemoteHttpSandboxLauncher)
+    assert isinstance(get_launcher(**(settings | override)), DisabledLauncher)
+    assert isinstance(get_launcher(enabled=True, security_review_id="SR-1", image=PINNED), DisabledLauncher)
     with pytest.raises(SandboxDisabledError):
         DisabledLauncher().run(LaunchRequest(NAME, "/w", []), lambda: False)
 
@@ -243,6 +268,7 @@ def test_extract_junit_rejects_ambiguous_reports(stdout):
     ("<s><testcase name='a'><failure/></testcase></s>", 1, True),
     ("<s><testcase name='a'><error/></testcase></s>", 1, True),
     ("<s/>", 5, True),
+    ("<s><testcase name='a'/></s>", 5, False),
     ("<s><testcase name='a'/></s>", 1, False),
     ("<s><testcase name='a'><failure/></testcase></s>", 0, False),
     ("<s/>", 0, False),
@@ -388,3 +414,251 @@ def test_oracle_preserves_json_null_distinct_from_missing_or_blank():
 ])
 def test_outputs_match(a, b, same):
     assert outputs_match(a, b) is same
+
+
+@pytest.mark.parametrize("duration", ["-1", "-0.0001", "nan", "inf", "-Inf", "1e999", "bad"])
+def test_invalid_testcase_times_fail_closed(duration):
+    with pytest.raises(JUnitError):
+        parse_junit_xml(f"<testsuite><testcase time='{duration}'/></testsuite>")
+
+
+def _inputs(tmp_path):
+    (tmp_path / "target.py").write_bytes(b"target\n")
+    (tmp_path / "test_generated.py").write_bytes(b"tests\n")
+    return LaunchRequest(NAME, str(tmp_path))
+
+
+def _signed_stdout(payload, key):
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    signature = hmac.new(bytes.fromhex(key), canonical, hashlib.sha256).hexdigest()
+    envelope = json.dumps({"payload": payload, "signature": signature})
+    return f"{JUNIT_BEGIN}{JUNIT}{JUNIT_END}\n{EVIDENCE_BEGIN}\n{envelope}\n{EVIDENCE_END}"
+
+
+def test_evidence_requires_one_signature_and_all_ticket_bindings():
+    secret = secrets.token_hex(32)
+    bindings = {key: secrets.token_hex(32) for key in ("nonce", "source_sha256", "artifact_sha256")}
+    payload = dict(bindings, verified=True, coverage={"value": 0})
+    expected = {f"expected_{key}": value for key, value in bindings.items()}
+    expected["expected_hmac_secret"] = secret
+    stdout = _signed_stdout(payload, secret)
+    assert extract_verified_evidence(stdout, **expected) == payload
+    for invalid in (
+        "", stdout * 2, stdout.replace('"value": 0', '"value": 1'), stdout[:-4],
+        _signed_stdout(dict(payload, verified=1), secret),
+        *(_signed_stdout(payload | {field: "0" * 64}, secret) for field in bindings),
+    ):
+        with pytest.raises(EvidenceError):
+            extract_verified_evidence(invalid, **expected)
+    logs = str(sanitize_logs("visible\n" + stdout, stdout))
+    assert "visible" in logs and "signature" not in logs and "test_generated" not in logs
+
+
+def test_seccomp_policy_is_applied_only_from_an_existing_profile(tmp_path):
+    profile = Path(__file__).resolve().parents[3] / "infra/security/seccomp.json"
+    policy = SandboxPolicy(seccomp_profile=str(profile))
+    kwargs = dict(image=PINNED, container_name=NAME, workspace_host_path=str(tmp_path))
+    args = build_docker_run_args(policy, command=None, **kwargs)
+    assert f"seccomp={profile}" in args and "TQL_SANDBOX_LAUNCH=1" in args and "-i" in args
+    args = build_docker_run_args(policy, command=["python", "-c", "pass"], **kwargs)
+    assert "TQL_SANDBOX_LAUNCH=1" not in args and "-i" not in args
+    with pytest.raises(ValueError):
+        build_docker_run_args(SandboxPolicy(seccomp_profile=str(tmp_path / "missing")), command=None, **kwargs)
+    data = json.loads(profile.read_text())
+    assert data["defaultAction"] == "SCMP_ACT_ERRNO"
+    allowed = {name for rule in data["syscalls"] if rule["action"] == "SCMP_ACT_ALLOW" for name in rule["names"]}
+    assert {"clone", "wait4", "waitid", "execve", "pipe2", "dup2"} <= allowed
+    assert not allowed.intersection({"socket", "ptrace", "mount", "unshare", "bpf", "io_uring_setup"})
+
+
+def test_default_command_uses_single_use_ticket_and_verifies_output(tmp_path, monkeypatch):
+    request = _inputs(tmp_path)
+    nonce, key = secrets.token_hex(32), secrets.token_hex(32)
+    tokens = iter((nonce, key))
+    monkeypatch.setattr(secrets, "token_hex", lambda size: next(tokens))
+    payload = dict(verified=True, nonce=nonce, source_sha256=hashlib.sha256(b"target\n").hexdigest(),
+                   artifact_sha256=hashlib.sha256(b"tests\n").hexdigest())
+    proc = FakeProc(0, returncode=1, out=_signed_stdout(payload, key).encode())
+    ticket = bytearray()
+
+    class Stdin(io.BytesIO):
+        def close(self):
+            ticket.extend(self.getvalue())
+            super().close()
+
+    proc.stdin = Stdin()
+    result = _launcher(proc, 0.1, []).run(request, lambda: False)
+    assert ticket.count(b"\n") == 1 and json.loads(ticket) == {
+        "ticket_version": 1, "execution_id": request.execution_id, "nonce": nonce,
+        "hmac_secret": key, "workspace_dir": "/workspace", "tmp_dir": "/tmp",
+        "source_sha256": payload["source_sha256"], "artifact_sha256": payload["artifact_sha256"],
+        "max_mutants": 24, "per_mutant_timeout_seconds": 3.0,
+    }
+    assert result.verified_evidence == payload
+    assert extract_junit(result.stdout) == JUNIT and "signature" not in result.stdout
+
+
+def _remote(secret, handler):
+    return RemoteHttpSandboxLauncher(
+        SandboxPolicy(), image=PINNED, security_review_id="SR-1", launcher_url="http://launcher",
+        launcher_secret=secret, transport=httpx.MockTransport(handler), poll_seconds=0.005,
+    )
+
+
+def _response(request, secret, data):
+    body = json.dumps(data).encode()
+    signature = request_signature(secret, "RESPONSE", request.url.path,
+                                  request.headers["X-TQL-Timestamp"], request.headers["X-TQL-Nonce"], body)
+    return httpx.Response(200, content=body, headers={"X-TQL-Signature": signature})
+
+
+def test_remote_signs_exact_body_and_cancels_in_flight(tmp_path):
+    secret = secrets.token_hex(32)
+    started, stopped = threading.Event(), threading.Event()
+    request = _inputs(tmp_path)
+    calls = []
+
+    def handler(req):
+        calls.append(req.url.path)
+        ts, nonce = req.headers["X-TQL-Timestamp"], req.headers["X-TQL-Nonce"]
+        digest = hashlib.sha256(req.content).hexdigest()
+        signed = f"POST\n{req.url.path}\n{ts}\n{nonce}\n{digest}".encode()
+        assert req.headers["X-TQL-Signature"] == hmac.new(secret.encode(), signed, "sha256").hexdigest()
+        if req.url.path.endswith("/cancel"):
+            stopped.set()
+            return _response(req, secret, {"status": "cancelled"})
+        assert json.loads(req.content)["test_code"] == "tests\n"
+        started.set()
+        assert stopped.wait(3)
+        return _response(req, secret, dict(exit_code=None, stdout="", stderr="", duration_ms=None, cancelled=True))
+
+    assert _remote(secret, handler).run(request, started.is_set).cancelled
+    assert calls == ["/v1/executions/run", f"/v1/executions/{request.execution_id}/cancel"]
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_remote_refuses_unsigned_response_or_missing_evidence(tmp_path, signed):
+    secret = secrets.token_hex(32)
+    settings = Settings(sandbox_launcher_secret=secret)
+    assert secret not in repr(settings) and "sandbox_launcher_secret" not in settings.model_dump()
+
+    def handler(req):
+        data = dict(exit_code=0, stdout=JUNIT, stderr="", duration_ms=1)
+        return _response(req, secret, data) if signed else httpx.Response(200, json=data)
+
+    with pytest.raises(EvidenceError):
+        _remote(secret, handler).run(_inputs(tmp_path), lambda: False)
+
+
+def test_host_authentication_allowlists_replay_and_workspace(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
+    from infra.launcher import server
+
+    secret = secrets.token_hex(32)
+    root = tmp_path / "private"
+    monkeypatch.setenv("LAUNCHER_WORK_ROOT", str(root))
+    monkeypatch.setenv("LAUNCHER_ALLOWED_REVIEWS", "SR-1")
+    monkeypatch.setenv("LAUNCHER_ALLOWED_IMAGES", PINNED)
+    monkeypatch.setenv("SANDBOX_LAUNCHER_SECRET", secret)
+    for key, value in (
+        ("SANDBOX_LAUNCHER_SECRET", "short"), ("LAUNCHER_ALLOWED_REVIEWS", ""),
+        ("LAUNCHER_ALLOWED_IMAGES", "unreviewed"), ("LAUNCHER_SECCOMP_PROFILE", str(root / "missing")),
+    ):
+        with monkeypatch.context() as context:
+            context.setenv(key, value)
+            with pytest.raises(ValueError):
+                server.create_app()
+
+    def run(self, request, should_cancel):
+        path = Path(request.workspace_host_path)
+        assert path.parent == root and root.stat().st_mode & 0o777 == 0o700
+        assert path.stat().st_mode & 0o777 == 0o755
+        assert {p.name for p in path.iterdir()} == {"test_generated.py", "target.py"}
+        assert all(not p.is_symlink() and p.stat().st_mode & 0o777 == 0o644 for p in path.iterdir())
+        assert self.policy.seccomp_profile and request.command is None and not should_cancel()
+        return LaunchResult(0, "", "", 1, verified_evidence={
+            "verified": True, "source_sha256": request.source_sha256, "artifact_sha256": request.artifact_sha256,
+        })
+
+    monkeypatch.setattr(DockerSandboxLauncher, "run", run)
+    client = TestClient(server.create_app())
+    path = "/v1/executions/run"
+    assert client.get("/health").json() == {"status": "ok"}
+    assert client.post(path).status_code == 401
+    data = dict(execution_id=str(uuid.uuid4()), review_id="SR-1", image=PINNED,
+                target_code="x", test_code="x", source_sha256=hashlib.sha256(b"x").hexdigest(),
+                artifact_sha256=hashlib.sha256(b"x").hexdigest(), timeout_seconds=60)
+
+    def post(payload, nonce=None, offset=0):
+        body = json.dumps(payload).encode()
+        ts = str(int(time.time()) + offset)
+        nonce = nonce or secrets.token_hex(32)
+        return client.post(path, content=body, headers={
+            "X-TQL-Timestamp": ts, "X-TQL-Nonce": nonce,
+            "X-TQL-Signature": request_signature(secret, "POST", path, ts, nonce, body),
+        })
+
+    assert post(data, offset=80).status_code == 401
+    assert post(dict(data, execution_id="../bad")).status_code == 422
+    assert post(dict(data, review_id="SR-2")).status_code == 403
+    assert post(dict(data, image="another@sha256:" + "a" * 64)).status_code == 403
+    assert post(dict(data, test_code="changed")).status_code == 422
+    assert post(dict(data, target_code="é" * 530000)).status_code == 413
+    nonce = secrets.token_hex(32)
+    response = post(data, nonce)
+    assert response.status_code == 200 and response.json()["verified_evidence"]["verified"]
+    assert post(data, nonce).status_code == 409
+    assert not list(root.iterdir())
+
+
+def test_cancel_removing_docker_before_first_poll_needs_no_envelope(tmp_path):
+    proc = FakeProc(0, returncode=137)
+    proc.stdin = io.BytesIO()
+    result = _launcher(proc, 0.1, []).run(_inputs(tmp_path), lambda: True)
+    assert result.cancelled and result.exit_code is None and result.verified_evidence is None
+
+
+def test_remote_and_host_agree_on_signed_run_and_inflight_cancel(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3]))
+    from infra.launcher import server
+
+    secret = secrets.token_hex(32)
+    root = tmp_path / "private"
+    monkeypatch.setenv("LAUNCHER_WORK_ROOT", str(root))
+    monkeypatch.setenv("LAUNCHER_ALLOWED_REVIEWS", "SR-1")
+    monkeypatch.setenv("LAUNCHER_ALLOWED_IMAGES", PINNED)
+    monkeypatch.setenv("SANDBOX_LAUNCHER_SECRET", secret)
+    request = _inputs(tmp_path)
+    started, stopped = threading.Event(), threading.Event()
+    terminated = []
+
+    def terminate(self, name):
+        terminated.append(name)
+        stopped.set()
+
+    def run(self, staged, should_cancel):
+        assert staged.container_name == request.container_name
+        assert Path(staged.workspace_host_path).parent == root
+        if cancel:
+            started.set()
+            assert stopped.wait(3) and should_cancel()
+            return LaunchResult(None, "", "", 5, cancelled=True)
+        return LaunchResult(1, f"{JUNIT_BEGIN}{JUNIT}{JUNIT_END}", "", 12, verified_evidence={
+            "verified": True, "source_sha256": staged.source_sha256,
+            "artifact_sha256": staged.artifact_sha256,
+        })
+
+    monkeypatch.setattr(DockerSandboxLauncher, "run", run)
+    monkeypatch.setattr(DockerSandboxLauncher, "terminate", terminate)
+    with TestClient(server.create_app()) as client:
+        def invoke(req):
+            response = client.post(req.url.path, headers=req.headers, content=req.content)
+            return httpx.Response(response.status_code, content=response.content, headers=response.headers)
+
+        remote = _remote(secret, invoke)
+        cancel = False
+        outcome = remote.run(request, started.is_set)
+        assert outcome.verified_evidence["verified"] and outcome.exit_code == 1
+        cancel = True
+        assert remote.run(request, started.is_set).cancelled
+        assert terminated == [NAME] and not list(root.iterdir())

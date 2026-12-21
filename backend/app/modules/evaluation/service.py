@@ -421,28 +421,18 @@ class EvaluationService:
 
         ev = execution.measurement_evidence
         if isinstance(ev, Mapping):
-            ev_source = ev.get("source_sha256") or execution.source_sha256
-            ev_artifact = ev.get("artifact_sha256") or execution.artifact_sha256
-            if (
-                expected_source_sha256 is not None
-                and ev_source is not None
-                and str(ev_source).lower() != expected_source_sha256.lower()
-            ):
-                out["hash_mismatch_reason"] = (
-                    "Execution measurement_evidence source_sha256 does not match frozen target source"
-                )
-                return out
-            if (
-                expected_artifact_sha256 is not None
-                and ev_artifact is not None
-                and str(ev_artifact).lower() != expected_artifact_sha256.lower()
-            ):
-                out["hash_mismatch_reason"] = (
-                    "Execution measurement_evidence artifact_sha256 does not match generated test artifact"
-                )
-                return out
             if ev.get("verified") is not True:
                 return out
+            for field, expected, origin in (
+                ("source_sha256", expected_source_sha256, "frozen target source"),
+                ("artifact_sha256", expected_artifact_sha256, "generated test artifact"),
+            ):
+                actual = ev.get(field)
+                if not expected or not isinstance(actual, str) or actual.lower() != expected.lower():
+                    out["hash_mismatch_reason"] = (
+                        f"Execution measurement_evidence {field} does not match {origin}"
+                    )
+                    return out
 
             raw_tools = ev.get("tool_versions")
             if isinstance(raw_tools, Mapping):
@@ -496,7 +486,7 @@ class EvaluationService:
                 )
 
             cov = ev.get("coverage")
-            if isinstance(cov, Mapping):
+            if isinstance(cov, Mapping) and cov.get("verified", True) is True:
                 cov_status = str(cov.get("runner_status", "COMPLETED")).strip().upper()
                 cov_err = str(cov["error_message"]) if cov.get("error_message") else None
                 cov_ver = str(cov["tool_version"]) if cov.get("tool_version") else out["tool_versions"].get("coverage.py")
@@ -558,7 +548,7 @@ class EvaluationService:
                     )
 
             mut = ev.get("mutation")
-            if isinstance(mut, Mapping):
+            if isinstance(mut, Mapping) and mut.get("verified", True) is True:
                 try:
                     parsed_mut = parse_mutmut_report(mut)
                     if parsed_mut.tool_version:
@@ -916,7 +906,7 @@ class EvaluationService:
                 mutation_outcome = score_mutation_results(
                     RunLifecycleStatus.COMPLETED,
                     mut_report,
-                    execution_enabled=True,
+                    execution_enabled=False,
                 )
 
             assertion_outcome = score_assertion_quality(

@@ -319,6 +319,49 @@ describe('ExecutionDetailModal FE-06 Evaluation API & States', () => {
     logs: [],
   }
 
+  it.each(['execution', 'legacy'])('keeps blocked static metrics visible for %s evaluations', async (scope) => {
+    const execution = {
+      ...baseLinkedExecution,
+      status: 'BLOCKED',
+      passed_cases: 0,
+      metrics: {
+        structural_validity: 100,
+        syntax_validity: 100,
+        assertion_quality: 0,
+        generation_success_rate: 100,
+        coverage: 'N/A',
+        mutation_score: 'N/A',
+      },
+    }
+    fetchMock.mockImplementation(async (url) => {
+      if (url.includes('/assertion-reviews')) return Response.json({ reviews: [] })
+      if (scope === 'legacy') return Response.json({}, { status: 404 })
+      return Response.json({
+        run_id: execution.generation_run_id,
+        execution_id: execution.id,
+        evaluation_scope: 'execution',
+        metric_records: [
+          { metric_name: 'structural_validity', state: 'MEASURED', numeric_value: 100 },
+          { metric_name: 'syntax_validity', state: 'MEASURED', numeric_value: 100 },
+          { metric_name: 'assertion_quality', state: 'MEASURED', numeric_value: 0 },
+          { metric_name: 'generation_success_rate', state: 'N/A', numeric_value: null },
+        ],
+      })
+    })
+
+    await act(async () => {
+      root.render(<ExecutionDetailModal execution={execution} session={{ accessToken: 'tok-1' }} onClose={vi.fn()} />)
+    })
+    const metric = (name) => container.querySelector(`[data-testid="metric-${name}"]`).textContent
+    expect(metric('structural-validity')).toBe('100.0%')
+    expect(metric('syntax-validity')).toBe('100.0%')
+    expect(metric('assertion-quality')).toBe('0.0%')
+    expect(metric('generation-success')).toBe(scope === 'legacy' ? '100.0%' : 'N/A')
+    expect(metric('line-coverage')).toBe('N/A')
+    expect(metric('mutation-score')).toBe('N/A')
+    expect(container.querySelector('[data-testid="evaluation-not-evaluated"]')).toBeNull()
+  })
+
   it('fetches evaluation results and distinctly renders numeric zero, N/A, FAILED, and TIMEOUT', async () => {
     fetchMock.mockImplementation(async (url) => {
       if (url.includes('/assertion-reviews')) {

@@ -60,7 +60,7 @@ class ExecutionOutput(BaseModel):
     skipped_cases: int
     timeout_cases: int
     duration_ms: int | None
-    # Metrics are computed by evaluation (FR-EVL) from a completed run; never filled here.
+    # Hydrated from persisted evaluation metrics (FR-EVL) when available, None before evaluation.
     metrics: dict[str, Any] | None = None
     measurement_evidence: dict[str, Any] | None = None
     cases: list[dict[str, Any]] = Field(default_factory=list)

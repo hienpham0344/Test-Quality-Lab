@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Literal
 
 from pydantic import SecretStr
 from sqlalchemy.orm import Session
@@ -12,6 +13,7 @@ from app.infrastructure.llm import (
     PROVIDER_CATALOG,
     GenerationParameters,
     ProviderId,
+    ProviderRegistry,
     parse_provider_id,
     validate_model_id,
 )
@@ -21,6 +23,8 @@ from app.modules.ai_config.schemas import (
     ProviderCatalogEntry,
     ProviderCredentialInput,
     ProviderCredentialOutput,
+    ProviderModelEntry,
+    ProviderModelsOutput,
 )
 from app.modules.audit.service import AuditAction, AuditService
 from app.modules.projects.repository import ProjectRepository
@@ -199,3 +203,54 @@ class AIConfigService:
         provider = ProviderId(record.provider)
         vault = self._require_vault()
         return vault.decrypt(record.encrypted_secret, aad=self._aad(project_id, provider))
+
+    def list_models(
+        self,
+        owner_id: uuid.UUID,
+        project_id: uuid.UUID,
+        provider_raw: str | ProviderId,
+        registry: ProviderRegistry,
+        *,
+        api_key: SecretStr | None = None,
+    ) -> ProviderModelsOutput:
+        self.require_project(owner_id, project_id)
+        provider = (
+            provider_raw
+            if isinstance(provider_raw, ProviderId)
+            else parse_provider_id(provider_raw)
+        )
+        source: Literal["saved_key", "provided_key", "public"]
+        secret: SecretStr | None
+        if api_key is not None:
+            secret = api_key
+            source = "provided_key"
+        else:
+            record = self.repo.get_by_provider(project_id, provider.value)
+            if record is not None:
+                vault = self._require_vault()
+                secret = vault.decrypt(record.encrypted_secret, aad=self._aad(project_id, provider))
+                source = "saved_key"
+            elif provider == ProviderId.OPENROUTER:
+                secret = None
+                source = "public"
+            else:
+                raise AppError(
+                    ErrorCode.CREDENTIAL_MISSING,
+                    f"No encrypted API key configured for provider '{provider.value}'",
+                    {"provider": provider.value},
+                )
+
+        adapter = registry.get(provider)
+        entries = [
+            ProviderModelEntry(
+                id=item.id,
+                label=item.label,
+                context_length=item.context_length,
+            )
+            for item in adapter.list_models(secret)
+        ]
+        return ProviderModelsOutput(
+            provider=provider,
+            source=source,
+            models=entries,
+        )

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -39,8 +39,37 @@ const ALL_ASSERTION_TYPES = {
   },
 }
 
-const RUBRIC_LABELS = ['EFFECTIVE', 'WEAK', 'TRIVIAL', 'INCORRECT', 'N/A']
+const RUBRIC_BADGES = {
+  EFFECTIVE: 'bg-emerald-950/70 text-emerald-300 border-emerald-800',
+  WEAK: 'bg-amber-950/70 text-amber-300 border-amber-800',
+  TRIVIAL: 'bg-amber-950/70 text-amber-300 border-amber-800',
+  INCORRECT: 'bg-red-950/70 text-red-300 border-red-800',
+  'N/A': 'bg-carbon-800 text-zinc-300 border-carbon-600',
+}
+const RUBRIC_LABELS = Object.keys(RUBRIC_BADGES)
 const MAX_REVIEW_NOTES_LENGTH = 4000
+
+function rubricFor(item) {
+  if (RUBRIC_LABELS.includes(item.rubric_label)) return item.rubric_label
+  return RUBRIC_LABELS.includes(item.status) ? item.status : null
+}
+
+function statusMetaFor(status) {
+  if (RUBRIC_LABELS.includes(status)) {
+    return { label: `Human review · ${status}`, badgeClass: RUBRIC_BADGES[status] }
+  }
+  return ASSERTION_STATUS_DEFINITIONS[status] ?? ASSERTION_STATUS_DEFINITIONS.UNCHECKED
+}
+
+function AssertionStatusBadge({ status }) {
+  const meta = statusMetaFor(status)
+  return (
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] border ${meta.badgeClass}`}>
+      {meta.dotClass && <span className={`w-1.5 h-1.5 rounded-full ${meta.dotClass}`} />}
+      <span>{meta.label}</span>
+    </span>
+  )
+}
 
 function normalizeAssertionType(type) {
   return ASSERTION_TYPE_ALIASES[type] || type
@@ -55,15 +84,19 @@ export function AssertionQualityCard({
   session,
   onRefresh,
   onExpire,
+  requestAuthed: sharedRequestAuthed,
+  onReviewSaved,
+  pendingReeval,
+  evaluationLock,
   onInspectCase,
 }) {
-  const [statusFilter, setStatusFilter] = useState('all') // 'all' | 'VERIFIED' | 'FAILED' | 'INEFFECTIVE' | 'UNCHECKED'
+  const [statusFilter, setStatusFilter] = useState('all')
   const [typeFilter, setTypeFilter] = useState('all')
   const [searchQuery, setSearchQuery] = useState('')
   const [showEquationInfo, setShowEquationInfo] = useState(false)
 
-  const hasAccessToken = Boolean(session?.accessToken)
-  const canReview = Boolean(projectId && runId && hasAccessToken)
+  const assertions = useMemo(() => assertionDetails?.assertions || [], [assertionDetails?.assertions])
+  const canReview = Boolean(projectId && runId && assertions.length && (sharedRequestAuthed || session?.accessToken))
   const [expired, setExpired] = useState(false)
   const sessionRef = useRef(session)
   const onRefreshRef = useRef(onRefresh)
@@ -71,15 +104,16 @@ export function AssertionQualityCard({
   const refreshInFlightRef = useRef(null)
   const expiredSessionRef = useRef(null)
   const hasExpiredRef = useRef(false)
-  const runGenerationRef = useRef(0)
+  const runControllerRef = useRef(null)
 
-  const [reviewsLoading, setReviewsLoading] = useState(false)
-  const [reviewsError, setReviewsError] = useState(null)
+  const [reviewLoad, setReviewLoad] = useState('loading')
+  const [loadAttempt, setLoadAttempt] = useState(0)
   const [reviewsById, setReviewsById] = useState({})
   const [draftsById, setDraftsById] = useState({})
-  const [savingIds, setSavingIds] = useState({})
+  const [savingIds, setSavingIds] = useState(() => new Set())
   const [rowStatusById, setRowStatusById] = useState({})
   const savingIdsRef = useRef(new Set())
+  const reviewBusy = evaluationLock?.busy || Boolean(onReviewSaved && savingIds.size)
 
   useEffect(() => {
     sessionRef.current = session
@@ -96,25 +130,25 @@ export function AssertionQualityCard({
     }
   }, [session?.accessToken])
 
-  useEffect(() => {
-    runGenerationRef.current += 1
+  useLayoutEffect(() => {
+    const controller = new AbortController()
+    runControllerRef.current = controller
     savingIdsRef.current.clear()
-    setSavingIds({})
+    setSavingIds(new Set())
     setReviewsById({})
     setDraftsById({})
     setRowStatusById({})
-    setReviewsError(null)
-    if (!canReview) {
-      setReviewsLoading(false)
-    }
+    setReviewLoad('loading')
+    return () => controller.abort()
   }, [projectId, runId, canReview])
 
-  async function requestAuthed(call) {
+  async function requestAuthed(call, signal) {
+    if (sharedRequestAuthed) return sharedRequestAuthed(call, signal)
     const initialSession = sessionRef.current
     let attemptedSession = initialSession
     const refreshHandler = onRefreshRef.current
     const refreshSession = refreshHandler && (async (staleSession) => {
-      if (!staleSession?.accessToken || hasExpiredRef.current || expiredSessionRef.current) return null
+      if (signal.aborted || !staleSession?.accessToken || hasExpiredRef.current || expiredSessionRef.current) return null
       const activeRefresh = onRefreshRef.current || refreshHandler
       if (!refreshInFlightRef.current) {
         const inFlight = Promise.resolve(activeRefresh(staleSession)).finally(() => {
@@ -131,9 +165,12 @@ export function AssertionQualityCard({
       return refreshed
     })
     try {
-      return await withSessionRefresh(initialSession, refreshSession, call)
+      return await withSessionRefresh(initialSession, refreshSession, (token) => {
+        signal.throwIfAborted()
+        return call(token)
+      })
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) {
+      if (!signal.aborted && error instanceof ApiError && error.status === 401) {
         setExpired(true)
         if (!hasExpiredRef.current && expiredSessionRef.current !== attemptedSession) {
           hasExpiredRef.current = true
@@ -146,70 +183,49 @@ export function AssertionQualityCard({
   }
 
   useEffect(() => {
-    if (!canReview || expired) {
-      setReviewsLoading(false)
+    if (!canReview) return
+    if (expired) {
+      setReviewLoad('error')
       return
     }
     const controller = new AbortController()
-    let active = true
-    setReviewsLoading(true)
-    setReviewsError(null)
+    const { signal } = controller
+    setReviewLoad('loading')
 
-    requestAuthed((token) => getAssertionReviews(token, projectId, runId, controller.signal))
+    requestAuthed((token) => getAssertionReviews(token, projectId, runId, signal), signal)
       .then((data) => {
-        if (!active || controller.signal.aborted) return
-        const nextReviews = {}
-        const nextDrafts = {}
-        for (const review of data?.reviews || []) {
-          nextReviews[review.assertion_id] = review
-          nextDrafts[review.assertion_id] = {
-            rubric_label: review.rubric_label || 'EFFECTIVE',
-            notes: review.notes || '',
-          }
-        }
-        setReviewsById(nextReviews)
-        setDraftsById(nextDrafts)
+        if (signal.aborted) return
+        if (!Array.isArray(data?.reviews) || data.reviews.some((item) =>
+          !item?.assertion_id || !RUBRIC_LABELS.includes(item.rubric_label) ||
+          (item.notes !== null && typeof item.notes !== 'string')
+        )) throw new Error('Invalid assertion reviews')
+        // Drafts are field overrides, so loading or retrying fills only untouched inputs.
+        setReviewsById(Object.fromEntries(data.reviews.map((review) => [review.assertion_id, review])))
+        setReviewLoad('ready')
       })
-      .catch((error) => {
-        if (!active || controller.signal.aborted || error?.name === 'AbortError') return
-        if (error instanceof ApiError && error.status === 404) {
-          setReviewsById({})
-          setDraftsById({})
-          return
-        }
-        if (error instanceof ApiError && error.status === 401) return
-        setReviewsError(error?.message || 'Failed to load assertion reviews.')
-      })
-      .finally(() => {
-        if (active) setReviewsLoading(false)
+      .catch(() => {
+        if (!signal.aborted) setReviewLoad('error')
       })
 
-    return () => {
-      active = false
-      controller.abort()
-    }
-  }, [canReview, projectId, runId, hasAccessToken, expired])
+    return () => controller.abort()
+  }, [canReview, projectId, runId, sharedRequestAuthed, expired, loadAttempt])
 
-  function getDraft(assertionId) {
-    if (draftsById[assertionId]) return draftsById[assertionId]
-    const saved = reviewsById[assertionId]
+  function retryLoadingReviews() {
+    setReviewLoad('loading')
+    setExpired(false)
+    setLoadAttempt((attempt) => attempt + 1)
+  }
+
+  function getDraft(assertion) {
     return {
-      rubric_label: saved?.rubric_label || '',
-      notes: saved?.notes || '',
+      rubric_label: assertion.rubric_label ?? '',
+      notes: reviewsById[assertion.id]?.notes ?? '',
+      ...draftsById[assertion.id],
     }
   }
 
   function updateDraft(assertionId, patch) {
-    setDraftsById((prev) => {
-      const current = prev[assertionId] ?? {
-        rubric_label: reviewsById[assertionId]?.rubric_label || '',
-        notes: reviewsById[assertionId]?.notes || '',
-      }
-      return {
-        ...prev,
-        [assertionId]: { ...current, ...patch },
-      }
-    })
+    setDraftsById((prev) => ({ ...prev, [assertionId]: { ...prev[assertionId], ...patch } }))
     setRowStatusById((prev) => {
       if (!prev[assertionId]) return prev
       const next = { ...prev }
@@ -218,10 +234,8 @@ export function AssertionQualityCard({
     })
   }
 
-  async function handleSaveReview(assertionId) {
-    if (!canReview || !assertionId || savingIdsRef.current.has(assertionId)) return
-    const draft = getDraft(assertionId)
-    if (!draft.rubric_label) {
+  function handleSaveReview(assertionId, draft) {
+    if (!RUBRIC_LABELS.includes(draft.rubric_label)) {
       setRowStatusById((prev) => ({
         ...prev,
         [assertionId]: { type: 'error', message: 'Select a rubric label before saving.' },
@@ -240,57 +254,69 @@ export function AssertionQualityCard({
       return
     }
 
-    const requestRunGeneration = runGenerationRef.current
-    savingIdsRef.current.add(assertionId)
-    setSavingIds((prev) => ({ ...prev, [assertionId]: true }))
-    setRowStatusById((prev) => ({ ...prev, [assertionId]: null }))
+    return submitReview({
+      assertion_id: assertionId,
+      rubric_label: draft.rubric_label,
+      notes: notesText.trim() || null,
+    })
+  }
+
+  // A retry has no review payload. It takes the same run lock but never repeats the PUT.
+  async function submitReview(review) {
+    const assertionId = review?.assertion_id ?? null
+    const pending = savingIdsRef.current
+    const signal = runControllerRef.current.signal
+    // Executions saves independent rows. Re-evaluation writes a single shared run result.
+    if (review && (!canReview || reviewLoad !== 'ready')) return
+    if (signal.aborted || pending.has(assertionId) || (onReviewSaved && pending.size)) return
+    const release = evaluationLock?.acquire(signal)
+    if (evaluationLock && !release) return
+    pending.add(assertionId)
+    setSavingIds(new Set(pending))
     try {
-      const result = await requestAuthed((token) =>
-        upsertAssertionReviews(token, projectId, runId, [
-          {
-            assertion_id: assertionId,
-            rubric_label: draft.rubric_label,
-            notes: notesText.trim() ? notesText.trim() : null,
-          },
-        ]),
-      )
-      if (runGenerationRef.current !== requestRunGeneration) return
-      setReviewsById((prev) => {
-        const nextReviews = { ...prev }
-        for (const review of result?.reviews || []) {
-          nextReviews[review.assertion_id] = review
-        }
-        return nextReviews
-      })
-      setRowStatusById((prev) => ({
-        ...prev,
-        [assertionId]: { type: 'success', message: 'Review saved' },
-      }))
-    } catch (error) {
-      if (runGenerationRef.current !== requestRunGeneration) return
-      if (error instanceof ApiError && error.status === 401) return
-      setRowStatusById((prev) => ({
-        ...prev,
-        [assertionId]: { type: 'error', message: error?.message || 'Failed to save review.' },
-      }))
-    } finally {
-      if (runGenerationRef.current === requestRunGeneration) {
-        savingIdsRef.current.delete(assertionId)
-        setSavingIds((prev) => {
+      if (review) {
+        setRowStatusById((prev) => ({ ...prev, [assertionId]: null }))
+        const result = await requestAuthed(
+          (token) => upsertAssertionReviews(token, projectId, runId, [review], signal), signal,
+        )
+        if (signal.aborted) return
+        const saved = result.reviews.find((item) => item.assertion_id === assertionId)
+        if (!saved) throw new Error('Missing saved review')
+        setReviewsById((prev) => ({ ...prev, [assertionId]: saved }))
+        setDraftsById((prev) => {
           const next = { ...prev }
           delete next[assertionId]
           return next
         })
+        setRowStatusById((prev) => ({
+          ...prev,
+          [assertionId]: { type: 'success', message: 'Review saved' },
+        }))
+      }
+      if (review) await onReviewSaved?.(signal)
+      else await pendingReeval.onRetry(signal)
+    } catch (error) {
+      if (signal.aborted) return
+      if (error instanceof ApiError && error.status === 401) return
+      setRowStatusById((prev) => ({
+        ...prev,
+        [assertionId]: { type: 'error', message: 'Failed to save review.' },
+      }))
+    } finally {
+      release?.()
+      if (!signal.aborted) {
+        pending.delete(assertionId)
+        setSavingIds(new Set(pending))
       }
     }
   }
 
-  const assertions = useMemo(() => assertionDetails?.assertions || [], [assertionDetails?.assertions])
   const summary = assertionDetails?.summary || {}
   const unavailableReason = assertionDetails?.unavailable_reason
 
   const totalAssertions = summary.total ?? assertions.length
   const reviewedAssertions = Object.hasOwn(summary, 'reviewed') ? summary.reviewed : null
+  const humanReview = reviewedAssertions !== null || assertions.some((item) => RUBRIC_LABELS.includes(item.status))
   const isAssertionLessSuite =
     (Object.hasOwn(summary, 'total') && summary.total === 0 && assertions.length === 0) ||
     (summary.total === undefined && assertions.length === 0 && testCases.length > 0)
@@ -310,7 +336,7 @@ export function AssertionQualityCard({
   const evaluatedTotal = verifiedCount + failedCount + ineffectiveCount
   const passRate =
     summary.pass_rate ??
-    (evaluatedTotal > 0 ? calculateAssertionPassRate(verifiedCount, evaluatedTotal) : 'N/A')
+    (!humanReview && evaluatedTotal > 0 ? calculateAssertionPassRate(verifiedCount, evaluatedTotal) : 'N/A')
   const density =
     summary.density ??
     (testCases.length > 0 ? calculateAssertionDensity(totalAssertions, testCases.length) : 'N/A')
@@ -331,10 +357,21 @@ export function AssertionQualityCard({
 
   const isNumeric = metric.state === 'numeric' || metric.state === 'zero'
 
-  // Filter assertions for the supporting evidence table
+  // Static evaluations may encode the rubric in status. Executions can have both kinds of evidence.
+  const evidence = useMemo(() => assertions.map((item) => {
+    const rubric = reviewsById[item.id]?.rubric_label ?? rubricFor(item)
+    const runtimeStatus = Object.hasOwn(ASSERTION_STATUS_DEFINITIONS, item.status) ? item.status : null
+    return { ...item, rubric_label: rubric, runtimeStatus }
+  }), [assertions, reviewsById])
+  const statusOptions = useMemo(() => {
+    const available = new Set(evidence.flatMap((item) => [item.runtimeStatus, item.rubric_label]))
+    return ['all', ...Object.keys(ASSERTION_STATUS_DEFINITIONS), ...RUBRIC_LABELS]
+      .filter((status) => status === 'all' || status === statusFilter || available.has(status))
+  }, [evidence, statusFilter])
+
   const filteredAssertions = useMemo(() => {
-    return assertions.filter((item) => {
-      if (statusFilter !== 'all' && item.status !== statusFilter) return false
+    return evidence.filter((item) => {
+      if (statusFilter !== 'all' && item.runtimeStatus !== statusFilter && item.rubric_label !== statusFilter) return false
       if (typeFilter !== 'all' && normalizeAssertionType(item.type) !== typeFilter) return false
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim()
@@ -346,7 +383,7 @@ export function AssertionQualityCard({
       }
       return true
     })
-  }, [assertions, statusFilter, typeFilter, searchQuery])
+  }, [evidence, statusFilter, typeFilter, searchQuery])
 
   return (
     <div
@@ -411,9 +448,8 @@ export function AssertionQualityCard({
             <code className="px-1 py-0.5 rounded bg-carbon-950 text-zinc-100">
               Meaningful reviewed assertions / Reviewed assertions &times; 100
             </code>
-            . When a test suite contains <code className="font-mono">0</code> assertions or has not been
-            reviewed yet, Assertion Quality is strictly <code className="font-mono">N/A</code> (never a
-            fabricated <code className="font-mono">0.0%</code>). AST assertion extraction and dynamic trace
+            . Only EFFECTIVE counts as meaningful. Reviews marked N/A are excluded. Without any
+            remaining reviews the score is <code className="font-mono">N/A</code>. AST assertion extraction and dynamic trace
             classifications (including{' '}
             <code className="px-1 py-0.5 rounded bg-carbon-950 text-amber-300">assert True</code> marked{' '}
             <strong>INEFFECTIVE</strong>) are preserved below as supporting evidence for review.
@@ -499,7 +535,12 @@ export function AssertionQualityCard({
       )}
 
       {/* Segmented Quality Progress Bar */}
-      {isNumeric && totalAssertions > 0 && (
+      {isNumeric && humanReview && reviewedAssertions > 0 && summary.meaningful_reviewed != null && (
+        <p className="text-xs text-zinc-300 tabular-nums">
+          Human review · {summary.meaningful_reviewed} / {reviewedAssertions} marked EFFECTIVE (excluding N/A)
+        </p>
+      )}
+      {isNumeric && !humanReview && totalAssertions > 0 && (
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs">
             <span className="text-slate-300 font-medium">Assertion Health Distribution</span>
@@ -603,11 +644,12 @@ export function AssertionQualityCard({
 
           {/* Quick Filters */}
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-lg border border-carbon-700 bg-carbon-900 p-0.5 text-xs">
-              {['all', 'VERIFIED', 'FAILED', 'INEFFECTIVE'].map((st) => (
+            <div className="inline-flex flex-wrap rounded-lg border border-carbon-700 bg-carbon-900 p-0.5 text-xs">
+              {statusOptions.map((st) => (
                 <button
                   key={st}
                   type="button"
+                  aria-pressed={statusFilter === st}
                   onClick={() => setStatusFilter(st)}
                   className={`px-2.5 py-1 rounded text-[11px] font-medium transition cursor-pointer ${
                     statusFilter === st
@@ -615,9 +657,7 @@ export function AssertionQualityCard({
                       : 'text-zinc-400 hover:text-zinc-100'
                   }`}
                 >
-                  {st === 'all'
-                    ? 'All Statuses'
-                    : ASSERTION_STATUS_DEFINITIONS[st]?.label || st}
+                  {st === 'all' ? 'All Statuses' : statusMetaFor(st).label}
                 </button>
               ))}
             </div>
@@ -639,18 +679,31 @@ export function AssertionQualityCard({
         </div>
 
         {/* Review Load Status / Error */}
-        {canReview && reviewsLoading && (
+        {canReview && reviewLoad === 'loading' && (
           <p data-testid="assertion-reviews-loading" className="text-xs text-slate-400">
             Loading assertion reviews…
           </p>
         )}
-        {canReview && reviewsError && (
+        {canReview && reviewLoad === 'error' && (
           <div
             data-testid="assertion-reviews-error"
             role="alert"
-            className="rounded-lg border border-rose-800/70 bg-rose-950/40 px-3 py-2 text-xs text-rose-200"
+            className="flex flex-wrap items-center gap-3 rounded-lg border border-red-800 bg-red-950/40 px-3 py-2 text-xs text-red-200"
           >
-            {reviewsError}
+            <span>Could not load assertion reviews. Saving is disabled to protect existing notes.</span>
+            <button type="button" onClick={retryLoadingReviews}
+              className="rounded border border-carbon-600 bg-carbon-800 px-2 py-1 text-zinc-100 hover:bg-carbon-700">
+              Retry loading reviews
+            </button>
+          </div>
+        )}
+        {pendingReeval && (
+          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border border-red-800 bg-red-950/40 px-3 py-2 text-xs text-red-200">
+            <span>{pendingReeval.message}</span>
+            <button type="button" disabled={reviewBusy} onClick={() => void submitReview(null)}
+              className="rounded border border-carbon-600 bg-carbon-800 px-2 py-1 text-zinc-100 hover:bg-carbon-700 disabled:opacity-50">
+              Retry evaluation
+            </button>
           </div>
         )}
 
@@ -698,13 +751,11 @@ export function AssertionQualityCard({
               </thead>
               <tbody className="divide-y divide-slate-800/60 font-mono">
                 {filteredAssertions.map((ast, index) => {
-                  const statusMeta =
-                    ASSERTION_STATUS_DEFINITIONS[ast.status] || ASSERTION_STATUS_DEFINITIONS.UNCHECKED
                   const normalizedType = normalizeAssertionType(ast.type)
                   const typeMeta = ALL_ASSERTION_TYPES[normalizedType] || { name: ast.type || 'Generic' }
-                  const draft = canReview && ast.id ? getDraft(ast.id) : null
+                  const draft = canReview && ast.id ? getDraft(ast) : null
                   const rowStatus = ast.id ? rowStatusById[ast.id] : null
-                  const isRowSaving = Boolean(ast.id && savingIds[ast.id])
+                  const isRowSaving = savingIds.has(ast.id)
                   const notesTooLong = Boolean(draft && draft.notes.length > MAX_REVIEW_NOTES_LENGTH)
                   return (
                     <tr key={ast.id || `${ast.test_case}-${ast.line}-${index}`} className="hover:bg-slate-900/60 transition">
@@ -760,12 +811,12 @@ export function AssertionQualityCard({
                         </span>
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap font-sans">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] border ${statusMeta.badgeClass}`}
-                        >
-                          <span className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClass}`} />
-                          <span>{statusMeta.label}</span>
-                        </span>
+                        <div className="flex flex-col items-start gap-1">
+                          {(!ast.rubric_label || (ast.runtimeStatus && ast.runtimeStatus !== 'UNCHECKED')) && (
+                            <AssertionStatusBadge status={ast.runtimeStatus} />
+                          )}
+                          {ast.rubric_label && <AssertionStatusBadge status={ast.rubric_label} />}
+                        </div>
                       </td>
                       <td className="py-2.5 px-3 whitespace-nowrap text-slate-400 text-[11px]">
                         L{ast.line || '?'}
@@ -781,7 +832,7 @@ export function AssertionQualityCard({
                                   value={draft.rubric_label}
                                   onChange={(e) => updateDraft(ast.id, { rubric_label: e.target.value })}
                                   disabled={isRowSaving}
-                                  className="rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 focus:border-emerald-500 focus:outline-none"
+                                  className="rounded border border-carbon-700 bg-carbon-950 px-2 py-1 text-[11px] text-zinc-200 focus:border-emerald-500 focus:outline-none"
                                 >
                                   <option value="">Select rubric…</option>
                                   {RUBRIC_LABELS.map((label) => (
@@ -793,8 +844,8 @@ export function AssertionQualityCard({
                                 <button
                                   type="button"
                                   data-testid={`save-review-btn-${ast.id}`}
-                                  onClick={() => void handleSaveReview(ast.id)}
-                                  disabled={isRowSaving || !draft.rubric_label}
+                                  onClick={() => void handleSaveReview(ast.id, draft)}
+                                  disabled={reviewLoad !== 'ready' || reviewBusy || isRowSaving || !draft.rubric_label}
                                   className="px-2 py-1 rounded bg-emerald-700 text-[11px] font-medium text-white hover:bg-emerald-600 disabled:opacity-50 cursor-pointer"
                                 >
                                   {isRowSaving ? 'Saving…' : 'Save'}
@@ -804,16 +855,17 @@ export function AssertionQualityCard({
                                 type="text"
                                 aria-label={`Review notes for ${ast.id}`}
                                 data-testid={`review-notes-${ast.id}`}
+                                maxLength={MAX_REVIEW_NOTES_LENGTH}
                                 value={draft.notes}
                                 onChange={(e) => updateDraft(ast.id, { notes: e.target.value })}
                                 placeholder="Reviewer notes (max 4000 chars)"
                                 disabled={isRowSaving}
-                                className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] text-slate-200 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                                className="w-full rounded border border-carbon-700 bg-carbon-950 px-2 py-1 text-[11px] text-zinc-200 placeholder-zinc-500 focus:border-emerald-500 focus:outline-none"
                               />
                               {notesTooLong && (
                                 <p
                                   data-testid={`review-notes-limit-error-${ast.id}`}
-                                  className="text-[10px] text-rose-300"
+                                  className="text-[10px] text-red-300"
                                 >
                                   Notes must be {MAX_REVIEW_NOTES_LENGTH} characters or fewer ({draft.notes.length}/{MAX_REVIEW_NOTES_LENGTH}).
                                 </p>
@@ -821,8 +873,9 @@ export function AssertionQualityCard({
                               {rowStatus && (
                                 <p
                                   data-testid={`review-status-${ast.id}`}
+                                  role={rowStatus.type === 'success' ? 'status' : 'alert'}
                                   className={`text-[10px] flex items-center gap-1 ${
-                                    rowStatus.type === 'success' ? 'text-emerald-300' : 'text-rose-300'
+                                    rowStatus.type === 'success' ? 'text-emerald-300' : 'text-red-300'
                                   }`}
                                 >
                                   {rowStatus.type === 'success' && <CheckCircle2 size={10} />}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
@@ -82,11 +83,11 @@ class PromptSecretDetected(Exception):
 class TransientGenerationError(Exception):
     """Raised when a run hits a retryable transient upstream provider error.
 
-    ``retry_after`` is the provider's Retry-After (seconds) when it sent one (FR-AIC-004).
+    ``retry_after`` is the provider's header or message hint in seconds (FR-AIC-004).
     """
 
     def __init__(
-        self, message: str, retry_after: float | None = None, *, cooldown_seconds: int = 0
+        self, message: str, retry_after: float | None = None, *, cooldown_seconds: float = 0
     ) -> None:
         super().__init__(message)
         self.retry_after = retry_after
@@ -955,10 +956,24 @@ class GenerationExecutionService:
             self._pause_provider_runs(job, run, error, now)
         self.repo.commit()
         if retry and error and result.info:
+            # A Celery retry starts a fresh loop. Pace this job without extending shared cooldowns.
             raise TransientGenerationError(
                 result.info["message"], retry_after=error.retry_after,
-                cooldown_seconds=result.cooldown_seconds,
+                cooldown_seconds=max(
+                    result.cooldown_seconds, self.settings.generation_min_interval_seconds
+                ),
             )
+
+    def _wait_for_dispatch(self, job: GenerationJob, deadline: float) -> bool:
+        """Poll for cancellation without holding a transaction or reserving the next attempt."""
+        while (remaining := deadline - time.monotonic()) > 0:
+            self.repo.refresh(job)
+            running = job.status == GenerationJobStatus.RUNNING
+            self.repo.commit()
+            if not running:
+                return False
+            time.sleep(min(remaining, 1.0))
+        return True
 
     def execute_job(self, job_id: uuid.UUID) -> GenerationJob:
         job = self.repo.lock_job(job_id)
@@ -987,10 +1002,14 @@ class GenerationExecutionService:
         except AppError as exc:
             protocol_error = exc
         paused_models: set[tuple[str, str]] = set()
+        interval = self.settings.generation_min_interval_seconds
+        next_dispatch_at: float | None = None
         for run_id, plan_id in queued:
             plan = plans[plan_id]
             if (plan.provider, plan.model) in paused_models:
                 continue
+            if next_dispatch_at is not None and not self._wait_for_dispatch(job, next_dispatch_at):
+                break
             attempt = self.repo.prepare_attempt(job_id, run_id, utcnow())
             if attempt is None:
                 self.repo.commit()
@@ -1000,6 +1019,8 @@ class GenerationExecutionService:
             result = self._dispatch(
                 owner_id, job_id, run_id, attempt_id, plan, snapshot, protocol_error
             )
+            if interval and result.state != DispatchState.NOT_SENT:
+                next_dispatch_at = time.monotonic() + interval
             error = result.error
             if (
                 error

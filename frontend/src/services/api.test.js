@@ -14,6 +14,7 @@ import {
   cancelExecution,
   downloadStrategyComparisonCsv,
   evaluateSnapshot,
+  fetchAiProviderModels,
   getAssertionReviews,
   getDataset,
   getDatasetVersion,
@@ -23,6 +24,7 @@ import {
   getProjectResults,
   getPythonSource,
   getRunEvaluation,
+  listAiProviderModels,
   getSourceVersion,
   getStrategySummary,
   indexMetricsByCanonicalName,
@@ -815,6 +817,42 @@ describe('project API calls', () => {
             expect(fetchMock.mock.calls[0][0]).toMatch(/\/evaluations\/snapshots\/snap%2F1\/evaluate$/);
             expect(fetchMock.mock.calls[0][1].body).toBeUndefined();
             expect(fetchMock.mock.calls[0][1].signal).toBe(controller.signal);
+        });
+    });
+
+    describe('AI provider model listing', () => {
+        it('lists saved/public models via GET and redacts unsaved keys on POST errors', async () => {
+            const projectId = 'proj-1'
+            const fetchMock = vi.fn()
+                .mockResolvedValueOnce(Response.json({
+                    provider: 'openrouter',
+                    source: 'public',
+                    models: [{ id: 'openai/gpt-4o-mini', label: 'GPT-4o mini', context_length: 128000 }],
+                }))
+                .mockResolvedValueOnce(Response.json({
+                    detail: {
+                        code: 'PROVIDER_UPSTREAM_ERROR',
+                        message: 'groq returned HTTP 401: gsk_temp_secret_123456',
+                        fields: { upstream_status: '401' },
+                    },
+                }, { status: 502 }));
+            vi.stubGlobal('fetch', fetchMock);
+
+            const publicResult = await listAiProviderModels(accessToken, projectId, 'openrouter');
+            expect(publicResult.models[0].id).toBe('openai/gpt-4o-mini');
+            expect(fetchMock.mock.calls[0][0]).toMatch(/\/ai-configs\/openrouter\/models$/);
+            expect(fetchMock.mock.calls[0][1].method).toBe('GET');
+
+            await expect(
+                fetchAiProviderModels(accessToken, projectId, 'groq', { api_key: 'gsk_temp_secret_123456' }),
+            ).rejects.toSatisfy((error) => (
+                error instanceof ApiError
+                && error.status === 502
+                && error.fields.upstream_status === '401'
+                && !error.message.includes('gsk_temp_secret_123456')
+                && error.message.includes('[REDACTED]')
+            ));
+            expect(fetchMock.mock.calls[1][1].method).toBe('POST');
         });
     });
 });

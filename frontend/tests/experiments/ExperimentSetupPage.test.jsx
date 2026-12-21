@@ -13,6 +13,7 @@ const other = { id: 'source-2', filename: 'strings.py', current_revision: 1 }
 const functions = [{ name: 'add', line: 1 }, { name: 'multiply', line: 9 }]
 const dataset = { id: 'dataset-1', current_revision: 3 }
 const providers = [{ id: 'groq', label: 'Groq' }, { id: 'openrouter', label: 'OpenRouter' }]
+const groqCatalog = { provider: 'groq', source: 'saved_key', models: [{ id: 'model-b', label: 'Model B' }] }
 const parameters = { temperature: 0, max_tokens: 2048, top_p: 1, seed: null, timeout_seconds: 30 }
 const config = {
   source_id: source.id, source_revision: 2, function_names: ['multiply'],
@@ -43,6 +44,10 @@ beforeEach(() => {
     if (url.endsWith('/datasets')) return Response.json([dataset])
     if (url.endsWith('/ai-configs/providers')) return Response.json(providers)
     if (url.endsWith('/ai-configs')) return Response.json([{ provider: 'groq', default_model: 'model-a' }])
+    if (url.endsWith('/ai-configs/groq/models')) return Response.json(groqCatalog)
+    if (url.endsWith('/ai-configs/openrouter/models')) return Response.json({
+      provider: 'openrouter', source: 'public', models: [{ id: 'vendor/model', label: 'Vendor model' }],
+    })
     if (url.endsWith('/experiments/draft-1')) return Response.json(draft)
     if (url.endsWith('/source-1/versions/1')) return Response.json({ functions })
     if (url.endsWith('/sources')) return Response.json([source, other])
@@ -99,10 +104,21 @@ async function setInput(selector, value) {
   })
 }
 
+async function pressModelKey(key) {
+  await act(async () => get('#experiment-models').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })))
+}
+
+async function pasteModels(text) {
+  const paste = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(paste, 'clipboardData', { value: { getData: () => text } })
+  await act(async () => get('#experiment-models').dispatchEvent(paste))
+  expect(paste.defaultPrevented).toBe(true)
+}
+
 async function addModels(...values) {
   for (const value of values) {
     await setInput('#experiment-models', value)
-    await act(async () => get('#experiment-models').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })))
+    await pressModelKey('Enter')
   }
 }
 
@@ -127,8 +143,8 @@ async function click(label) {
   await act(async () => button(label).click())
 }
 
-async function openConfigure() {
-  await renderWizard()
+async function openConfigure(onRefresh) {
+  await renderWizard(undefined, onRefresh)
   await selectSource(source.id)
   await click('Select all functions')
   await click('Continue')
@@ -336,6 +352,60 @@ describe('Experiment setup wizard', () => {
     expect(container.querySelectorAll('tbody tr')).toHaveLength(16)
   })
 
+  it.each(['Enter', 'Add model', 'Continue'])('rejects a numeric model on %s without adding it or advancing', async (action) => {
+    await openConfigure()
+    await act(async () => get('input[type=checkbox]').click())
+    await setInput('#experiment-models', '2')
+    if (action === 'Enter') await pressModelKey('Enter')
+    else await click(action)
+
+    expect(get('#experiment-models-error[role=alert]').textContent).toContain('at least one letter')
+    expect(get('#experiment-models').getAttribute('aria-invalid')).toBe('true')
+    expect(get('[aria-label="Remove groq/2"]')).toBeNull()
+    expect(get('[data-testid="experiment-matrix-preview"]')).toBeNull()
+  })
+
+  it('rejects a numeric default from a previously saved provider configuration', async () => {
+    intercept('/ai-configs', () => Response.json([{ provider: 'groq', default_model: '2' }]))
+    await openConfigure()
+    await click('groq/2')
+    expect(get('#experiment-models-error[role=alert]').textContent).toContain('at least one letter')
+    expect(get('[aria-label="Remove groq/2"]')).toBeNull()
+  })
+
+  it('adds a valid pending model on Continue and opens Review', async () => {
+    await openConfigure()
+    await act(async () => get('input[type=checkbox]').click())
+    await setInput('#experiment-models', 'gpt-4o')
+    await click('Continue')
+    expect(get('[data-testid="matrix-models-count"]').textContent).toBe('1')
+    await click('Previous')
+    expect(get('[aria-label="Remove groq/gpt-4o"]')).not.toBeNull()
+    expect(get('#experiment-models').value).toBe('')
+  })
+
+  it('clears a pending model search when changing providers', async () => {
+    await openConfigure()
+    await setInput('#experiment-models', '2')
+    await setInput('#experiment-provider', 'openrouter')
+    expect(get('#experiment-models').value).toBe('')
+    expect(button('Add model').disabled).toBe(true)
+  })
+
+  it.each([
+    ['groq', 'bad model', 'at least one letter'],
+    ['groq', 'bad..model', 'at least one letter'],
+    ['gemini', 'models/gemini-test', 'without slashes or colons'],
+    ['gemini', 'gemini-test:latest', 'without slashes or colons'],
+  ])('blocks an invalid saved draft target %s/%s on Continue', async (provider, model, message) => {
+    intercept('/experiments/draft-1', () => Response.json({
+      ...draft, config: { ...config, models: [...config.models, { provider, model }] },
+    }))
+    await reviewSaved()
+    expect(get('#experiment-models-error[role=alert]').textContent).toContain(message)
+    expect(get('[data-testid="experiment-matrix-preview"]')).toBeNull()
+  })
+
   it('rejects invalid configuration when model identifier exceeds 120 characters (#69)', async () => {
     await openConfigure()
 
@@ -435,11 +505,124 @@ describe('Experiment setup wizard', () => {
     expect(get('[data-testid=matrix-total-runs]').textContent).toBe('4')
   })
 
+  it('auto-loads the configured provider and adds the selected model only on Add model', async () => {
+    await openConfigure()
+    expect(requests('GET', '/projects/project-1/ai-configs/groq/models')).toHaveLength(1)
+    const input = get('[data-tour="wizard-models"] #experiment-models')
+    expect(get('label[for="experiment-models"]').control).toBe(input)
+    expect(input.required).toBe(false)
+    expect(input.getAttribute('aria-expanded')).toBe('false')
+    expect(container.textContent).toContain('1 model available (saved key)')
+    await act(async () => get('button[aria-label="Show available models"]').click())
+    expect(input.getAttribute('aria-expanded')).toBe('true')
+    expect(get('[role=listbox]').id).toBe(input.getAttribute('aria-controls'))
+    const option = get('[role=option]')
+    expect(option.textContent).toContain('model-b')
+    await act(async () => option.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
+    expect(input.value).toBe('model-b')
+    expect(input.getAttribute('aria-expanded')).toBe('false')
+    expect(get('[role=listbox]')).toBeNull()
+    expect(get('[aria-label="Remove groq/model-b"]')).toBeNull()
+    await click('Add model')
+    expect(get('[aria-label="Remove groq/model-b"]')).not.toBeNull()
+    expect(input.value).toBe('')
+  })
+
+  it('loads on demand without a saved config and refreshes the available options', async () => {
+    intercept('/ai-configs', () => Response.json([]))
+    let finishLoad
+    intercept('/ai-configs/groq/models', () => new Promise((resolve) => { finishLoad = resolve }))
+    await openConfigure()
+    expect(requests('GET', '/ai-configs/groq/models')).toHaveLength(0)
+    expect(container.textContent).toContain('Save an API key in AI Providers or select Load models')
+    await click('Load models')
+    expect(button('Load models').disabled).toBe(true)
+    expect(container.textContent).toContain('Loading available models')
+    await act(async () => finishLoad(Response.json(groqCatalog)))
+    expect(get('[role=option]').textContent).toContain('model-b')
+    await click('Refresh models')
+    expect(button('Refresh models').disabled).toBe(true)
+    await act(async () => finishLoad(Response.json({ ...groqCatalog, models: [{ id: 'new-id', label: 'New' }] })))
+    expect(requests('GET', '/ai-configs/groq/models')).toHaveLength(2)
+    expect(get('[role=option]').textContent).toContain('new-id')
+  })
+
+  it.each([409, 503])('keeps manual entry available when loading models returns %i', async (status) => {
+    intercept('/ai-configs/groq/models', () => new Response(null, { status }))
+    await openConfigure()
+    expect(get('[data-tour="wizard-models"] [role=alert]').textContent).toContain('enter a model ID manually')
+    await setInput('#experiment-models', 'custom-model')
+    await click('Add model')
+    expect(get('[aria-label="Remove groq/custom-model"]')).not.toBeNull()
+    await addModels('typed-model')
+    expect(get('[aria-label="Remove groq/typed-model"]')).not.toBeNull()
+    expect(onExpire).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['2', 'first\nsecond', 'at least one letter'],
+    ['pending', 'first\n2', 'at least one letter'],
+    ['pending', '2\n' + 'a'.repeat(121), '120 characters or fewer'],
+  ])('rejects the entire paste with pending model %s and clipboard %s', async (pending, text, message) => {
+    await openConfigure()
+    await setInput('#experiment-models', pending)
+    await pasteModels(text)
+    expect(get('#experiment-models-error[role=alert]').textContent).toContain(message)
+    expect(get('#experiment-models').value).toBe(pending)
+    expect(get('[aria-label^="Remove groq/"]')).toBeNull()
+  })
+
+  it('uses Enter to select a highlighted option before adding and still accepts typed and pasted IDs', async () => {
+    await openConfigure()
+    const input = get('#experiment-models')
+    await setInput('#experiment-models', 'model')
+    await pressModelKey('ArrowDown')
+    expect(input.getAttribute('aria-activedescendant')).toBe(get('[role=option]').id)
+    await pressModelKey('Enter')
+    expect(input.getAttribute('aria-activedescendant')).toBeNull()
+    expect(input.getAttribute('aria-expanded')).toBe('false')
+    expect(input.value).toBe('model-b')
+    expect(get('[aria-label="Remove groq/model"]')).toBeNull()
+    await pressModelKey('Enter')
+    expect(get('[aria-label="Remove groq/model-b"]')).not.toBeNull()
+    await addModels('manual')
+    expect(get('[aria-label="Remove groq/manual"]')).not.toBeNull()
+    await setInput('#experiment-models', 'pending')
+    await pasteModels(' first \r\n\nsecond\nfirst')
+    expect(input.value).toBe('')
+    for (const id of ['pending', 'first', 'second']) {
+      expect(container.querySelectorAll(`[aria-label="Remove groq/${id}"]`)).toHaveLength(1)
+    }
+  })
+
+  it('retries loading models with the refreshed session after a 401', async () => {
+    const onRefresh = vi.fn(async () => ({ accessToken: 'refreshed-token' }))
+    intercept('/ai-configs/groq/models', ({ headers }) => headers.Authorization === 'Bearer refreshed-token'
+      ? Response.json(groqCatalog) : new Response(null, { status: 401 }))
+    await openConfigure(onRefresh)
+    expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+    expect(container.textContent).toContain('1 model available (saved key)')
+    expect(onExpire).not.toHaveBeenCalled()
+  })
+
+  it('expires the refreshed session only after the model request returns 401 again', async () => {
+    const refreshed = { accessToken: 'refreshed-token' }
+    const onRefresh = vi.fn(async () => refreshed)
+    intercept('/ai-configs/groq/models', () => new Response(null, { status: 401 }))
+    await openConfigure(onRefresh)
+    expect(onRefresh).toHaveBeenCalledExactlyOnceWith(session)
+    expect(requests('GET', '/ai-configs/groq/models')).toHaveLength(2)
+    expect(onExpire).toHaveBeenCalledExactlyOnceWith(refreshed)
+    expect(get('[data-tour="wizard-models"] [role=alert]')).toBeNull()
+  })
+
   it('allows catalog models when the vault returns 503', async () => {
     intercept('/ai-configs', () => apiError(503, 'SERVICE_UNAVAILABLE', 'Vault unavailable'))
     await openConfigure()
     await vi.waitFor(() => expect(container.textContent).toContain('Saved AI configurations are unavailable.'))
     await setInput('#experiment-provider', 'openrouter')
+    expect(requests('GET', '/ai-configs/openrouter/models')).toHaveLength(1)
+    expect(container.textContent).toContain('1 model available (public catalog)')
     await addModels('vendor/model')
     await act(async () => get('#experiment-strategies input').click())
     await click('Continue')

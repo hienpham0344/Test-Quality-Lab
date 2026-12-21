@@ -350,6 +350,63 @@ def test_rate_limit_retry_waits_for_cooldown(gen_qa_api, monkeypatch, retry_afte
         assert len(adapter.calls) == 2
 
 
+@pytest.mark.parametrize("cancel_during_wait", [False, True])
+def test_pacing_between_dispatches_is_cancellable(gen_qa_api, monkeypatch, cancel_during_wait):
+    from app.modules.generation import service
+
+    client = gen_qa_api["client"]
+    pid = gen_qa_api["proj_a_id"]
+    base = f"/api/v1/projects/{pid}/generation"
+    snap_id = _create_and_freeze_snapshot(client, pid, gen_qa_api["src_a_id"], repeats=3)
+    start = client.post(base, json={"snapshot_id": snap_id, "request_id": "req-pacing"})
+    assert start.status_code == 202
+    job_id = uuid.UUID(start.json()["job_id"])
+    now = 100.0
+    calls = []
+    waits = []
+
+    def record_call(_request, _index):
+        nonlocal now
+        calls.append(now)
+        now += 2  # Simulate time spent waiting for the provider.
+
+    def sleep(seconds):
+        nonlocal now
+        assert not db.in_transaction()
+        assert 0 < seconds <= 1
+        waits.append(seconds)
+        now += seconds
+        if cancel_during_wait:
+            assert len(waits) == 1
+            cancelled = client.post(f"{base}/jobs/{job_id}/cancel")
+            assert cancelled.json()["status"] == "CANCELLED"
+
+    monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    success = MockSuccess(
+        content=json.dumps({"test_module": "def test_ok(): assert divide(4, 2) == 2"}),
+        on_call=record_call,
+    )
+    adapter = MockLLMAdapter(ProviderId.GROQ, steps=[success] * 3)
+    settings = gen_qa_api["settings"].model_copy(update={
+        "redis_url": "", "generation_min_interval_seconds": 10.25,
+    })
+    with Session(gen_qa_api["engine"], expire_on_commit=False) as db:
+        job = GenerationExecutionService(
+            db, vault=gen_qa_api["vault"], registry=MockLLMAdapter.build_registry(adapter),
+            settings=settings,
+        ).execute_job(job_id)
+    runs = client.get(base).json()["runs"]
+    if cancel_during_wait:
+        assert job.status == "CANCELLED"
+        assert calls == [100.0]
+        assert [run["status"] for run in runs] == ["COMPLETED", "CANCELLED", "CANCELLED"]
+        assert all(not run["attempts"] for run in runs[1:])
+    else:
+        assert job.status == "COMPLETED"
+        assert calls == [100.0, 112.25, 124.5]
+        assert sum(waits) == 20.5
+
+
 def test_401_reflected_key_is_redacted_failed_and_timeout_marks_timeout(gen_qa_api) -> None:
     client: TestClient = gen_qa_api["client"]
     proj_id = gen_qa_api["proj_a_id"]

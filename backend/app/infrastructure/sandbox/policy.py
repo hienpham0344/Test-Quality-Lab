@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 
 _CONTAINER_NAME_RE = re.compile(r"^tql-exec-[0-9a-f]{32}$")
@@ -41,6 +42,7 @@ class SandboxPolicy:
     read_only_root: bool = True
     drop_capabilities: tuple[str, ...] = ("ALL",)
     security_opts: tuple[str, ...] = ("no-new-privileges:true",)
+    seccomp_profile: str | None = None
     ulimits: tuple[str, ...] = ("nofile=256:256", "nproc=128:128", "fsize=16777216:16777216")
     env: dict[str, str] = field(
         default_factory=lambda: {"PYTHONDONTWRITEBYTECODE": "1", "PYTHONHASHSEED": "0", "HOME": "/tmp"}
@@ -55,8 +57,16 @@ class SandboxPolicy:
             raise ValueError("timeout must be at most 60 seconds")
         if self.network != "none":
             raise ValueError("network must be disabled")
-        if self.user.split(":")[0] in {"0", "root"}:
-            raise ValueError("sandbox must not run as root")
+        if self.user != "65534:65534":
+            raise ValueError("sandbox must run as 65534:65534")
+        if type(self.pids_limit) is not int or not 0 < self.pids_limit <= 256:
+            raise ValueError("pids limit must be in [1, 256]")
+        if self.security_opts not in (("no-new-privileges:true",), ("no-new-privileges",)):
+            raise ValueError("sandbox requires no-new-privileges")
+        if not self.ulimits or not all(self.ulimits):
+            raise ValueError("sandbox requires resource ulimits")
+        if type(self.tmpfs_bytes) is not int or not 0 < self.tmpfs_bytes <= 64 * 1024 * 1024:
+            raise ValueError("sandbox requires a bounded noexec tmpfs")
         if not self.read_only_root:
             raise ValueError("root filesystem must be read-only")
         if "ALL" not in self.drop_capabilities:
@@ -82,7 +92,7 @@ def build_docker_run_args(
     image: str,
     container_name: str,
     workspace_host_path: str,
-    command: list[str],
+    command: list[str] | None,
 ) -> list[str]:
     """`docker run` argv for one isolated, ephemeral execution. The workspace is mounted read-only."""
     if not is_container_name(container_name):
@@ -114,11 +124,18 @@ def build_docker_run_args(
         args += ["--cap-drop", cap]
     for opt in policy.security_opts:
         args += ["--security-opt", opt]
+    if policy.seccomp_profile is not None:
+        profile = Path(policy.seccomp_profile).resolve()
+        if not profile.is_file():
+            raise ValueError("sandbox seccomp profile is missing")
+        args += ["--security-opt", f"seccomp={profile}"]
     for limit in policy.ulimits:
         args += ["--ulimit", limit]
     for name, value in sorted(policy.env.items()):
         args += ["--env", f"{name}={value}"]
-    return [*args, image, *command]
+    if command is None:
+        args += ["-i", "-e", "TQL_SANDBOX_LAUNCH=1"]
+    return [*args, image, *(command or [])]
 
 
 def pytest_command(test_file: str) -> list[str]:

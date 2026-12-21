@@ -20,6 +20,8 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
       ARTIFACT_DIR: ${ARTIFACT_DIR:-/app/artifacts}
+      # Pace sequential LLM calls for provider TPM/RPM limits (e.g. Groq free tier, 8,000 TPM).
+      GENERATION_MIN_INTERVAL_SECONDS: ${GENERATION_MIN_INTERVAL_SECONDS:-10}
       BACKUP_STORAGE_DIR: ${BACKUP_STORAGE_DIR:-}
       LOG_AUDIT_RETENTION_DAYS: ${LOG_AUDIT_RETENTION_DAYS:-90}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
@@ -56,6 +58,8 @@ services:
       DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://tql_dev:change-me-local-only@postgres:5432/test_quality_lab}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       ARTIFACT_DIR: ${ARTIFACT_DIR:-/app/artifacts}
+      # Pace sequential LLM calls for provider TPM/RPM limits (e.g. Groq free tier, 8,000 TPM).
+      GENERATION_MIN_INTERVAL_SECONDS: ${GENERATION_MIN_INTERVAL_SECONDS:-10}
       BACKUP_STORAGE_DIR: ${BACKUP_STORAGE_DIR:-}
       LOG_AUDIT_RETENTION_DAYS: ${LOG_AUDIT_RETENTION_DAYS:-90}
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-30}
@@ -67,8 +71,13 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       PUBLIC_APP_URL: ${PUBLIC_APP_URL:-http://localhost:5173}
       CREDENTIAL_ENCRYPTION_KEYS: ${CREDENTIAL_ENCRYPTION_KEYS:-}
-      # SANDBOX_* is intentionally NOT passed: this worker has no Docker socket and untrusted execution
-      # stays disabled until the sandbox security review (AGENTS.md); enabling belongs to a launcher service.
+      SANDBOX_EXECUTION_ENABLED: ${SANDBOX_EXECUTION_ENABLED:-false}
+      SANDBOX_SECURITY_REVIEW_ID: ${SANDBOX_SECURITY_REVIEW_ID:-}
+      SANDBOX_IMAGE: ${SANDBOX_IMAGE:-tql-sandbox:unreviewed}
+      SANDBOX_LAUNCHER_URL: ${SANDBOX_LAUNCHER_URL:-}
+      SANDBOX_LAUNCHER_SECRET: ${SANDBOX_LAUNCHER_SECRET:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - artifacts:/app/artifacts
     depends_on:

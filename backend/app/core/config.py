@@ -45,12 +45,15 @@ class Settings(BaseSettings):
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta"
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
     llm_timeout_seconds: float = 30.0
+    generation_min_interval_seconds: float = Field(default=0.0, ge=0.0, le=300.0)
     # Sandbox execution (FR-EXE, NFR-SEC-002). Disabled until the sandbox security review passes:
     # running needs BOTH the flag and a recorded review ID, and a dedicated launcher service.
     sandbox_execution_enabled: bool = False
     sandbox_security_review_id: str | None = None
     sandbox_image: str = "tql-sandbox:unreviewed"
     sandbox_workdir: str = "/app/sandbox-work"
+    sandbox_launcher_url: str | None = None
+    sandbox_launcher_secret: str | None = Field(default=None, repr=False, exclude=True)
 
     @field_validator("groq_base_url", "gemini_base_url", "openrouter_base_url")
     @classmethod

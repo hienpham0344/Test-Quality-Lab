@@ -36,6 +36,20 @@ def test_normalize_experiment_config_deduplicates_and_computes_run_count() -> No
     assert normalized.run_count == 2 * 2 * 2 * 3
 
 
+def test_normalize_experiment_config_rejects_numeric_model_id() -> None:
+    raw = ExperimentConfigInput(
+        source_id=uuid.uuid4(),
+        source_revision=1,
+        function_names=["add"],
+        models=[ModelTargetInput(provider=ProviderId.GROQ, model="2")],
+        strategies=[StrategyCode.L1],
+    )
+    with pytest.raises(AppError) as exc_info:
+        normalize_experiment_config(raw, available_functions={"add": 1})
+    assert exc_info.value.code == ErrorCode.INPUT_INVALID
+    assert "model" in exc_info.value.fields
+
+
 def test_normalize_experiment_config_enforces_1000_run_ceiling() -> None:
     assert MAX_PLANNED_RUNS == 1000
     raw = ExperimentConfigInput(

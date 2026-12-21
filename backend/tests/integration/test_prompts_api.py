@@ -174,6 +174,16 @@ def test_version_lifecycle_approval_deprecation_and_immutability(prompt_api) -> 
     assert by_ver[1]["sha256"] == v1["sha256"]
     assert by_ver[2]["status"] == "APPROVED"
 
+    reapprove = client.post(f"{base}/L1/versions/1/approve")
+    assert reapprove.status_code == 200
+    assert reapprove.json()["status"] == "APPROVED"
+    reapproved_versions = {row["version"]: row for row in client.get(f"{base}/L1/versions").json()}
+    assert reapproved_versions[1]["status"] == "APPROVED"
+    assert reapproved_versions[1]["sha256"] == v1["sha256"]
+    assert reapproved_versions[2]["status"] == "DEPRECATED"
+    l1_slot = next(row for row in client.get(base).json() if row["strategy"] == "L1")
+    assert l1_slot["approved_version"] == 1
+
     with Session(engine) as db:
         actions = list(db.scalars(select(AuditEvent.action).where(AuditEvent.user_id == owner_id)))
         assert "prompt_version.created" in actions

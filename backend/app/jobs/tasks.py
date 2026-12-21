@@ -1,10 +1,16 @@
+import logging
 import smtplib
 import uuid
 from typing import Any
 
+from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import Session
+
 from app.core.config import Settings, get_settings
+from app.core.exceptions import AppError
 from app.core.logging import redact_secrets
 from app.core.security import CredentialVault, get_credential_vault
+from app.core.srs_contracts import DispatchState
 from app.infrastructure.database.session import SessionLocal
 from app.infrastructure.email.smtp import send_auth_link
 from app.infrastructure.llm import ProviderRegistry
@@ -14,8 +20,20 @@ from app.modules.audit.models import ArtifactCleanupStatus
 from app.modules.audit.retention import RetentionService
 from app.modules.auth.link_service import AuthLinkService, LinkKind
 from app.modules.auth.session_service import SessionService
+from app.modules.evaluation.models import MetricRecord
+from app.modules.evaluation.service import EvaluationService
 from app.modules.execution.service import ExecutionWorker
+from app.modules.generation.models import (
+    TERMINAL_RUN_STATUSES,
+    GenerationAttempt,
+    GenerationJob,
+    GenerationRun,
+    GenerationRunStatus,
+)
+from app.modules.generation.repository import GenerationRepository
 from app.modules.generation.service import GenerationExecutionService, TransientGenerationError
+
+logger = logging.getLogger(__name__)
 
 
 def _worker_settings() -> Settings:
@@ -63,6 +81,59 @@ def request_auth_link(self: Any, kind: str, email: str) -> None:
         ) from None
 
 
+def _evaluate_generation_job(db: Session, job_id: uuid.UUID) -> None:
+    job = db.get(GenerationJob, job_id)
+    if job is None:
+        return
+    project_id, snapshot_id = job.project_id, job.snapshot_id
+    owner_id = GenerationRepository(db).get_owner(project_id)
+    if owner_id is None:
+        return
+
+    attempts = select(GenerationAttempt.id).where(GenerationAttempt.run_id == GenerationRun.id)
+    dispatched = attempts.where(
+        GenerationAttempt.dispatch_state.in_([DispatchState.SENT, DispatchState.UNKNOWN])
+    ).exists()
+    # Older jobs can have dispatch evidence on the run but no attempt rows.
+    legacy_dispatch = and_(
+        ~attempts.exists(),
+        or_(
+            GenerationRun.attempt_count > 0,
+            GenerationRun.generated_code.is_not(None),
+            GenerationRun.response_metadata.is_not(None),
+        ),
+    )
+    has_metrics = select(MetricRecord.id).where(
+        MetricRecord.project_id == project_id, MetricRecord.run_id == GenerationRun.id,
+    ).exists()
+    runs = db.execute(
+        select(GenerationRun.id, GenerationRun.status, or_(dispatched, legacy_dispatch), has_metrics)
+        .where(GenerationRun.job_id == job_id, GenerationRun.project_id == project_id)
+        .order_by(GenerationRun.ordinal)
+    ).all()
+    evaluator = EvaluationService(db)
+    evaluated = False
+    all_terminal = bool(runs)
+    for run_id, status, was_dispatched, already_evaluated in runs:
+        if status not in TERMINAL_RUN_STATUSES:
+            all_terminal = False
+            continue
+        if already_evaluated or (status == GenerationRunStatus.CANCELLED and not was_dispatched):
+            continue
+        try:
+            evaluator.evaluate_run(owner_id, project_id, run_id)
+            evaluated = True
+        except AppError as exc:
+            db.rollback()
+            logger.warning("Evaluation skipped for generation run %s (%s)", run_id, exc.code.value)
+    if snapshot_id is not None and (all_terminal or evaluated):
+        try:
+            evaluator.evaluate_snapshot_generation_success(owner_id, project_id, snapshot_id)
+        except AppError as exc:
+            db.rollback()
+            logger.warning("Evaluation skipped for snapshot %s (%s)", snapshot_id, exc.code.value)
+
+
 @celery_app.task(name="generation.execute_job", bind=True, max_retries=3)
 def execute_generation_job(self: Any, job_id: str) -> dict[str, str]:
     parsed_job_id = uuid.UUID(job_id)
@@ -77,7 +148,9 @@ def execute_generation_job(self: Any, job_id: str) -> dict[str, str]:
                 max_attempts=max_attempts,
             )
             finished = svc.execute_job(parsed_job_id)
-            return {"job_id": str(finished.id), "status": finished.status}
+            result = {"job_id": str(finished.id), "status": finished.status}
+            _evaluate_generation_job(db, parsed_job_id)
+            return result
     except TransientGenerationError as exc:
         safe_msg = redact_secrets(str(exc))
         raise self.retry(

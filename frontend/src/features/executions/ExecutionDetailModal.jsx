@@ -38,6 +38,10 @@ import { formatDuration, isCancellable } from './execution-status'
 import { BlockedRunNotice, RunErrorNotice } from './ExecutionCard'
 import { formatDate } from '../../lib/format-date'
 
+function isActiveExecutionStatus(status) {
+  return isCancellable(status) || status === 'CANCELLING'
+}
+
 function metricRecordToDisplay(record) {
   if (!record) return 'N/A'
   if (record.state === 'MEASURED') {
@@ -50,7 +54,7 @@ function metricRecordToDisplay(record) {
   return 'N/A'
 }
 
-function mapEvaluationToMetrics(evaluation) {
+function mapEvaluationToMetrics(evaluation, snapshotSuccess) {
   const byName = indexMetricsByCanonicalName(evaluation?.metric_records || [])
   const syntaxValidity = metricRecordToDisplay(byName.syntax_validity)
   return {
@@ -67,7 +71,9 @@ function mapEvaluationToMetrics(evaluation) {
     assertion_score: metricRecordToDisplay(byName.assertion_quality),
     assertion_quality: metricRecordToDisplay(byName.assertion_quality),
     execution_duration: metricRecordToDisplay(byName.execution_duration),
-    generation_success_rate: metricRecordToDisplay(byName.generation_success_rate),
+    generation_success_rate: byName.generation_success_rate
+      ? metricRecordToDisplay(byName.generation_success_rate)
+      : snapshotSuccess ?? 'N/A',
   }
 }
 
@@ -125,6 +131,10 @@ export function ExecutionDetailModal({
   const refreshInFlightRef = useRef(null)
   const expiredSessionRef = useRef(null)
   const hasExpiredRef = useRef(false)
+  const prevExecutionRef = useRef({
+    id: execution?.id ?? execution?.generation_run_id ?? null,
+    status: execution?.status ?? null,
+  })
 
   useEffect(() => {
     sessionRef.current = session
@@ -139,6 +149,21 @@ export function ExecutionDetailModal({
       hasExpiredRef.current = false
     }
   }, [session?.accessToken])
+
+  useEffect(() => {
+    const prev = prevExecutionRef.current
+    const currentId = execution?.id ?? execution?.generation_run_id ?? null
+    const currentStatus = execution?.status ?? null
+    if (
+      prev.id === currentId &&
+      isActiveExecutionStatus(prev.status) &&
+      currentStatus &&
+      !isActiveExecutionStatus(currentStatus)
+    ) {
+      setRetryCount((count) => count + 1)
+    }
+    prevExecutionRef.current = { id: currentId, status: currentStatus }
+  }, [execution?.id, execution?.generation_run_id, execution?.status])
 
   useEffect(() => {
     if (!shouldFetchEvaluation) {
@@ -251,7 +276,8 @@ export function ExecutionDetailModal({
     if (evalState.status !== 'loaded' || !evalState.data) {
       return {
         ...execution,
-        metrics: {},
+        // Older blocked executions may only have static metrics from the run.
+        metrics: execution.status === 'BLOCKED' ? execution.metrics : {},
         coverage_details: null,
         mutation_details: null,
         assertion_details: null,
@@ -260,7 +286,7 @@ export function ExecutionDetailModal({
     const evaluation = evalState.data
     return {
       ...execution,
-      metrics: mapEvaluationToMetrics(evaluation),
+      metrics: mapEvaluationToMetrics(evaluation, execution.metrics?.generation_success_rate),
       coverage_details: evaluation.coverage_details ?? null,
       mutation_details: evaluation.mutation_details ?? null,
       assertion_details: evaluation.assertion_details ?? null,
@@ -277,7 +303,9 @@ export function ExecutionDetailModal({
         execution.metrics.coverage ?? execution.metrics.line_coverage,
         execution.metrics.mutation_score,
         execution.metrics.assertion_score ?? execution.metrics.assertion_quality,
-        execution.metrics.validity,
+        execution.metrics.structural_validity,
+        execution.metrics.syntax_validity ?? execution.metrics.validity,
+        execution.metrics.generation_success_rate,
       ]
     : []
   const hasSummaryMetrics = summaryMetricValues.some(
@@ -285,7 +313,7 @@ export function ExecutionDetailModal({
   )
 
   const showNotEvaluated =
-    evalState.status === 'not_evaluated' ||
+    (evalState.status === 'not_evaluated' && !(execution.status === 'BLOCKED' && hasSummaryMetrics)) ||
     (!shouldFetchEvaluation && execution.generation_run_id == null && !hasSummaryMetrics)
   const showAmbiguityWarning =
     evalState.status === 'loaded' &&
@@ -553,7 +581,7 @@ export function ExecutionDetailModal({
             )}
 
             {/* Key Metrics Breakdown */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 p-4 rounded-lg border border-carbon-700 bg-carbon-900 tabular-nums">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 rounded-lg border border-carbon-700 bg-carbon-900 tabular-nums">
               <ExecutionMetricBadge
                 label="Line Coverage"
                 value={effectiveExecution.metrics?.coverage}
@@ -571,12 +599,22 @@ export function ExecutionDetailModal({
               />
               <ExecutionMetricBadge
                 label="Assertion Quality"
-                value={effectiveExecution.metrics?.assertion_score}
+                value={effectiveExecution.metrics?.assertion_quality ?? effectiveExecution.metrics?.assertion_score}
+                isRate={true}
+              />
+              <ExecutionMetricBadge
+                label="Structural Validity"
+                value={effectiveExecution.metrics?.structural_validity}
                 isRate={true}
               />
               <ExecutionMetricBadge
                 label="Syntax Validity"
                 value={effectiveExecution.metrics?.syntax_validity ?? effectiveExecution.metrics?.validity}
+                isRate={true}
+              />
+              <ExecutionMetricBadge
+                label="Generation Success"
+                value={effectiveExecution.metrics?.generation_success_rate}
                 isRate={true}
               />
               <div className="flex flex-col gap-1">

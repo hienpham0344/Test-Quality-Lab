@@ -11,6 +11,9 @@ It shows the persisted quality metrics of every generation run of the project ac
 - **Summary** (`data-tour="evaluations-summary"`): run counts and the metric-state counts of the runs on the current page.
 - **Runs table** (`data-tour="evaluations-table"`), 10 runs per page: eligibility (FR-EVL-001) and all 10 Appendix D metric badges.
 - **Details** of one run: full 10-metric provenance table (state, reason, numerator/denominator, tool name and version, evaluator version, formula), reused Carbon Dark coverage/mutation/assertion cards, and oracle provenance (`N/A` when no execution is linked).
+- **Human assertion review** (FR-EVL-007) lets reviewers select `EFFECTIVE`, `WEAK`, `TRIVIAL`, `INCORRECT` or `N/A` and add up to 4,000 characters of notes. Save stays disabled until existing reviews load. **Retry loading reviews** preserves edited fields.
+  Save sends `PUT …/assertion-reviews`, then `POST …/evaluate`. The summary, table and details share the result. If evaluation fails, **Retry evaluation** repeats only the POST in its original run or execution scope, even after switching runs and returning on this page.
+  The score is the percentage of non-`N/A` reviews marked `EFFECTIVE`. It stays `N/A` without eligible reviews and reads `0.0%` when none of the eligible reviews is effective. Review uses static evidence and works under `SANDBOX_DISABLED`.
 - **Generation success rate by snapshot** (FR-EVL-005): computes the snapshot-level metric on demand.
 
 Tests: `frontend/tests/evaluations/`.

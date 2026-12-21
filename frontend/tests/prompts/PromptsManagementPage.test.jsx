@@ -4,7 +4,9 @@ import { act, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_OUTPUT_SCHEMA, PromptsManagementPage, validateProtocolFields } from '../../src/features/prompts/PromptsManagementPage'
+import {
+  DEFAULT_OUTPUT_SCHEMA, DEFAULT_OUTPUT_SCHEMA_JSON, DEFAULT_SCHEMA_VERSION, PromptsManagementPage, validateProtocolFields,
+} from '../../src/features/prompts/PromptsManagementPage'
 
 const base = '/api/v1/projects/project-1/prompts'
 const strategies = ['L1', 'L2', 'L3', 'L4', 'L5']
@@ -105,8 +107,12 @@ function button(area, name) {
   return [...area.querySelectorAll('button')].find((item) => item.textContent.trim() === name)
 }
 
+function textField(area, label) {
+  return [...area.querySelectorAll('label')].find((item) => item.querySelector('span')?.textContent === label).control
+}
+
 function typeInto(area, label, value) {
-  const field = [...area.querySelectorAll('label')].find((item) => item.textContent.trim() === label).querySelector('textarea')
+  const field = textField(area, label)
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(field, value)
   field.dispatchEvent(new Event('input', { bubbles: true }))
 }
@@ -183,6 +189,57 @@ describe('Prompts management', () => {
     expect(button(region('Render preview'), 'Render preview').matches(':disabled')).toBe(true)
   })
 
+  it('shows history before the creation form and expands only the approved version', async () => {
+    history.L1 = [version('L1', 3), version('L1', 2, 'APPROVED'), version('L1', 1, 'DEPRECATED')]
+    await mount()
+    await waitForHistory('Version 3')
+
+    const versions = region('Version history')
+    expect(versions.compareDocumentPosition(region('Create new version'))).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect([...versions.querySelectorAll('details')].map((panel) => panel.open)).toEqual([false, true, false])
+    for (const row of versions.querySelectorAll('li')) expect(button(row, 'Load into form').disabled).toBe(false)
+  })
+
+  it('loads an editable copy of v1, clears errors and resets the form after creating v2', async () => {
+    const source = {
+      system_template: 'Synthetic system prompt',
+      user_template: userTemplate,
+      schema_version: 'pytest-module/v2',
+      output_schema: { type: 'object', properties: { test_module: { type: 'string' } }, required: ['test_module'] },
+      notes: 'Reviewed fixture',
+    }
+    history.L1 = [version('L1', 1, 'APPROVED', source)]
+    await mount()
+    await waitForHistory('Version 1')
+    const form = region('Create new version').querySelector('form')
+    const system = textField(form, 'System template (optional)')
+    const user = textField(form, 'User template')
+    const notes = textField(form, 'Notes (optional)')
+    const schema = form.querySelector('#prompt-L1-output-schema')
+    const schemaVersion = form.querySelector('#prompt-L1-schema-version')
+    await act(async () => submit(form))
+    expect(form.querySelector('[role="alert"]')).not.toBeNull()
+
+    await act(async () => button(region('Version history'), 'Load into form').click())
+    expect(form.querySelector('[role="alert"]')).toBeNull()
+    expect(document.activeElement).toBe(user)
+    expect(system.value).toBe(source.system_template)
+    expect(user.value).toBe(source.user_template)
+    expect(schemaVersion.value).toBe(source.schema_version)
+    expect(schema.value).toBe(JSON.stringify(source.output_schema, null, 2))
+    expect(notes.value).toBe(source.notes)
+
+    const edited = 'Updated prompt for {function_name}'
+    await act(async () => typeInto(form, 'User template', edited))
+    await act(async () => submit(form))
+    await waitForHistory('Version 2')
+    expect(JSON.parse(requests('/L1/versions', 'POST')[0][1].body)).toEqual({ ...source, user_template: edited })
+    expect(history.L1[1]).toEqual(version('L1', 1, 'APPROVED', source))
+    expect([system.value, user.value, notes.value]).toEqual(['', '', ''])
+    expect(schemaVersion.value).toBe(DEFAULT_SCHEMA_VERSION)
+    expect(schema.value).toBe(DEFAULT_OUTPUT_SCHEMA_JSON)
+  })
+
   it('validates and creates a synthetic version, then refreshes the active strategy', async () => {
     await mount()
     await waitForHistory()
@@ -218,6 +275,7 @@ describe('Prompts management', () => {
     expect(requests('/L1/versions/1/approve', 'POST')).toHaveLength(1)
     for (const suffix of ['', '/readiness', '/L1/versions']) expect(requests(suffix, 'GET')).toHaveLength(2)
     expect(button(region('Version history'), 'Approve v1')).toBeUndefined()
+    expect(region('Version history').querySelector('details').open).toBe(true)
     expect(region('Strategy selector').querySelector('[aria-pressed="true"]').textContent).toContain('Approved version · 1')
     expect(button(region('Render preview'), 'Render preview').matches(':disabled')).toBe(false)
   })
@@ -442,6 +500,26 @@ describe('Prompts management', () => {
       schema_version: 'pytest-module/v2',
       output_schema: customSchema,
     })
+  })
+
+  it('re-approves a valid deprecated version and blocks invalid deprecated versions', async () => {
+    history.L1 = [
+      version('L1', 3, 'APPROVED'),
+      version('L1', 2, 'DEPRECATED'),
+      version('L1', 1, 'DEPRECATED', { origin: 'LEGACY_UNKNOWN', output_schema: null, schema_version: null }),
+    ]
+    await mount()
+    await waitForHistory('Version 2')
+
+    const versions = region('Version history')
+    expect(button(versions, 'Re-approve v3')).toBeUndefined()
+    expect(button(versions, 'Approve v3')).toBeUndefined()
+    expect(button(versions, 'Re-approve v1').disabled).toBe(true)
+    expect(versions.textContent).toContain('Approval requires a valid output_schema.')
+
+    await act(async () => button(versions, 'Re-approve v2').click())
+    await waitForHistory('Version 2 approved.')
+    expect(requests('/L1/versions/2/approve', 'POST')).toHaveLength(1)
   })
 })
 

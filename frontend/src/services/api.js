@@ -368,6 +368,13 @@ export function listAiConfigs(accessToken, projectId, signal) {
   return request(`/projects/${encodeURIComponent(projectId)}/ai-configs`, { accessToken, signal })
 }
 
+function redactSecretError(error, apiKey) {
+  if (!(error instanceof ApiError) || typeof apiKey !== 'string' || !apiKey) return error
+  const redact = (value) => typeof value === 'string' ? value.replaceAll(apiKey, '[REDACTED]') : value
+  const fields = Object.fromEntries(Object.entries(error.fields).map(([field, message]) => [redact(field), redact(message)]))
+  return new ApiError(error.status, redact(error.code), fields, redact(error.message))
+}
+
 export async function upsertAiConfig(accessToken, projectId, provider, payload, signal) {
   const path = `/projects/${encodeURIComponent(projectId)}/ai-configs/${encodeURIComponent(provider)}`
   const apiKey = payload?.api_key
@@ -375,11 +382,23 @@ export async function upsertAiConfig(accessToken, projectId, provider, payload, 
   try {
     return await request(path, { accessToken, method: 'PUT', body: payload, signal })
   } catch (error) {
-    if (!(error instanceof ApiError) || typeof apiKey !== 'string' || !apiKey) throw error
+    throw redactSecretError(error, apiKey)
+  }
+}
 
-    const redact = (value) => typeof value === 'string' ? value.replaceAll(apiKey, '[REDACTED]') : value
-    const fields = Object.fromEntries(Object.entries(error.fields).map(([field, message]) => [redact(field), redact(message)]))
-    throw new ApiError(error.status, redact(error.code), fields, redact(error.message))
+export function listAiProviderModels(accessToken, projectId, provider, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/ai-configs/${encodeURIComponent(provider)}/models`
+  return request(path, { accessToken, signal })
+}
+
+export async function fetchAiProviderModels(accessToken, projectId, provider, payload = {}, signal) {
+  const path = `/projects/${encodeURIComponent(projectId)}/ai-configs/${encodeURIComponent(provider)}/models`
+  const apiKey = payload?.api_key
+
+  try {
+    return await request(path, { accessToken, method: 'POST', body: payload, signal })
+  } catch (error) {
+    throw redactSecretError(error, apiKey)
   }
 }
 

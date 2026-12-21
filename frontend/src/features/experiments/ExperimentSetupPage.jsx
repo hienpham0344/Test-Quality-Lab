@@ -7,9 +7,10 @@ import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
 import { GlossaryHint } from '../onboarding/HelpHint'
 import {
   ApiError, createProjectExperiment, freezeExperimentSnapshot, getDatasetVersion, getProjectExperiment, getPythonSource,
-  listAiConfigs, listAiProviders, listDatasets, listPythonSources, patchProjectExperiment,
+  listAiConfigs, listAiProviderModels, listAiProviders, listDatasets, listPythonSources, patchProjectExperiment,
   validateExperimentConfig, withSessionRefresh,
 } from '../../services/api'
+import { modelIdError, ModelPicker } from '../ai-config/ModelPicker'
 import { storedFilename } from '../sources/UploadedFiles'
 import { STRATEGY_TAXONOMY } from '../reports/report-metrics'
 import { approvedPrompts, ConfigurationReview } from './ConfigurationReview'
@@ -40,6 +41,16 @@ const parameterFields = [
   { key: 'seed', label: 'Seed (optional)', defaultValue: null, min: 0, max: 2147483647, integer: true },
   { key: 'timeout_seconds', label: 'Timeout (seconds)', defaultValue: 30, min: 0, max: 120, exclusiveMin: true },
 ]
+
+function modelTargetsError(targets) {
+  const modelsTooLong = targets.some(({ model }) => typeof model === 'string' && [...model].length > 120)
+  if (modelsTooLong) return 'Each model identifier must be 120 characters or fewer.'
+  for (const target of targets) {
+    const error = modelIdError(target)
+    if (error) return error
+  }
+  return null
+}
 
 function inferInputMode(experiment) {
   if (experiment?.input_mode === 'CSV_ONLY') return 'CSV_ONLY'
@@ -226,6 +237,18 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
     (token, signal) => listAiProviders(token, projectId, signal), true, trackAttemptedSession)
   const aiConfigs = useExperimentQuery(['private', 'experiment-ai-configs', projectId], session, onRefresh,
     (token, signal) => listAiConfigs(token, projectId, signal), true, trackAttemptedSession)
+  const provider = providerChoice || providers.data?.[0]?.id || ''
+  const savedConfig = provider && aiConfigs.data?.find((cfg) => cfg.provider === provider)
+  const hasSavedKey = Boolean(savedConfig)
+  const canAutoLoad = Boolean(provider && (hasSavedKey || provider === 'openrouter'))
+  const modelsQuery = useExperimentQuery(
+    ['private', 'ai-provider-models', projectId, provider, savedConfig?.updated_at ?? 'public'], session, onRefresh,
+    (token, signal) => listAiProviderModels(token, projectId, provider, signal), canAutoLoad, trackAttemptedSession,
+  )
+  const catalog = modelsQuery.data?.provider === provider ? modelsQuery.data : null
+  const modelsErrorText = modelsQuery.isError && !statusIs(modelsQuery.error, 401)
+    ? 'Could not load available models. Try again or enter a model ID manually.'
+    : null
 
   const selectedFile = !isCsvOnly ? sources.data?.find(({ id }) => id === config.source_id) : null
   const selectedSource = !isCsvOnly && config.source_id ? {
@@ -259,13 +282,13 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
     step === 2 && chosenStrategies.length > 0, trackAttemptedSession,
   )
   const promptsReady = prompts.isSuccess && !prompts.isFetching && chosenStrategies.every((key) => prompts.data[key])
-  const expired = [sources, sourceVersion, datasets, datasetVersion, providers, aiConfigs, prompts].some(({ error }) => statusIs(error, 401))
+  const expired = [sources, sourceVersion, datasets, datasetVersion, providers, aiConfigs, modelsQuery, prompts]
+    .some(({ error }) => statusIs(error, 401))
   useEffect(() => {
     if (expired) onExpire?.(latestSession.current)
   }, [expired, onExpire])
   useEffect(() => () => pending.current?.abort(), [])
 
-  const provider = providerChoice || providers.data?.[0]?.id || ''
   const customModel = modelsText.trim()
   const customTarget = customModel && provider ? { provider, model: customModel } : null
   const models = customTarget && !config.models.some((target) => modelLabel(target) === modelLabel(customTarget))
@@ -311,9 +334,9 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
     return !Number.isFinite(value) || value < min || value > max
       || (integer && !Number.isInteger(value)) || (exclusiveMin && value === min)
   })
-  const modelsTooLong = models.some(({ model }) => [...model].length > 120)
+  const invalidModelTarget = modelTargetsError(models)
   const configurationReady = Boolean(form.name.trim()) && models.length > 0 && models.length <= 50
-    && !modelsTooLong && !(customModel && !provider) && chosenStrategies.length > 0
+    && !invalidModelTarget && !(customModel && !provider) && chosenStrategies.length > 0
     && repeatsValid && expectedRuns <= runLimit && !invalidParameter
 
   const payloadConfig = isCsvOnly
@@ -441,6 +464,12 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
     }
   }
 
+  function tryAddModels(targets) {
+    const error = modelTargetsError(targets)
+    if (error) return fail(1, 'experiment-models', error)
+    addModels(targets)
+  }
+
   function addModels(targets) {
     const uniqueModels = new Map(config.models.map((target) => [modelLabel(target), target]))
     for (const target of targets) uniqueModels.set(modelLabel(target), target)
@@ -471,7 +500,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
       }
     } else if (!form.name.trim()) fail(1, 'experiment-name', 'Enter an experiment name.')
     else if (customModel && !provider) fail(1, 'experiment-provider', 'Choose a provider for the model.')
-    else if (modelsTooLong) fail(1, 'experiment-models', 'Each model identifier must be 120 characters or fewer.')
+    else if (invalidModelTarget) fail(1, 'experiment-models', invalidModelTarget)
     else if (!models.length || models.length > 50) fail(1, 'experiment-models', 'Select 1 to 50 models.')
     else if (!chosenStrategies.length) fail(1, 'experiment-strategies', 'Select at least one prompt strategy (L1–L5).')
     else if (!repeatsValid) fail(1, 'experiment-repeats', 'Enter a whole repeat count from 1 to 1,000.')
@@ -828,7 +857,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                             const target = { provider: savedProvider, model: default_model }
                             const label = modelLabel(target)
                             return <button key={label} type="button" className={secondary + ' font-mono text-xs'}
-                              onClick={() => addModels([target])} disabled={config.models.some((model) => modelLabel(model) === label)}>{label}</button>
+                              onClick={() => tryAddModels([target])} disabled={config.models.some((model) => modelLabel(model) === label)}>{label}</button>
                           })}
                         </div>
                       </div>
@@ -853,32 +882,51 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                     )}
                     <label htmlFor="experiment-provider" className="block text-sm font-medium text-zinc-200">Provider</label>
                     <select id="experiment-provider" value={provider} className={inputClass}
-                      onChange={(event) => { setProviderChoice(event.target.value); setFieldError(null) }}>
+                      onChange={(event) => { setProviderChoice(event.target.value); setModelsText(''); setFieldError(null) }}>
                       {!provider && <option value="">Choose a provider</option>}
                       {providers.data?.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
                     </select>
                     {showError('experiment-provider')}
                     <label htmlFor="experiment-models" className="block text-sm font-medium text-zinc-200">Model identifier</label>
-                    <div className="flex flex-wrap gap-2 sm:flex-nowrap">
-                      <input id="experiment-models" value={modelsText} className={inputClass + ' font-mono'}
-                        aria-invalid={fieldError?.id === 'experiment-models'}
-                        aria-describedby={fieldError?.id === 'experiment-models' ? 'experiment-models-error' : undefined}
-                        onChange={(event) => { setModelsText(event.target.value); setFieldError(null) }}
-                        onPaste={(event) => {
-                          const values = event.clipboardData.getData('text').split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
-                          if (!provider || values.length < 2) return
-                          event.preventDefault()
-                          const targets = values.map((model) => ({ provider, model }))
-                          addModels(customTarget ? [customTarget, ...targets] : targets)
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key !== 'Enter' || !customTarget) return
-                          event.preventDefault()
-                          addModels([customTarget])
-                        }} />
-                      <button type="button" className={secondary + ' shrink-0'} disabled={!customTarget}
-                        onClick={() => addModels([customTarget])}>Add model</button>
-                    </div>
+                    <ModelPicker
+                      key={provider}
+                      inputId="experiment-models"
+                      required={false}
+                      value={modelsText}
+                      onChange={(value) => { setModelsText(value); setFieldError(null) }}
+                      models={catalog?.models}
+                      source={catalog?.source}
+                      hasLoaded={Boolean(catalog)}
+                      loading={modelsQuery.isFetching}
+                      disabled={expired}
+                      providerSelected={Boolean(provider)}
+                      canAutoLoad={canAutoLoad}
+                      noAutoLoadHint="Save an API key in AI Providers or select Load models, or type a model ID manually."
+                      errorText={modelsErrorText}
+                      onLoadModels={async () => (await modelsQuery.refetch()).isSuccess}
+                      inputClass={inputClass}
+                      buttonClass={secondary}
+                      errorProps={{
+                        'aria-invalid': fieldError?.id === 'experiment-models',
+                        'aria-describedby': fieldError?.id === 'experiment-models' ? 'experiment-models-error' : undefined,
+                      }}
+                      onPaste={(event) => {
+                        const values = event.clipboardData.getData('text').split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
+                        if (!provider || values.length < 2) return
+                        event.preventDefault()
+                        const targets = values.map((model) => ({ provider, model }))
+                        tryAddModels(customTarget ? [customTarget, ...targets] : targets)
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'Enter' || !customTarget) return
+                        event.preventDefault()
+                        tryAddModels([customTarget])
+                      }}
+                      trailingActions={
+                        <button type="button" className={secondary + ' shrink-0'} disabled={!customTarget}
+                          onClick={() => tryAddModels([customTarget])}>Add model</button>
+                      }
+                    />
                     {showError('experiment-models')}
                   </div>
                   <fieldset id="experiment-strategies" data-tour="wizard-strategy" tabIndex={-1} aria-describedby={fieldError?.id === 'experiment-strategies' ? 'experiment-strategies-error' : undefined}>

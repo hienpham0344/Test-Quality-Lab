@@ -6,6 +6,10 @@ redacted, host paths masked, control characters stripped and the total capped at
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
+import math
 import re
 import xml.etree.ElementTree as ET  # noqa: S405 — DTD/entities rejected before parsing
 from collections.abc import Sequence
@@ -16,11 +20,13 @@ from typing import Any
 from app.core.logging import redact_secrets
 
 MAX_JUNIT_BYTES = 2 * 1024 * 1024
+MAX_EVIDENCE_BYTES = 2 * 1024 * 1024
 MAX_CASES = 5000
 JUNIT_BEGIN = "<<<TQL-JUNIT-BEGIN>>>"
 JUNIT_END = "<<<TQL-JUNIT-END>>>"
+EVIDENCE_BEGIN = "<<<TQL-EVIDENCE-BEGIN>>>"
+EVIDENCE_END = "<<<TQL-EVIDENCE-END>>>"
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-_REPORT_RE = re.compile(re.escape(JUNIT_BEGIN) + r".*?" + re.escape(JUNIT_END), re.DOTALL)
 _TRUNCATED = "[log truncated at 1 MiB]"
 
 
@@ -36,6 +42,7 @@ class CaseStatus(StrEnum):
 class SuiteResult:
     cases: list[dict[str, Any]] = field(default_factory=list)
     problem: str | None = None  # why the counts may not match the collected tests
+    sha256: str | None = None
 
     def counts(self) -> dict[str, int]:
         totals = {status.value: 0 for status in CaseStatus}
@@ -46,6 +53,67 @@ class SuiteResult:
 
 class JUnitError(ValueError):
     pass
+
+
+JUnitParseError = JUnitError
+
+
+class EvidenceError(ValueError):
+    """A default runner response cannot be authenticated."""
+
+
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise EvidenceError("Duplicate evidence field")
+    return fields
+
+
+def extract_verified_evidence(
+    stdout: str, *, expected_hmac_secret: str, expected_nonce: str,
+    expected_source_sha256: str, expected_artifact_sha256: str,
+) -> dict[str, Any]:
+    if stdout.count(EVIDENCE_BEGIN) != 1 or stdout.count(EVIDENCE_END) != 1:
+        raise EvidenceError("Expected a single evidence envelope")
+    start = stdout.index(EVIDENCE_BEGIN) + len(EVIDENCE_BEGIN)
+    end = stdout.index(EVIDENCE_END)
+    raw = stdout[start:end]
+    if not raw or len(raw.encode()) > MAX_EVIDENCE_BYTES:
+        raise EvidenceError("Invalid evidence envelope size or marker order")
+    try:
+        envelope = json.loads(raw, object_pairs_hook=_unique_fields)
+        payload, signature = envelope["payload"], envelope["signature"]
+        if not isinstance(payload, dict) or not isinstance(signature, str):
+            raise ValueError
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        expected = hmac.new(bytes.fromhex(expected_hmac_secret), canonical.encode(), hashlib.sha256)
+        if not hmac.compare_digest(signature, expected.hexdigest()):
+            raise ValueError
+    except (KeyError, ValueError, TypeError, RecursionError) as exc:
+        raise EvidenceError("Invalid or unauthenticated runner evidence") from exc
+    bindings = {
+        "nonce": expected_nonce,
+        "source_sha256": expected_source_sha256,
+        "artifact_sha256": expected_artifact_sha256,
+    }
+    if payload.get("verified") is not True or any(
+        not re.fullmatch(r"[0-9a-f]{64}", value) or payload.get(key) != value
+        for key, value in bindings.items()
+    ) or not re.fullmatch(r"[0-9a-f]{64}", expected_hmac_secret):
+        raise EvidenceError("Runner evidence does not match the launch ticket")
+    return payload
+
+
+def _strip_block(text: str, begin: str, end: str) -> str:
+    if begin not in text and end not in text:
+        return text
+    if text.count(begin) != 1 or text.count(end) != 1 or text.index(begin) > text.index(end):
+        return ""  # Truncated or ambiguous output may still contain a signature.
+    return text[:text.index(begin)] + text[text.index(end) + len(end):]
+
+
+def strip_evidence(text: str) -> str:
+    return _strip_block(text, EVIDENCE_BEGIN, EVIDENCE_END)
 
 
 def extract_junit(stdout: str) -> str | None:
@@ -59,6 +127,13 @@ def extract_junit(stdout: str) -> str | None:
     if stdout.count(JUNIT_BEGIN) > 1 or stdout.count(JUNIT_END) > 1 or end < start:
         raise JUnitError("Runner output contains more than one JUnit report")
     return stdout[start + len(JUNIT_BEGIN) : end].strip()
+
+
+def extract_junit_report(stdout: str) -> SuiteResult:
+    xml = extract_junit(stdout)
+    if xml is None:
+        raise JUnitError("Runner exited without structured results")
+    return parse_junit_xml(xml)
 
 
 def _text(node: ET.Element | None, limit: int = 4000) -> str | None:
@@ -80,7 +155,7 @@ def parse_junit_xml(xml_text: str, *, timed_out: bool = False) -> SuiteResult:
     except ET.ParseError as exc:
         raise JUnitError(f"Malformed JUnit report: {exc}") from exc
 
-    result = SuiteResult()
+    result = SuiteResult(sha256=hashlib.sha256(xml_text.encode()).hexdigest())
     for index, case in enumerate(root.iter("testcase")):
         if index >= MAX_CASES:
             result.problem = f"Only the first {MAX_CASES} test cases were recorded"
@@ -94,10 +169,15 @@ def parse_junit_xml(xml_text: str, *, timed_out: bool = False) -> SuiteResult:
             status, detail = CaseStatus.SKIPPED, _text(skipped)
         else:
             status, detail = CaseStatus.PASSED, None
-        try:
-            duration_ms: int | None = int(float(case.get("time", "")) * 1000)
-        except ValueError:
-            duration_ms = None
+        duration_ms = None
+        if (raw_time := case.get("time")) is not None:
+            try:
+                seconds = float(raw_time)
+                if seconds < 0 or not math.isfinite(seconds * 1000):
+                    raise ValueError
+                duration_ms = int(seconds * 1000)
+            except (ValueError, OverflowError) as exc:
+                raise JUnitError("Invalid JUnit testcase duration") from exc
         classname = case.get("classname") or ""
         name = case.get("name") or f"case-{index + 1}"
         result.cases.append({
@@ -124,7 +204,11 @@ def check_exit_code(result: SuiteResult, exit_code: int | None) -> None:
     """FR-EXE-002: pytest exits 0 only when nothing failed and 1 only when something did."""
     counts = result.counts()
     unsuccessful = counts["FAILED"] + counts["ERROR"]
-    if (exit_code == 0 and (unsuccessful or not result.cases)) or (exit_code == 1 and not unsuccessful):
+    if (
+        (exit_code == 0 and (unsuccessful or not result.cases))
+        or (exit_code == 1 and not unsuccessful)
+        or (exit_code == 5 and result.cases)
+    ):
         raise JUnitError(f"JUnit report contradicts pytest exit code {exit_code}")
 
 
@@ -141,8 +225,8 @@ def sanitize_logs(
     entry_sizes: list[int] = []
     used = 0
     marker_bytes = len(_TRUNCATED.encode("utf-8")) + 1
-    stdout = _REPORT_RE.sub("", stdout)
     for stream, text in (("stdout", stdout), ("stderr", stderr)):
+        text = _strip_block(strip_evidence(text), JUNIT_BEGIN, JUNIT_END)
         for line in text.splitlines():
             if JUNIT_BEGIN in line or JUNIT_END in line or line.lstrip().startswith(("<?xml", "<testsuite", "<testcase", "</")):
                 continue

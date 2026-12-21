@@ -12,6 +12,7 @@ from app.infrastructure.llm.base import (
     ProviderAdapter,
     ProviderDescriptor,
     ProviderId,
+    ProviderModelOption,
     parse_provider_id,
     validate_model_id,
 )
@@ -62,6 +63,7 @@ __all__ = [
     "ProviderAdapter",
     "ProviderDescriptor",
     "ProviderId",
+    "ProviderModelOption",
     "ProviderRegistry",
     "parse_provider_id",
     "validate_model_id",

@@ -67,7 +67,7 @@ function ProvenanceTable({ evaluation }) {
 }
 
 /** Full evaluation of one run: metric provenance, coverage, mutation, assertions and oracle provenance. */
-export function EvaluationDetail({ run, evaluation, projectId, requestAuthed }) {
+export function EvaluationDetail({ run, evaluation, projectId, requestAuthed, onReviewSaved, pendingReeval, evaluationLock }) {
   const metrics = indexMetrics(evaluation)
 
   return (
@@ -92,7 +92,9 @@ export function EvaluationDetail({ run, evaluation, projectId, requestAuthed }) 
       <MutationVisualizationCard mutationScore={metricValue(metrics.mutation_score)}
         mutationDetails={evaluation.mutation_details ?? { mutants: [], summary: {} }} />
       <AssertionQualityCard assertionScore={metricValue(metrics.assertion_quality)}
-        assertionDetails={assertionDetailsForCard(evaluation.assertion_details)} />
+        assertionDetails={assertionDetailsForCard(evaluation.assertion_details)}
+        projectId={projectId} runId={run.id} requestAuthed={requestAuthed} onReviewSaved={onReviewSaved}
+        pendingReeval={pendingReeval} evaluationLock={evaluationLock} />
       <OracleProvenancePanel projectId={projectId} runId={run.id} executionId={evaluation.execution_id} requestAuthed={requestAuthed} />
     </section>
   )

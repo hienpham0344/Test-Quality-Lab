@@ -99,6 +99,52 @@ def test_collection_fails_when_only_non_collectable_tests_exist():
 
 # ---------------------------------------------------------------- #41 classification (unit)
 
+GROQ_TPM_ERROR = (
+    '{"error":{"message":"Rate limit reached for model `openai/gpt-oss-120b` in organization '
+    '`org_***` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 5284, '
+    'Requested 2742. Please try again in 194.999999ms. Need more tokens? Upgrade to Dev Tier '
+    'today at https://console.groq.com/settings/billing","type":"tokens","code":"rate_limit_exceeded"}}'
+)
+
+
+def test_groq_tpm_is_retryable_despite_billing_url():
+    error = classify_run_error(ProviderHTTPError(
+        f"groq returned HTTP 429: {GROQ_TPM_ERROR}", status_code=429,
+    ))
+    assert error.kind == ProviderErrorKind.RATE_LIMIT
+    assert error.code == RunErrorCode.PROVIDER_RATE_LIMITED
+    assert error.retryable and error.pauses_provider
+    assert error.retry_after == pytest.approx(0.194999999)
+
+
+@pytest.mark.parametrize("body,header,expected", [
+    ("RPM quota reached. Try again in 2.5s", None, 2.5),
+    ("Requests per minute. Try again in 1m15s", None, 75),
+    ("Tokens per second. Try again in 2ms", None, 0.1),
+    ("Requests per second. Try again in 61m", None, 3600),
+    ('{"code":"rate_limit_exceeded","url":"https://example.org/quota/billing"}', None, None),
+    ("TPM. Try again in 2.5s", 7, 7),
+    ("TPM. Try again in 2.5s", 0, 0),
+    ("TPM. Try again in 5 days", None, None),
+])
+def test_rate_limit_hint_fallback(body, header, expected):
+    error = classify_run_error(ProviderHTTPError(body, status_code=429, retry_after=header))
+    assert error.code == RunErrorCode.PROVIDER_RATE_LIMITED
+    assert error.retry_after == expected
+
+
+@pytest.mark.parametrize("body", [
+    "insufficient_quota", "insufficient_credits", "insufficient_balance", "insufficient_funds",
+    "RESOURCE_EXHAUSTED", "credit limit", "credits exhausted", "Billing limit reached",
+    "tokens per day", "requests per day", "TPD", "RPD", "You exceeded your current quota",
+    '{"message":"TPD reached, see https://console.groq.com/settings/billing","code":"rate_limit_exceeded"}',
+])
+def test_real_quota_still_pauses_provider(body):
+    error = classify_run_error(ProviderHTTPError(body, status_code=429))
+    assert error.code == RunErrorCode.PROVIDER_QUOTA_EXHAUSTED
+    assert not error.retryable and error.pauses_provider
+
+
 @pytest.mark.parametrize(
     ("exc", "kind", "code", "retryable", "pauses"),
     [
@@ -261,6 +307,45 @@ def test_quota_exhaustion_pauses_unsent_runs_and_keeps_completed_ones(gen_api):
     }
     jobs = api["client"].get(f"/api/v1/projects/{api['proj_a_id']}/generation").json()["jobs"]
     assert jobs[0]["error_summary"]["unsent_runs"] == 2
+
+
+@pytest.mark.parametrize("interval,countdown", [(0.0, 1), (10.0, 10)])
+def test_groq_tpm_retries_after_short_cooldown(gen_api, monkeypatch, interval, countdown):
+    from types import SimpleNamespace
+
+    from app.modules.generation import cooldown, service
+
+    now = 100.0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    clock = SimpleNamespace(monotonic=lambda: now, sleep=advance)
+    monkeypatch.setattr(cooldown, "time", clock)
+    monkeypatch.setattr(service, "time", clock)
+    monkeypatch.setattr(cooldown, "_expiries", {})
+    gen_api["settings"] = gen_api["settings"].model_copy(
+        update={"redis_url": "", "generation_min_interval_seconds": interval}
+    )
+    _, job_id = _start(gen_api, 2, "req-groq-tpm")
+    adapter = MockLLMAdapter(ProviderId.GROQ, steps=[
+        MockHTTPError(status_code=429, body=GROQ_TPM_ERROR),
+        MockSuccess(content=GOOD_TEST),
+        MockSuccess(content=GOOD_TEST),
+    ])
+    with pytest.raises(TransientGenerationError) as retry:
+        _execute(gen_api, job_id, adapter)
+    assert retry.value.retry_after == pytest.approx(0.194999999)
+    assert list(cooldown._expiries.values()) == [now + 1]
+    assert retry.value.countdown == countdown
+    first, second = _runs(gen_api, job_id)
+    assert first.status == second.status == "QUEUED"
+    assert first.error_info["code"] == "PROVIDER_RATE_LIMITED"
+    assert second.attempt_count == 0
+    advance(retry.value.countdown)
+    assert _execute(gen_api, job_id, adapter).status == "COMPLETED"
+    assert len(adapter.calls) == 3
 
 
 def test_rate_limit_retries_with_retry_after_then_pauses_when_exhausted(gen_api, monkeypatch):

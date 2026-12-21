@@ -20,7 +20,7 @@ function readCollapsed() {
  * The recommended workflow as a checklist. Links point into `projectId` (the most recent project)
  * when there is one; otherwise every step points at the projects list.
  */
-export function GettingStartedPanel({ projectId, projectName, hasProjects }) {
+export function GettingStartedPanel({ projectId, projectName, hasProjects, completedSteps }) {
   const [collapsed, setCollapsed] = useState(readCollapsed)
   const { startTour } = useTours()
 
@@ -61,7 +61,7 @@ export function GettingStartedPanel({ projectId, projectName, hasProjects }) {
       </header>
       <ol id="getting-started-steps" hidden={collapsed} className="grid gap-px bg-carbon-700 sm:grid-cols-2 xl:grid-cols-3">
         {WORKFLOW.map((step, index) => {
-          const done = step.id === 'project' && hasProjects
+          const done = step.id === 'project' ? Boolean(hasProjects) : Boolean(completedSteps?.[step.id])
           const href = step.id === 'project' ? (hasProjects ? '/projects' : '/projects/new') : workflowHref(step, projectId)
           return (
             <li key={step.id} className="bg-carbon-850">

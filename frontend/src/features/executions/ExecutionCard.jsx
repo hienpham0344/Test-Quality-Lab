@@ -111,7 +111,7 @@ export function ExecutionCard({ execution, generationOrdinal, onCancelClick, onI
       {!isBlocked && <RunErrorNotice execution={execution} />}
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-carbon-700 tabular-nums">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 pt-3 border-t border-carbon-700 tabular-nums">
         <ExecutionMetricBadge
           label="Coverage"
           value={execution.metrics?.coverage}
@@ -123,8 +123,18 @@ export function ExecutionCard({ execution, generationOrdinal, onCancelClick, onI
           isRate={true}
         />
         <ExecutionMetricBadge
+          label="Structural Validity"
+          value={execution.metrics?.structural_validity}
+          isRate={true}
+        />
+        <ExecutionMetricBadge
           label="Syntax Validity"
           value={execution.metrics?.syntax_validity ?? execution.metrics?.validity}
+          isRate={true}
+        />
+        <ExecutionMetricBadge
+          label="Assertion Quality"
+          value={execution.metrics?.assertion_quality ?? execution.metrics?.assertion_score}
           isRate={true}
         />
         <div className="flex flex-col gap-1">
@@ -140,7 +150,7 @@ export function ExecutionCard({ execution, generationOrdinal, onCancelClick, onI
   )
 }
 
-/** Plain-English explanation for a BLOCKED run (SANDBOX_DISABLED): nothing ran, metrics are N/A. */
+/** A BLOCKED run can have static evaluation results, but no runtime measurements. */
 export function BlockedRunNotice({ execution }) {
   const code = execution.error?.code
   return (

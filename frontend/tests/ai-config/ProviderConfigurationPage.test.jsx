@@ -195,6 +195,17 @@ describe('AI provider configuration', () => {
     expect([...container.querySelectorAll('article h3')].map((heading) => heading.textContent)).toContain('openrouter')
   })
 
+  it('rejects a numeric Groq default model before sending a request', async () => {
+    await renderPage()
+    await waitFor(() => expect(get('article')).not.toBeNull())
+    await select('groq')
+    await enterKeyAndModel('2')
+    await submit()
+    expect(get('#ai-error-default_model').textContent).toContain('at least one letter')
+    expect(get('#ai-model').getAttribute('aria-invalid')).toBe('true')
+    expect(requests('PUT')).toHaveLength(0)
+  })
+
   it.each(['models/gemini-test', 'gemini-test:latest'])('rejects the Gemini model %s before sending a request', async (model) => {
     await renderPage()
     await waitFor(() => expect(get('article')).not.toBeNull())
@@ -431,5 +442,72 @@ describe('AI provider configuration', () => {
     await act(async () => setSessionExternal(s3))
     await waitFor(() => expect(get('article h3')?.textContent).toBe('groq'))
     expect(container.textContent).not.toContain('Your session has expired. Sign in again.')
+  })
+
+  it('auto-loads available models for a saved provider and lets the user pick one', async () => {
+    configs = [savedConfig]
+    handleRequest = (url, request) => {
+      if (request.method === 'GET' && url === `${path}/groq/models`) {
+        return response({
+          provider: 'groq',
+          source: 'saved_key',
+          models: [
+            { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B', context_length: 131072 },
+            { id: 'gemma2-9b-it', label: 'Gemma 2 9B', context_length: 8192 },
+          ],
+        })
+      }
+      return undefined
+    }
+
+    await renderPage()
+    await waitFor(() => expect(get('input[value="groq"]')).toBeTruthy())
+    await act(async () => get('input[value="groq"]').click())
+    await waitFor(() => expect(container.textContent).toContain('2 models available (saved key)'))
+
+    await act(async () => get('button[aria-label="Show available models"]').click())
+    const options = [...container.querySelectorAll('[role="option"]')]
+    expect(options.map((el) => el.textContent)).toHaveLength(2)
+
+    await act(async () => options[0].dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
+    expect(get('#ai-model').value).toBe('llama-3.3-70b-versatile')
+  })
+
+  it('loads available models using an unsaved key without putting the key in query cache and shows auth errors', async () => {
+    handleRequest = (url, request) => {
+      if (request.method === 'POST' && url === `${path}/gemini/models`) {
+        const body = JSON.parse(request.body)
+        if (body.api_key === 'bad-key-123456') {
+          return response({
+            detail: {
+              code: 'PROVIDER_UPSTREAM_ERROR',
+              message: 'gemini returned HTTP 401: invalid key',
+              fields: { upstream_status: '401' },
+            },
+          }, 502)
+        }
+        return response({
+          provider: 'gemini',
+          source: 'provided_key',
+          models: [{ id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', context_length: 1048576 }],
+        })
+      }
+      return undefined
+    }
+
+    await renderPage()
+    await waitFor(() => expect(get('input[value="gemini"]')).toBeTruthy())
+    await act(async () => get('input[value="gemini"]').click())
+    expect(container.textContent).toContain('Enter an API key above and select Load models')
+
+    await act(async () => typeInto(get('#ai-secret'), rawKey))
+    await act(async () => button('Load models').click())
+    await waitFor(() => expect(container.textContent).toContain('1 model available (entered key)'))
+    expect(JSON.stringify(queryClient.getQueryCache().getAll().map((q) => q.queryKey))).not.toContain(rawKey)
+    expect(JSON.stringify(queryClient.getQueryCache().getAll().map((q) => q.state.data))).not.toContain(rawKey)
+
+    await act(async () => typeInto(get('#ai-secret'), 'bad-key-123456'))
+    await act(async () => button('Refresh models').click())
+    await waitFor(() => expect(container.textContent).toContain('The provider rejected the API key.'))
   })
 })
