@@ -880,7 +880,7 @@ COVER_REVISION = (
     "Thực thi kiểm thử hệ thống Lab 4 & đồng bộ System Test Defect Log",
     "M",
     "Thực thi 982/989 ca kiểm thử hộp đen ngày 2026-12-20 tại HEAD 4c13253 (981 Pass, 1 Fail tại BB-053 [SYS-001 Open], 7 Untested dịch vụ live); cập nhật trạng thái BE-02/BE-04 đã khắc phục và đối chiếu 17 defect trong System Test Defect Log.",
-    "feature/lab4-perform-test-and-report@4c13253; Backend pytest 354 Pass; Frontend Vitest 708 Pass (161 suites); E2E Docker API 55/58 Pass; Lab4_System_Test_Defect_Log.{xlsx,xls}",
+    "feature/lab4-perform-test-and-report@4c13253; Backend pytest 354 Pass; Frontend Vitest 708 Pass (161 suites); E2E Docker API 55/58 Pass; Lab4_System_Test_Defect_Log.xls",
 )
 TEST_ENVIRONMENT = (
     "Backend: TestClient, SQLite tạm và fixture cô lập cho 12 module API (354 pytest integration/performance đạt + HTTP black-box probes ngày 2026-12-20; 1 ca BB-053 Fail do thiếu end_lineno [SYS-001]). "
@@ -1559,7 +1559,6 @@ def build(work):
 
     files = {
         LAB1: lab1,
-        LOG: log,
         DOC_LOG: log,
         LOG.with_suffix(".xls"): binary,
         DOC_LOG.with_suffix(".xls"): binary,

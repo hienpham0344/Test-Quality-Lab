@@ -14,7 +14,7 @@ The 2026-12-20 Lab 4 results below cover `feature/lab4-perform-test-and-report` 
 | **Sandbox Policy & Performance** | `cd backend && .venv/bin/python -B -c 'import pytest, uvloop; uvloop.install(); raise SystemExit(pytest.main(["-p", "no:cacheprovider", "-q", "../sandbox/tests", "tests/performance", "--tb=line"]))'` | **PASSED** in a separate check with uvloop. 19/19 passed (18 sandbox policy + 1 read-latency test). The same performance case also appears in the 354/354 integration and performance run. |
 | **Frontend ESLint Check** | `eslint . --format json` in `frontend` via the [system builder](../../scripts/lab4/build_system_lab4.py) | **PASSED** on 2026-12-20. ESLint checked 183 files with 0 errors and 0 warnings (exit 0). |
 | **Frontend Vitest Unit & Component Suite** | [System evidence](lab4/system-execution-evidence.json) and `/tmp/sys_frontend_vitest.json` | **PASSED** on 2026-12-20. 708/708 tests passed in 161/161 suites across 55/55 test files. The raw report lists one `testResults` entry per file. |
-| **Lab 4 Deliverables Verifier** | `backend/.venv/bin/python scripts/lab4/verify_lab4_deliverables.py` | **PASSED** with `--root` pointing to the assembled package. 0 errors, 21 files scanned and 11 workbooks recalculated with LibreOfficeKit. The scan includes the five Markdown documents. |
+| **Lab 4 Deliverables Verifier** | `backend/.venv/bin/python scripts/lab4/verify_lab4_deliverables.py` | **PASSED** with `--root` pointing to the assembled package. 0 errors, 19 files scanned and 9 workbooks recalculated with LibreOfficeKit. The scan includes the five Markdown documents. |
 | **Black-box probes & API E2E** | [System evidence](lab4/system-execution-evidence.json) and `python e2e_tests/run_e2e.py --suite api` | **PARTIAL**. 6/7 probes passed. `BB-053` → `SYS-001` remains Open. Isolated Docker Compose API E2E passed 55/58 with 3 fixture failures after `3cd89fc`. |
 | **Frontend Production Bundle Split Check** | `cd frontend && npm run build` | **PASSED** (`18` JS chunks emitted, **every chunk `< 500 kB`**, max chunk `react-core` `~223 kB`, `0` chunk-size warnings) |
 
@@ -54,7 +54,7 @@ The 2026-12-20 Lab 4 results below cover `feature/lab4-perform-test-and-report` 
 
 ## 4. Lab 1–4 Deliverables & Defect Log Baseline (2026-12-20)
 
-The [Lab 4 package index](lab4/README.md) lists the root files, byte-identical submission copies for each format, execution summaries and tooling. The following sizes and SHA-256 digests identify the assembled release files. Each log contains a single `Defects` sheet.
+The [Lab 4 package index](lab4/README.md) lists the two root BIFF8 XLS logs, their identical XLS copies and the two XLSX logs under `docs/testing/lab4/`, execution summaries and tooling. The following sizes and SHA-256 digests identify the assembled release files. Each log contains a single `Defects` sheet.
 
 | Repository path | Version / format | Sheets (charts) | Scope and results | Bytes | SHA-256 |
 | --- | --- | ---: | --- | ---: | --- |
@@ -62,12 +62,14 @@ The [Lab 4 package index](lab4/README.md) lists the root files, byte-identical s
 | [`Lab2_Unit_Test_Cases.xlsx`](../../Lab2_Unit_Test_Cases.xlsx) | v1.6 · XLSX | 87 (2) | 870 cases in 84 Function sheets · 870 Passed, 0 Failed, 0 Untested | 645,553 | `23344096ba46e0256106cc9826fab952727e3070d1b7c9f380302b9fdf1b431c` |
 | [`Lab3_AuthService_Automation.py`](../../Lab3_AuthService_Automation.py) | SRS v1.2 · Python | — | 90 automated tests | 73,703 | `9a1b2079715a4a6d78e162a1cf84c235069b92586e7bc8d962afefa079e1d034` |
 | [`Lab3_Automation_Test_Report.xlsx`](../../Lab3_Automation_Test_Report.xlsx) | 2026-12-20 · XLSX | 4 (0) | 1,250 PASS, 0 FAIL · 807 unit + 353 integration + 90 Lab 3 | 213,201 | `4acdc3d0e3163da95f33540149eb3bf8376921776f118eb0141e006844e6a945` |
-| [`Lab4_Unit_Test_Defect_Log.xlsx`](../../Lab4_Unit_Test_Defect_Log.xlsx) | 2026-12-20 · XLSX | 1 (0) | 18 defects · 18 Closed | 8,575 | `40726df7c652f8d1b561a1148a056b7f065c9b19e349e76eef9c63be9eb8415d` |
 | [`Lab4_Unit_Test_Defect_Log.xls`](../../Lab4_Unit_Test_Defect_Log.xls) | 2026-12-20 · BIFF8 XLS | 1 (0) | 18 defects · 18 Closed | 17,920 | `d46268e0f8acdec600a75442d0ab297f6bb02e8b62fac577c314fae179bfb176` |
-| [`Lab4_System_Test_Defect_Log.xlsx`](../../Lab4_System_Test_Defect_Log.xlsx) | 2026-12-20 · XLSX | 1 (0) | 17 defects · 1 Open, 16 Closed | 10,754 | `c4b1aad092b86e32f83ac0299e917d6bd11bbf181c03667a9aabba1751fbbe1d` |
 | [`Lab4_System_Test_Defect_Log.xls`](../../Lab4_System_Test_Defect_Log.xls) | 2026-12-20 · BIFF8 XLS | 1 (0) | 17 defects · 1 Open, 16 Closed | 22,528 | `f8e5362b96aa8e58728aa53cd226e7ae75aacbece6eb6311044b09b89019e6e5` |
-| [`docs/testing/lab4/Lab4_Test_Execution_And_Defect_Report.md`](lab4/Lab4_Test_Execution_And_Defect_Report.md) | 2026-12-20 · Markdown | — | 8 steps · 18 Unit and 17 System defects | 35,685 | `bc1219e01d82f4a9d91924af3139466fe17fa1edc37fde1fd81e7ddf2f4baca1` |
-| [`docs/testing/lab4/README.md`](lab4/README.md) | 2026-12-20 · Markdown | — | Package index and reproduction commands | 7,510 | `871e2eb5f72fd6be5d07b3f5073d3db4ba1b5135bfd476a3d6c4d141d6b686ed` |
+| [`docs/testing/lab4/Unit Test Defect Log.xlsx`](lab4/Unit%20Test%20Defect%20Log.xlsx) | 2026-12-20 · XLSX | 1 (0) | 18 defects · 18 Closed | 8,575 | `40726df7c652f8d1b561a1148a056b7f065c9b19e349e76eef9c63be9eb8415d` |
+| [`docs/testing/lab4/Unit Test Defect Log.xls`](lab4/Unit%20Test%20Defect%20Log.xls) | 2026-12-20 · BIFF8 XLS | 1 (0) | 18 defects · 18 Closed | 17,920 | `d46268e0f8acdec600a75442d0ab297f6bb02e8b62fac577c314fae179bfb176` |
+| [`docs/testing/lab4/System Test Defect Log.xlsx`](lab4/System%20Test%20Defect%20Log.xlsx) | 2026-12-20 · XLSX | 1 (0) | 17 defects · 1 Open, 16 Closed | 10,754 | `c4b1aad092b86e32f83ac0299e917d6bd11bbf181c03667a9aabba1751fbbe1d` |
+| [`docs/testing/lab4/System Test Defect Log.xls`](lab4/System%20Test%20Defect%20Log.xls) | 2026-12-20 · BIFF8 XLS | 1 (0) | 17 defects · 1 Open, 16 Closed | 22,528 | `f8e5362b96aa8e58728aa53cd226e7ae75aacbece6eb6311044b09b89019e6e5` |
+| [`docs/testing/lab4/Lab4_Test_Execution_And_Defect_Report.md`](lab4/Lab4_Test_Execution_And_Defect_Report.md) | 2026-12-20 · Markdown | — | 8 steps · 18 Unit and 17 System defects | 35,271 | `6f08f8559e83e5e124537c7abd9b2c3d0573594bda5d49bcdb1e0c9ff863ab40` |
+| [`docs/testing/lab4/README.md`](lab4/README.md) | 2026-12-20 · Markdown | — | Package index and reproduction commands | 7,083 | `184ac61151a10bf3e50237f70f1392883d59c8e1be2ec3fde49d56d20f3d884e` |
 
 Lab 1 executed 982/989 cases (99.29%). Of those, 981/982 passed (99.90%). `BB-053` failed because both source submission paths omit `end_lineno`. The seven `LIVE-01`–`LIVE-07` cases remain Untested. The Unit and System logs include historical fixes, so their 35 records represent 34 Closed regressions and 1 Open defect.
 

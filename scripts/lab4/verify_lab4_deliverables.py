@@ -119,12 +119,9 @@ Log = dict[int, Row]
 
 def log_paths(kind: str) -> list[Path]:
     return [
-        folder / f"{stem}.{ext}"
-        for folder, stem in (
-            (Path(), f"Lab4_{kind}_Test_Defect_Log"),
-            (DOCS, f"{kind} Test Defect Log"),
-        )
-        for ext in ("xlsx", "xls")
+        Path(f"Lab4_{kind}_Test_Defect_Log.xls"),
+        DOCS / f"{kind} Test Defect Log.xlsx",
+        DOCS / f"{kind} Test Defect Log.xls",
     ]
 
 
@@ -826,16 +823,16 @@ def verify(root: Path, audit: Audit, skip: bool, *, sources_only: bool = False) 
         except Exception as exc:
             # Workbook reader exceptions can contain raw cell strings. Only report the type.
             audit.fail("read", f"{label} invalid workbook ({type(exc).__name__})")
-    for kind, paths in groups.items():
-        reference = results.get(paths[0])
+    for kind, (xls, docs_xlsx, docs_xls) in groups.items():
+        reference = results.get(docs_xlsx)
         audit.counts[kind] = len(reference or {})
-        for rel in paths:
+        for rel in (xls, docs_xlsx, docs_xls):
             if rel not in results:
                 continue
             rows = results[rel]
             if reference is not None and reference != rows:
                 first = min(r for r in reference.keys() | rows.keys() if reference.get(r) != rows.get(r))
-                audit.fail("equivalence", f"{rel} row {first} differs from {paths[0]}")
+                audit.fail("equivalence", f"{rel} row {first} differs from {docs_xlsx}")
             check_links(kind, str(rel), rows, data, audit)
     recalculate(books, audit, skip)
 
@@ -970,7 +967,7 @@ def fixture_logs(root: Path, invalid: bool) -> None:
                     ISSUE_DATE,
                 )
             )
-        xlsx, xls, docs_xlsx, docs_xls = [root / p for p in log_paths(kind)]
+        xls, docs_xlsx, docs_xls = [root / p for p in log_paths(kind)]
         docs_xlsx.parent.mkdir(parents=True, exist_ok=True)
         fixture_xls(xls, rows, merged=True)
         if invalid:
@@ -1015,16 +1012,8 @@ def fixture_logs(root: Path, invalid: bool) -> None:
             other["J8"], other["J9"] = "<Describe issue", "#DIV/0!"
         else:
             sheet["H4"] = date.fromisoformat(ISSUE_DATE)
-        book.save(xlsx)
+        book.save(docs_xlsx)
         book.close()
-        if invalid:
-            book = openpyxl.Workbook()
-            if kind == "Unit":
-                book.active.title = "Defects"
-            book.save(docs_xlsx)
-            book.close()
-        else:
-            shutil.copyfile(xlsx, docs_xlsx)
 
 
 def test_conflicts(audit: Audit) -> None:
@@ -1066,6 +1055,22 @@ def self_test(root: Path, audit: Audit, skip: bool) -> None:
         (folder / DOCS / "test.txt").write_text("sk-" + "X" * 40, encoding="utf-8")
         negative = Audit()
         verify(folder, negative, True)
+        # Reuse the two XLSX paths to test an empty and a missing Defects sheet.
+        for kind in ("Unit", "System"):
+            _, docs_xlsx, _ = log_paths(kind)
+            book = openpyxl.Workbook()
+            if kind == "Unit":
+                book.active.title = "Defects"
+            book.save(folder / docs_xlsx)
+            book.close()
+        verify(folder, negative, True)
+        xls, docs_xlsx, docs_xls = log_paths("Unit")
+        for path in (xls, docs_xls):
+            if not any(
+                e.startswith(f"[equivalence] {path} ") and e.endswith(str(docs_xlsx))
+                for e in negative.errors
+            ):
+                audit.fail("self-test", f"missed mismatch between {path} and {docs_xlsx}")
         expected = {
             "metadata",
             "summary",

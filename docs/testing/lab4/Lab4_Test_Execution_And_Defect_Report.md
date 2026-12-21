@@ -25,13 +25,13 @@ The steps follow `Lab4-PerformTestAndReport.docx` in order. The supplied `Unit T
 | Step | Assignment | Evidence and acceptance check |
 | ---: | --- | --- |
 | 1 | Inspect the defect template | Compare the `Defects` sheet, merged title, row 3 headers and four dropdowns with the two supplied BIFF8 files. The layout checks are detailed below. |
-| 2 | Create both logs | [Unit XLSX](Unit%20Test%20Defect%20Log.xlsx) / [BIFF8 XLS](Unit%20Test%20Defect%20Log.xls) and [System XLSX](System%20Test%20Defect%20Log.xlsx) / [BIFF8 XLS](System%20Test%20Defect%20Log.xls). The root copies match the corresponding files byte for byte. |
+| 2 | Create both logs | [Unit XLSX](Unit%20Test%20Defect%20Log.xlsx) / [BIFF8 XLS](Unit%20Test%20Defect%20Log.xls) and [System XLSX](System%20Test%20Defect%20Log.xlsx) / [BIFF8 XLS](System%20Test%20Defect%20Log.xls). The root XLS copies match the linked XLS files byte for byte. |
 | 3 | Perform Lab 3 automation | [Automation script](../../../Lab3_AuthService_Automation.py), [Lab 3 report](../../../Lab3_Automation_Test_Report.xlsx) and [unit run](unit-execution-evidence.json). Match each of the 1,250 `Case Results` rows to a unique JUnit test. |
 | 4 | Write Unit Test Case results | [Lab 2 v1.6](../../../Lab2_Unit_Test_Cases.xlsx) records 870 outcomes across 84 Function sheets. Check the `Test Report` totals against the case columns. |
-| 5 | Record unit defects | [Unit log](../../../Lab4_Unit_Test_Defect_Log.xlsx), `Defects!A4:H21`. The 18 historical defects link to passing regressions and fix commits. |
+| 5 | Record unit defects | [Unit log](../../../Lab4_Unit_Test_Defect_Log.xls), `Defects!A4:H21`. The 18 historical defects link to passing regressions and fix commits. |
 | 6 | Perform Lab 1 black-box tests | [System run](system-execution-evidence.json) records backend and frontend results, seven direct HTTP probes, the OpenAPI inventory and the separate API E2E run. |
 | 7 | Write System Test Case results | [Lab 1 v1.5](../../../Lab1_Black_Box_Test_Cases.xlsx) records 989 cases. Inspect `Module5` for the failure and `Module14` for the seven untested cases. |
-| 8 | Record system defects | [System log](../../../Lab4_System_Test_Defect_Log.xlsx), `Defects!A4:H20`. Trace `BB-053` to the single Open record and the 16 passing regressions to Closed records. |
+| 8 | Record system defects | [System log](../../../Lab4_System_Test_Defect_Log.xls), `Defects!A4:H20`. Trace `BB-053` to the single Open record and the 16 passing regressions to Closed records. |
 
 ### Template fidelity
 
@@ -254,9 +254,9 @@ The **17 defects across 12 Lab 1 modules** include 1 Open finding and 16 Closed 
 
 ## Deliverables manifest
 
-**Verification passed** on the assembled package with 0 errors. The verifier scanned 21 files, including all five Markdown documents, and recalculated 11 workbooks with LibreOfficeKit. These checks validate the package even though the recorded application run contains failures.
+**Verification passed** on the assembled package with 0 errors. The verifier scanned 19 files, including all five Markdown documents, and recalculated 9 workbooks with LibreOfficeKit. These checks validate the package even though the recorded application run contains failures.
 
-Paths are relative to the repository root. Each named copy in `docs/testing/lab4/` is byte-identical to the root log of the same format. The [index](README.md) records this report's size and digest. The [release baseline](../release-regression-report.md) also identifies the index.
+Paths are relative to the repository root. Each root BIFF8 XLS log is byte-identical to its XLS copy in `docs/testing/lab4/`, which also contains both XLSX logs. The [index](README.md) records this report's size and digest. The [release baseline](../release-regression-report.md) also identifies the index.
 
 | Repository path | Version / format | Sheets (charts) | Scope and results | Bytes | SHA-256 |
 | --- | --- | ---: | --- | ---: | --- |
@@ -264,9 +264,7 @@ Paths are relative to the repository root. Each named copy in `docs/testing/lab4
 | [`Lab2_Unit_Test_Cases.xlsx`](../../../Lab2_Unit_Test_Cases.xlsx) | v1.6 · XLSX | 87 (2) | 870 cases in 84 Function sheets · 870 Passed, 0 Failed, 0 Untested | 645,553 | `23344096ba46e0256106cc9826fab952727e3070d1b7c9f380302b9fdf1b431c` |
 | [`Lab3_AuthService_Automation.py`](../../../Lab3_AuthService_Automation.py) | SRS v1.2 · Python | — | 90 automated tests | 73,703 | `9a1b2079715a4a6d78e162a1cf84c235069b92586e7bc8d962afefa079e1d034` |
 | [`Lab3_Automation_Test_Report.xlsx`](../../../Lab3_Automation_Test_Report.xlsx) | 2026-12-20 · XLSX | 4 (0) | 1,250 PASS, 0 FAIL · 807 unit + 353 integration + 90 Lab 3 | 213,201 | `4acdc3d0e3163da95f33540149eb3bf8376921776f118eb0141e006844e6a945` |
-| [`Lab4_Unit_Test_Defect_Log.xlsx`](../../../Lab4_Unit_Test_Defect_Log.xlsx) | 2026-12-20 · XLSX | 1 (0) | 18 defects · 18 Closed | 8,575 | `40726df7c652f8d1b561a1148a056b7f065c9b19e349e76eef9c63be9eb8415d` |
 | [`Lab4_Unit_Test_Defect_Log.xls`](../../../Lab4_Unit_Test_Defect_Log.xls) | 2026-12-20 · BIFF8 XLS | 1 (0) | 18 defects · 18 Closed | 17,920 | `d46268e0f8acdec600a75442d0ab297f6bb02e8b62fac577c314fae179bfb176` |
-| [`Lab4_System_Test_Defect_Log.xlsx`](../../../Lab4_System_Test_Defect_Log.xlsx) | 2026-12-20 · XLSX | 1 (0) | 17 defects · 1 Open, 16 Closed | 10,754 | `c4b1aad092b86e32f83ac0299e917d6bd11bbf181c03667a9aabba1751fbbe1d` |
 | [`Lab4_System_Test_Defect_Log.xls`](../../../Lab4_System_Test_Defect_Log.xls) | 2026-12-20 · BIFF8 XLS | 1 (0) | 17 defects · 1 Open, 16 Closed | 22,528 | `f8e5362b96aa8e58728aa53cd226e7ae75aacbece6eb6311044b09b89019e6e5` |
 | [`docs/testing/lab4/Unit Test Defect Log.xlsx`](Unit%20Test%20Defect%20Log.xlsx) | 2026-12-20 · XLSX | 1 (0) | 18 defects · 18 Closed | 8,575 | `40726df7c652f8d1b561a1148a056b7f065c9b19e349e76eef9c63be9eb8415d` |
 | [`docs/testing/lab4/Unit Test Defect Log.xls`](Unit%20Test%20Defect%20Log.xls) | 2026-12-20 · BIFF8 XLS | 1 (0) | 18 defects · 18 Closed | 17,920 | `d46268e0f8acdec600a75442d0ab297f6bb02e8b62fac577c314fae179bfb176` |
@@ -274,9 +272,9 @@ Paths are relative to the repository root. Each named copy in `docs/testing/lab4
 | [`docs/testing/lab4/System Test Defect Log.xls`](System%20Test%20Defect%20Log.xls) | 2026-12-20 · BIFF8 XLS | 1 (0) | 17 defects · 1 Open, 16 Closed | 22,528 | `f8e5362b96aa8e58728aa53cd226e7ae75aacbece6eb6311044b09b89019e6e5` |
 | [`docs/testing/lab4/unit-execution-evidence.json`](unit-execution-evidence.json) | 2026-12-20 · JSON | — | 1,250 pytest results summarized · 18 defects | 24,569 | `3a1085979ebcf0c2262b48aa0b557da4daac1abc3ee11a43ea914400b7e8fb6e` |
 | [`docs/testing/lab4/system-execution-evidence.json`](system-execution-evidence.json) | 2026-12-20 · JSON | — | 7 probes · 21 modules · 17 defects | 30,597 | `724e9faf6deacae16bbcbac40e97a37f196aabbf81266e2df184656842fcaf79` |
-| [`scripts/lab4/build_unit_lab4.py`](../../../scripts/lab4/build_unit_lab4.py) | Python | — | Lab 2, Lab 3 and Unit log builder | 71,301 | `3eb350aad0efb0e5c2fe55117b412eea13e3adf706e7a4a525384e95743c3344` |
-| [`scripts/lab4/build_system_lab4.py`](../../../scripts/lab4/build_system_lab4.py) | Python | — | Lab 1 and System log builder | 71,248 | `0d66c402e025fb1406de12da060e2aa1ca726a17f4c9072e3b79b6de847e8bbc` |
-| [`scripts/lab4/verify_lab4_deliverables.py`](../../../scripts/lab4/verify_lab4_deliverables.py) | Python | — | Workbook checks and secret scan | 45,909 | `c674a4d0705638e5f51265472736a1eefe7c14db16d0baf5ec972ea9ff730b42` |
+| [`scripts/lab4/build_unit_lab4.py`](../../../scripts/lab4/build_unit_lab4.py) | Python | — | Lab 2, Lab 3 and Unit log builder | 71,373 | `474c66fc06d146809bb65f1ccd0b10d45a59b30022ca1d48bb73e3889cd359c9` |
+| [`scripts/lab4/build_system_lab4.py`](../../../scripts/lab4/build_system_lab4.py) | Python | — | Lab 1 and System log builder | 71,223 | `85685a8e151718fabe7f9c362c05ab1237dff312e055a03434a0c80300404aa7` |
+| [`scripts/lab4/verify_lab4_deliverables.py`](../../../scripts/lab4/verify_lab4_deliverables.py) | Python | — | Workbook checks and secret scan | 46,369 | `5b09d0e671b25fb5bc9e6ddd750a2cde32277f0557acedb1f263bd9658805a3a` |
 
 ## Reproduction and verification
 

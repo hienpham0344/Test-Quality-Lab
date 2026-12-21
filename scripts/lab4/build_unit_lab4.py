@@ -1233,7 +1233,7 @@ def build_lab2(cases, regressions, run, cov, day, revision):
             "M",
             "870/870 Passed. +81 ca SRS v1.2, audit, redaction, backup và metric (UT-728..UT-808). "
             "Gộp UT-086/087 theo 3cd89fc. Liên kết 18 lỗi đã xác minh tại hàng 42.",
-            f"{revision}, {LOG}.xlsx",
+            f"{revision}, {LOG}.xls",
         ],
     )
     cover.row_dimensions[16].height = 110
@@ -1794,6 +1794,8 @@ def publish(root, lab2, lab3, log, evidence):
         )
         (root / DOCS).mkdir(parents=True, exist_ok=True)
         for path in stage.rglob("*"):
+            if path == stage / (LOG + ".xlsx"):
+                continue
             if path.is_file():
                 shutil.copyfile(path, root / path.relative_to(stage))
 
