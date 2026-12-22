@@ -66,7 +66,7 @@ def _seed_single_completed_run(client: E2EClient, project_id: str) -> dict[str, 
 def test_fe05_reject_ineligible_syntax_error_and_nocall_generation_runs(
     client: E2EClient, project: dict
 ) -> None:
-    """COMPLETED runs that fail syntax_valid or target_linked eligibility reject execution with 422."""
+    """Invalid syntax and missing target calls fail generation before execution."""
     project_id = project["id"]
     source, dataset = _seed_source_and_dataset(client, project_id)
 
@@ -98,17 +98,29 @@ def test_fe05_reject_ineligible_syntax_error_and_nocall_generation_runs(
         strategies=("L1", "L2"),
     )
     job, runs = client.start_generation_and_wait(project_id, snapshot["id"])
-    assert job["status"] == "COMPLETED"
+    assert job["status"] == "FAILED"
+    assert len(runs) == 2
     by_strategy = {r["strategy"]: r for r in runs}
+    for strategy, error_stage, failed_stage in (
+        ("L1", "syntax", "syntax_valid"),
+        ("L2", "target_link", "target_linked"),
+    ):
+        run = by_strategy[strategy]
+        assert run["status"] == "FAILED"
+        assert run["artifact_eligible"] is False
+        assert run["error"]["code"] == "ARTIFACT_INVALID"
+        assert run["error"]["stage"] == error_stage
+        assert run["validation_failed_stage"] == failed_stage
+        bad_run_id = run["id"]
+        artifact = client.get_run_artifacts(project_id, bad_run_id)
+        assert artifact["status"] == "FAILED"
+        assert artifact["error"]["code"] == "ARTIFACT_INVALID"
+        validation = artifact["validation"]
+        assert validation["failed_stage"] == failed_stage
+        assert validation["stages"][failed_stage] == "FAILED"
+        assert validation["reason"]
+        assert validation["eligible"] is False
 
-    syn_run = by_strategy["L1"]
-    nocall_run = by_strategy["L2"]
-    assert syn_run["status"] == "COMPLETED"
-    assert syn_run["artifact_eligible"] is False
-    assert nocall_run["status"] == "COMPLETED"
-    assert nocall_run["artifact_eligible"] is False
-
-    for bad_run_id in (syn_run["id"], nocall_run["id"]):
         resp = client.request(
             "POST",
             f"/api/v1/projects/{project_id}/executions",
@@ -289,9 +301,9 @@ def test_fe06_execution_id_mismatch_returns_404_and_foreign_evaluate_rejected(
 @pytest.mark.tier2
 @pytest.mark.fe06
 def test_fe06_distinct_failed_and_timeout_metric_states_and_invalid_reviews(
-    client: E2EClient, project: dict
+    client: E2EClient, project: dict, runner_fault
 ) -> None:
-    """FAILED coverage and TIMEOUT mutation states stay distinct with numeric_value=None; bad reviews return 422."""
+    """Preserve zero, N/A and distinct runner faults. Reject spoofing and invalid reviews."""
     project_id = project["id"]
     run = _seed_single_completed_run(client, project_id)
 
@@ -312,6 +324,37 @@ def test_fe06_distinct_failed_and_timeout_metric_states_and_invalid_reviews(
     assert by_metric["line_coverage"]["numeric_value"] is None
     assert by_metric["mutation_score"]["state"] == "N/A"
     assert by_metric["mutation_score"]["numeric_value"] is None
+    assert by_metric["line_coverage"]["reason"] == "Untrusted execution is disabled by sandbox security policy"
+    unreviewed = by_metric["assertion_quality"]
+    assert unreviewed["state"] == "N/A"
+    assert unreviewed["numeric_value"] is None
+    assert unreviewed["reason"] == "Assertions have not been human-reviewed yet"
+
+    assertions = eval_out["assertion_details"]["assertions"]
+    assert assertions
+    client.upsert_assertion_reviews(
+        project_id,
+        run["id"],
+        [{"assertion_id": item["id"], "rubric_label": "TRIVIAL"} for item in assertions],
+    )
+    reviewed = client.evaluate_run(project_id, run["id"])
+    zero = next(m for m in reviewed["metric_records"] if m["metric_name"] == "assertion_quality")
+    assert zero["state"] == "MEASURED"
+    assert zero["numeric_value"] == 0.0
+    assert zero["numerator"] == 0 and zero["denominator"] == len(assertions)
+    assert zero["reason"] is None
+
+    for status, reason in (
+        ("FAILED", "Runner exited without structured results"),
+        ("TIMEOUT", "Suite exceeded 60 seconds"),
+    ):
+        execution_id = runner_fault(run["id"], status)
+        scoped = client.evaluate_run(project_id, run["id"], execution_id=execution_id)
+        duration = next(m for m in scoped["metric_records"] if m["metric_name"] == "execution_duration")
+        assert duration["execution_id"] == execution_id
+        assert duration["state"] == status
+        assert duration["numeric_value"] is None
+        assert duration["reason"] == reason
 
     for bad_payload in (
         {"reviews": [{"assertion_id": "does-not-exist", "rubric_label": "EFFECTIVE"}]},

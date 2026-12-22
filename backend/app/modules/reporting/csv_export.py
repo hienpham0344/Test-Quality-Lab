@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.exceptions import AppError, ErrorCode
-from app.core.logging import redact_secrets
+from app.core.logging import redact_value
 
 DANGEROUS_STRIPPED_PREFIXES: tuple[str, ...] = ("=", "+", "-", "@")
 DANGEROUS_RAW_PREFIXES: tuple[str, ...] = ("\t", "\r")
@@ -50,7 +50,7 @@ def sanitize_csv_cell(
         normalized = 0.0 if value == 0.0 else value
         return str(normalized)
 
-    cleaned = redact_secrets(str(value), extra_secrets=extra_secrets)
+    cleaned = str(redact_value(value, extra_secrets))
     if cleaned.startswith(DANGEROUS_RAW_PREFIXES) or cleaned.lstrip().startswith(
         DANGEROUS_STRIPPED_PREFIXES
     ):

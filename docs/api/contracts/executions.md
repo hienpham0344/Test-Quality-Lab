@@ -24,8 +24,10 @@ Untrusted Python execution remains **DISABLED** pending sandbox security sign-of
 | `CANCELLED` | No (terminal) | Cancelled by owner before completion |
 | `COMPLETED` | No (terminal) | Runner finished cleanly (pytest exit `0` or `1`); individual test cases may be `PASSED` or `FAILED` |
 | `FAILED` | No (terminal) | Runner error (`RUNNER_ERROR`), `NO_TESTS_COLLECTED` (exit `5`), `WORKSPACE_ERROR`, or `BROKER_ENQUEUE_FAILED` |
-| `TIMEOUT` | No (terminal) | Exceeded `60 s` timeout or `1 GiB` OOM limit (`RUNNER_TIMEOUT`) |
+| `TIMEOUT` | No (terminal) | Exceeded the `60 s` time limit. See the distinct resource diagnostics below. |
 | `BLOCKED` | No (terminal) | Sandbox disabled pending security review (`SANDBOX_DISABLED`); zero code executed |
+
+SRS §3.15 groups time and memory limits under `RUNNER_TIMEOUT`. `NFR-SEC-002` requires stopping on either limit and preserving the specific cause. A timeout records `TIMEOUT`. An out-of-memory (OOM) event at the 1 GiB limit must identify memory exhaustion in the error details, even when the runner uses the shared code and terminal status. Neither event counts as a pass or a killed mutant. With `SANDBOX_DISABLED`, the launcher blocks execution before these limits can be reached.
 
 If a worker loses contact mid-run, `execution.recover_stale` (every 5 minutes) cleans up any container/workspace after `60 s + 5 min` and transitions the run to `FAILED` (`RUNNER_ERROR`) or `CANCELLED` (when a cancel was pending) — never replaying untrusted code and never marking `COMPLETED`.
 

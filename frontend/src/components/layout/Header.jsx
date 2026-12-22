@@ -24,10 +24,12 @@ export default function Header({ signedIn, signingOut, onSignOut }) {
             {APP_CONFIG.name}
           </span>
         </Link>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3">
           {signedIn ? (
             <>
               <Badge variant="success">Signed in</Badge>
+              <Link to="/workspace" className="inline-flex min-h-11 items-center text-sm text-indigo-300 hover:underline">Workspace</Link>
+              <Link to="/workspace#workspace-account" className="inline-flex min-h-11 items-center text-sm text-indigo-300 hover:underline">Account</Link>
               <Link to="/projects" className="inline-flex min-h-11 items-center text-sm font-medium text-indigo-300 hover:underline focus-visible:outline-2 focus-visible:outline-indigo-300">Projects</Link>
               <button type="button" onClick={onSignOut} disabled={signingOut}
                 className="min-h-11 cursor-pointer rounded-lg border border-slate-600 px-3 text-sm hover:bg-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-300 disabled:opacity-60">

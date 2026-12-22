@@ -7,6 +7,16 @@ import {
 } from '../helpers/e2e_client.mjs';
 
 test.describe('Infrastructure Smoke @infra', () => {
+  test('shows the LLM Test Quality Lab landing page @infra', async ({ page }) => {
+    await page.goto('/');
+    await expect(page).toHaveTitle(/LLM Test Quality Lab/);
+    await expect(page.getByRole('link', { name: 'LLM Test Quality Lab' })).toBeVisible();
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'Build trustworthy Python test evaluations.' }),
+    ).toBeVisible();
+    await expect(page.getByText('Planned · not implemented', { exact: false })).toHaveCount(0);
+  });
+
   test('registers via Mailpit, seeds a project, and signs in through live /login to /workspace @infra', async ({
     page,
   }) => {

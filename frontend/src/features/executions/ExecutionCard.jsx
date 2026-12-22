@@ -4,15 +4,15 @@ import { ExecutionMetricBadge } from './ExecutionMetricBadge'
 import { explainExecutionError, isCancellable } from './execution-status'
 import { formatDate } from '../../lib/format-date'
 
-export function ExecutionCard({ execution, onCancelClick, onInspectClick }) {
-  const cancellable = isCancellable(execution.status)
+export function ExecutionCard({ execution, generationOrdinal, onCancelClick, onInspectClick }) {
+  const cancellable = execution.can_cancel !== false && isCancellable(execution.status)
   const isRunning = execution.status === 'RUNNING'
   const isCancelled = execution.status === 'CANCELLED'
   const isBlocked = execution.status === 'BLOCKED'
 
-  const total = execution.total_cases || 0
-  const completed = execution.completed_cases || 0
-  const progressPercent = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0
+  const total = execution.total_cases
+  const completed = execution.completed_cases
+  const progressPercent = total > 0 && Number.isInteger(completed) ? Math.min(100, Math.round((completed / total) * 100)) : null
 
   return (
     <div
@@ -30,6 +30,9 @@ export function ExecutionCard({ execution, onCancelClick, onInspectClick }) {
             <ExecutionStatusBadge status={execution.status} />
           </div>
           <div className="flex items-center gap-3 text-xs text-zinc-400">
+            {execution.ordinal != null && <span>Ordinal {execution.ordinal}</span>}
+            {execution.ordinal == null && generationOrdinal != null && <span>Generation ordinal {generationOrdinal}</span>}
+            {execution.status === 'QUEUED' && <span>Queue position {execution.queue_position ?? 'N/A'}</span>}
             {execution.dataset_name && (
               <span>Dataset: <span className="text-zinc-200">{execution.dataset_name}</span></span>
             )}
@@ -71,7 +74,7 @@ export function ExecutionCard({ execution, onCancelClick, onInspectClick }) {
       </div>
 
       {/* Running Progress Bar */}
-      {isRunning && (
+      {isRunning && progressPercent != null && (
         <div className="space-y-1.5 rounded-lg border border-sky-900/60 bg-sky-950/30 p-3 tabular-nums">
           <div className="flex justify-between items-center text-xs">
             <span className="text-sky-200 font-medium">Executing test cases…</span>
@@ -108,7 +111,7 @@ export function ExecutionCard({ execution, onCancelClick, onInspectClick }) {
       {!isBlocked && <RunErrorNotice execution={execution} />}
 
       {/* Metrics Row */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-carbon-700 tabular-nums">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4 pt-3 border-t border-carbon-700 tabular-nums">
         <ExecutionMetricBadge
           label="Coverage"
           value={execution.metrics?.coverage}
@@ -120,16 +123,26 @@ export function ExecutionCard({ execution, onCancelClick, onInspectClick }) {
           isRate={true}
         />
         <ExecutionMetricBadge
+          label="Structural Validity"
+          value={execution.metrics?.structural_validity}
+          isRate={true}
+        />
+        <ExecutionMetricBadge
           label="Syntax Validity"
           value={execution.metrics?.syntax_validity ?? execution.metrics?.validity}
+          isRate={true}
+        />
+        <ExecutionMetricBadge
+          label="Assertion Quality"
+          value={execution.metrics?.assertion_quality ?? execution.metrics?.assertion_score}
           isRate={true}
         />
         <div className="flex flex-col gap-1">
           <span className="text-xs text-zinc-400">Passed / Failed</span>
           <div className="flex items-center gap-1.5 text-xs font-mono pt-0.5 tabular-nums">
-            <span className="text-emerald-400 font-semibold">{execution.passed_cases || 0} passed</span>
+            <span className="text-emerald-400 font-semibold">{execution.passed_cases ?? 'N/A'} passed</span>
             <span className="text-zinc-500">/</span>
-            <span className="text-red-400">{execution.failed_cases || 0} failed</span>
+            <span className="text-red-400">{execution.failed_cases ?? 'N/A'} failed</span>
           </div>
         </div>
       </div>
@@ -137,7 +150,7 @@ export function ExecutionCard({ execution, onCancelClick, onInspectClick }) {
   )
 }
 
-/** Plain-English explanation for a BLOCKED run (SANDBOX_DISABLED): nothing ran, metrics are N/A. */
+/** A BLOCKED run can have static evaluation results, but no runtime measurements. */
 export function BlockedRunNotice({ execution }) {
   const code = execution.error?.code
   return (

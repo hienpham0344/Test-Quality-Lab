@@ -22,7 +22,7 @@ from app.core.srs_contracts import DispatchState, PromptOrigin, SourceOrigin
 from app.infrastructure.llm import GenerationParameters, ProviderId
 from app.modules.ai_config.schemas import ProviderCredentialInput
 from app.modules.ai_config.service import AIConfigService
-from app.modules.audit.backup import BackupService
+from app.modules.audit.backup import BackupService, _safe_csv
 from app.modules.audit.cleanup import ArtifactCleanupWorker
 from app.modules.audit.integrity import IntegrityService
 from app.modules.audit.models import ArtifactCleanupOutbox, ArtifactCleanupStatus, AuditEvent
@@ -40,6 +40,7 @@ from app.modules.experiments.schemas import (
 )
 from app.modules.experiments.service import ExperimentService
 from app.modules.generation.models import GenerationAttempt, GenerationJob, GenerationRun
+from app.modules.generation.service import GenerationExecutionService
 from app.modules.projects.service import ProjectService
 from app.modules.prompts.models import PromptStatus, PromptTemplate, PromptVersion, StrategyCode
 from app.modules.prompts.renderer import compute_template_sha256, extract_template_variables
@@ -91,7 +92,8 @@ def _seed_full_project(db: Session, owner_id: uuid.UUID, artifact_dir: Path) -> 
     src_ver = src_svc.create(
         owner_id,
         project.id,
-        b"def clamp(x: int, lo: int, hi: int) -> int:\n    return max(lo, min(x, hi))\n",
+        b"def clamp(x: int, lo: int, hi: int) -> int:\n    return max(lo, min(x, hi))\n"
+        b"def by_length(xs):\n    return sorted(xs, key=len)\n",
     )
     assert src_ver is not None
 
@@ -126,7 +128,7 @@ def _seed_full_project(db: Session, owner_id: uuid.UUID, artifact_dir: Path) -> 
     assert tpl is not None
     now = utcnow()
     sys_tpl = "Test template note (non-official TBD-04 example)."
-    usr_tpl = "Write unit tests for {function_name}:\n{function_code}"
+    usr_tpl = "Write unit tests for {function_name}:\n{function_code}\nCases: {csv_cases}"
     pv = PromptVersion(
         id=uuid.uuid4(),
         template_id=tpl.id,
@@ -350,6 +352,49 @@ class TestIntegrityService:
 
 
 class TestBackupService:
+    @pytest.mark.parametrize("field", [
+        "access_token", "refresh_token", "auth_token", "id_token", "api_key", "secret",
+        "password", "authorization", "credential", "private_key", "client_secret", "bearer",
+    ])
+    def test_omit_original_csv_with_sensitive_unmapped_header(self, field):
+        assert _safe_csv(f'function_name;"{field}"\nf;synthetic\n'.encode()) is None
+        assert _safe_csv(b"function_name,task_id\nf,42\n") == "function_name,task_id\nf,42\n"
+
+    def test_unmapped_token_is_absent_from_export(self, db, auth, tmp_path):
+        owner = auth.register_verified("unmapped@example.com").id
+        project = ProjectService(db).create(owner, "CSV backup", None)
+        raw = b"function_name,access_token\nf,synthetic-private-value\n"
+        DatasetService(db).import_csv(owner, project.id, raw, {"function_name": "function_name"})
+        bundle = BackupService(db).export_project_backup(owner, project.id, str(tmp_path))
+        assert "synthetic-private-value" not in json.dumps(bundle)
+        assert bundle["datasets"][0]["original_csv"] is None
+        assert bundle["datasets"][0]["original_sha256"] == hashlib.sha256(raw).hexdigest()
+
+    def test_restore_keeps_python_key_argument_and_frozen_csv_prompt(self, db, auth, tmp_path):
+        owner = auth.register_verified("csv-prompt@example.com").id
+        seeded = _seed_full_project(db, owner, tmp_path)
+        project_id = seeded["project"].id
+        original = seeded["snapshot"]
+        worker = GenerationExecutionService(db)
+        backup = BackupService(db)
+
+        def plan_for(snap):
+            return db.scalar(select(ExperimentSnapshotRun).where(ExperimentSnapshotRun.snapshot_id == snap.id))
+
+        plan = plan_for(original)
+        expected = worker._render_frozen_prompt(original, plan)
+        assert str(original.dataset_id) in expected[1]
+        for _ in range(2):
+            bundle = backup.export_project_backup(owner, project_id, str(tmp_path))
+            assert "sorted(xs, key=len)" in bundle["sources"][0]["versions"][0]["code"]
+            project_id = backup.restore_project_backup(owner, bundle).project_id
+            snap = db.scalar(select(ExperimentSnapshot).where(ExperimentSnapshot.project_id == project_id))
+            assert snap.dataset_id != original.dataset_id
+            assert snap.frozen_rows == original.frozen_rows
+            assert snap.frozen_code == original.frozen_code
+            assert plan_for(snap).rendered_prompt_sha256 == plan.rendered_prompt_sha256
+            assert worker._render_frozen_prompt(snap, plan_for(snap)) == expected
+
     def test_export_omits_credentials_redacts_secrets_and_verifies_restore_hashes(
         self, db: Session, auth: Any, tmp_path: Path
     ) -> None:

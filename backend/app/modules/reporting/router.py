@@ -85,6 +85,7 @@ def get_project_report_results(
     )
 
 
+@router.get("/exports/results.csv", include_in_schema=False)
 @router.get("/exports/runs.csv")
 def export_project_runs_csv(
     project_id: uuid.UUID,
@@ -161,11 +162,12 @@ def delete_project_run_result(
 def get_project_progress(
     project_id: uuid.UUID,
     snapshot_id: uuid.UUID | None = Query(default=None),
+    experiment_id: uuid.UUID | None = Query(default=None),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> ProgressOutput:
     """FR-RPT-001 (#60): run counts per status and the position of every run."""
-    return ReportHistoryService(db).progress(user.id, project_id, snapshot_id)
+    return ReportHistoryService(db).progress(user.id, project_id, snapshot_id, experiment_id)
 
 
 @router.get("/history", response_model=list[HistoryItemOutput])

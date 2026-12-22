@@ -21,10 +21,17 @@ export function StrategyComparisonCharts({ group }) {
       </p>
     )
   }
+  if (group.comparableMetrics?.length === 0) {
+    return (
+      <p data-testid="strategy-chart-withheld" className="rounded-lg border border-dashed border-carbon-600 bg-carbon-900 p-3 text-xs text-zinc-400">
+        Select at least two strategies with valid samples for the same metric to compare them.
+      </p>
+    )
+  }
 
   return (
     <div data-testid="strategy-comparison-charts" className="grid gap-4 sm:grid-cols-2">
-      {groupMetrics(group).map((metric) => {
+      {(group.comparableMetrics ?? groupMetrics(group)).map((metric) => {
         const cells = group.strategies.map((row) => findStrategyMetricCell(row, metric))
         const sampleCell = cells.find(Boolean)
         const isDuration = isDurationMetric(metric, sampleCell?.unit)
@@ -65,7 +72,7 @@ export function StrategyComparisonCharts({ group }) {
                       <span className="h-2.5 rounded border border-dashed border-carbon-600" aria-hidden="true" />
                     )}
                     <span data-testid={`chart-value-${metric}-${row.strategy}`} data-kind={shown.kind} className="font-mono text-zinc-200 tabular-nums">
-                      {shown.text} <span className="text-zinc-500">n={cell?.valid_samples ?? 0}</span>
+                      {shown.text} <span className="text-zinc-500">n={cell?.valid_samples ?? 'N/A'}</span>
                     </span>
                   </li>
                 )

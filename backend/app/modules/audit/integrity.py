@@ -183,7 +183,13 @@ def verify_project_integrity(
                 dv.selected_rows,
                 _optional_uuid(dv.reference_source_id),
                 dv.reference_revision,
+                original_sha256=dv.original_sha256, mapping=dv.mapping,
             )
+            # Older versions predate binding the raw digest and mapping to the revision.
+            if actual_ds_sha != dv.sha256 and dv.original_sha256 is not None:
+                actual_ds_sha = compute_dataset_sha256(
+                    dv.input_rows, dv.selected_rows, dv.reference_source_id, dv.reference_revision
+                )
             if actual_ds_sha != dv.sha256:
                 violations.append(
                     {

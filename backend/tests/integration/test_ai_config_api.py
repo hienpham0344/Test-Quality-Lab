@@ -10,8 +10,9 @@ from sqlalchemy.pool import StaticPool
 from app.core.security import CredentialVault
 from app.infrastructure.database.base import Base
 from app.infrastructure.database.session import get_db
+from app.infrastructure.llm import ProviderId, ProviderModelOption, ProviderRegistry
 from app.main import app
-from app.modules.ai_config.dependencies import get_vault
+from app.modules.ai_config.dependencies import get_provider_registry, get_vault
 from app.modules.ai_config.models import ProviderCredential
 from app.modules.ai_config.service import AIConfigService
 from app.modules.audit.models import AuditEvent
@@ -62,6 +63,19 @@ def test_provider_catalog_lists_supported_adapters(harness) -> None:
     assert res.status_code == 200
     ids = [item["id"] for item in res.json()]
     assert ids == ["groq", "gemini", "openrouter"]
+
+
+def test_save_rejects_numeric_default_model(harness) -> None:
+    client, _, project_id, *_ = harness
+    base = f"/api/v1/projects/{project_id}/ai-configs"
+    response = client.put(
+        f"{base}/groq",
+        json={"api_key": uuid.uuid4().hex, "default_model": "2"},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "INPUT_INVALID"
+    assert "model" in response.json()["detail"]["fields"]
+    assert client.get(base).json() == []
 
 
 def test_save_list_rotate_and_delete_encrypted_credential(harness) -> None:
@@ -154,3 +168,98 @@ def test_replacement_preserves_id_and_created_at_and_rejects_bad_headers(harness
     rejected = client.put(endpoint, json={"api_key":invalid,"default_model":"test-c"})
     assert rejected.status_code == 422 and invalid[:32] not in rejected.text
     assert client.get(f"/api/v1/projects/{project_id}/ai-configs").json() == [new]
+
+
+def test_foreign_project_is_rejected_before_vault_initialization(harness):
+    client, _, project_id, _, other_id, state = harness
+    state["user_id"] = other_id
+    app.dependency_overrides[get_vault] = lambda: pytest.fail("Vault initialized for non-owner")
+    base = f"/api/v1/projects/{project_id}/ai-configs"
+    for response in (
+        client.get(base),
+        client.put(f"{base}/groq", json={}),
+        client.post(f"{base}/groq/rotate-encryption"),
+        client.get(f"{base}/groq/models"),
+        client.post(f"{base}/groq/models", json={}),
+    ):
+        assert response.status_code == 404
+        assert response.json()["detail"]["code"] == "NOT_FOUND"
+
+
+class _StubModelAdapter:
+    def __init__(self, provider_id: ProviderId, models: list[ProviderModelOption]) -> None:
+        self._provider_id = provider_id
+        self._models = models
+        self.received_keys: list[str | None] = []
+
+    @property
+    def provider_id(self) -> ProviderId:
+        return self._provider_id
+
+    def generate(self, request, api_key):
+        raise AssertionError("generate should not be called")
+
+    def list_models(self, api_key=None, *, timeout_seconds: float = 10.0):
+        self.received_keys.append(api_key.get_secret_value() if api_key is not None else None)
+        return self._models
+
+
+def test_list_models_supports_saved_key_provided_key_and_public_openrouter(harness) -> None:
+    client, _, project_id, _, other_id, state = harness
+    groq_stub = _StubModelAdapter(
+        ProviderId.GROQ,
+        [ProviderModelOption(id="llama-3.3-70b-versatile", label="Llama 3.3 70B", context_length=131072)],
+    )
+    openrouter_stub = _StubModelAdapter(
+        ProviderId.OPENROUTER,
+        [ProviderModelOption(id="openai/gpt-4o-mini", label="GPT-4o mini", context_length=128000)],
+    )
+    gemini_stub = _StubModelAdapter(
+        ProviderId.GEMINI,
+        [ProviderModelOption(id="gemini-2.5-flash", label="Gemini 2.5 Flash", context_length=1048576)],
+    )
+    stub_registry = ProviderRegistry(
+        {
+            ProviderId.GROQ: groq_stub,
+            ProviderId.OPENROUTER: openrouter_stub,
+            ProviderId.GEMINI: gemini_stub,
+        }
+    )
+    app.dependency_overrides[get_provider_registry] = lambda: stub_registry
+    base = f"/api/v1/projects/{project_id}/ai-configs"
+
+    # Without saved key: Groq returns 409, OpenRouter returns public models.
+    missing = client.get(f"{base}/groq/models")
+    assert missing.status_code == 409
+    assert missing.json()["detail"]["code"] == "CREDENTIAL_MISSING"
+
+    public_res = client.get(f"{base}/openrouter/models")
+    assert public_res.status_code == 200
+    assert public_res.json()["source"] == "public"
+    assert public_res.json()["models"][0]["id"] == "openai/gpt-4o-mini"
+    assert openrouter_stub.received_keys == [None]
+
+    # Unsaved provided key via POST works without persisting credential.
+    unsaved_key = "gsk_unsaved_key_" + uuid.uuid4().hex
+    provided = client.post(f"{base}/groq/models", json={"api_key": unsaved_key})
+    assert provided.status_code == 200
+    assert provided.json()["source"] == "provided_key"
+    assert provided.json()["models"][0]["id"] == "llama-3.3-70b-versatile"
+    assert unsaved_key not in provided.text
+    assert groq_stub.received_keys == [unsaved_key]
+    assert client.get(base).json() == []
+
+    # Saved key via GET works after PUT.
+    saved_key = "gsk_saved_key_" + uuid.uuid4().hex
+    put_res = client.put(f"{base}/groq", json={"api_key": saved_key, "default_model": "llama-3.3-70b-versatile"})
+    assert put_res.status_code == 200
+    saved_res = client.get(f"{base}/groq/models")
+    assert saved_res.status_code == 200
+    assert saved_res.json()["source"] == "saved_key"
+    assert saved_key not in saved_res.text
+    assert groq_stub.received_keys[-1] == saved_key
+
+    # Other user gets 404.
+    state["user_id"] = other_id
+    assert client.get(f"{base}/groq/models").status_code == 404
+    assert client.post(f"{base}/groq/models", json={"api_key": unsaved_key}).status_code == 404

@@ -19,7 +19,7 @@ from app.core.clock import utcnow
 from app.core.exceptions import AppError, ErrorCode
 from app.modules.generation.models import ACTIVE_JOB_STATUSES, GenerationRunStatus
 from app.modules.projects.repository import ProjectRepository
-from app.modules.reporting.repository import ReportingRepository
+from app.modules.reporting.repository import ACTIVE_FILTER_STATUSES, ReportingRepository
 
 STALE_AFTER = timedelta(minutes=10)
 HISTORY_LIMIT_MAX = 200
@@ -27,7 +27,6 @@ STRATEGIES = ("L1", "L2", "L3", "L4", "L5")
 RUN_STATUSES = tuple(
     dict.fromkeys([*(status.value for status in GenerationRunStatus), "PENDING"])
 )
-ACTIVE_FILTER_STATUSES = frozenset({"QUEUED", "PENDING", "RUNNING", "CANCELLING"})
 
 
 class ProgressRunOutput(BaseModel):
@@ -171,7 +170,7 @@ class RunFilter:
         if self.end is not None and run.created_at > self.end:
             return False
         if self.search is not None:
-            haystack = " ".join(
+            haystack = (
                 str(part)
                 for part in (
                     getattr(run, "id", None),
@@ -185,8 +184,8 @@ class RunFilter:
                     run.strategy,
                 )
                 if part
-            ).lower()
-            if self.search not in haystack:
+            )
+            if not any(self.search in part.lower() for part in haystack):
                 return False
         return True
 
@@ -257,11 +256,16 @@ class ReportHistoryService:
             raise AppError(ErrorCode.NOT_FOUND, "Project not found")
 
     def progress(
-        self, owner_id: uuid.UUID, project_id: uuid.UUID, snapshot_id: uuid.UUID | None
+        self, owner_id: uuid.UUID, project_id: uuid.UUID, snapshot_id: uuid.UUID | None,
+        experiment_id: uuid.UUID | None = None,
     ) -> ProgressOutput:
         """FR-RPT-001: counts per status, position of every run, and an explained mismatch."""
         self._require_project(owner_id, project_id)
-        snap, runs, jobs, sizes = self.repo.load_progress_records(project_id, snapshot_id)
+        if experiment_id is not None and not self.repo.experiment_exists(project_id, experiment_id):
+            raise AppError(ErrorCode.NOT_FOUND, "Experiment not found")
+        snap, runs, jobs, sizes = self.repo.load_progress_records(
+            project_id, snapshot_id, experiment_id
+        )
         if snapshot_id is not None and snap is None:
             raise AppError(ErrorCode.NOT_FOUND, "Snapshot not found")
 
@@ -329,16 +333,7 @@ class ReportHistoryService:
 
         rows, total = self.repo.query_history_page(
             project_id,
-            experiment_id=n.experiment_id,
-            snapshot_id=n.snapshot_id,
-            status=n.status,
-            strategy=n.strategy,
-            provider=n.provider,
-            model=n.model,
-            function_name=n.function_name,
-            start=n.start,
-            end=n.end,
-            search=n.search,
+            n,
             limit=filters.limit,
             offset=filters.offset,
         )

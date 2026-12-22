@@ -19,13 +19,15 @@ from sqlalchemy.orm import Session
 from app.core.clock import utcnow
 from app.core.config import get_settings
 from app.core.exceptions import AppError, ErrorCode
-from app.core.logging import redact_secrets
+from app.core.logging import SENSITIVE_FIELD, redact_secrets, redact_value
 from app.core.srs_contracts import (
+    CSV_MAX_REQUEST_BYTES,
     PYTHON_SOURCE_MAX_BYTES,
     DispatchState,
     PromptOrigin,
     SourceOrigin,
 )
+from app.modules.audit.backup_links import prepare_restore
 from app.modules.audit.integrity import _collect_project_artifact_refs
 from app.modules.audit.service import AuditAction, AuditService
 from app.modules.datasets.models import Dataset, DatasetVersion
@@ -136,14 +138,18 @@ def _parse_required_uuid(raw: Any, *, field_name: str) -> uuid.UUID:
     return parsed
 
 
+def _safe_csv(raw: bytes | None) -> str | None:
+    if raw is None:
+        return None
+    text = raw.decode("utf-8")
+    # A redacted copy cannot be represented as the original bytes. Retain only its digest.
+    if SENSITIVE_FIELD.search(text.split("\n", 1)[0]) or redact_secrets(text) != text:
+        return None
+    return text
+
+
 def _scrub_value(value: Any) -> Any:
-    if isinstance(value, str):
-        return redact_secrets(value)
-    if isinstance(value, list):
-        return [_scrub_value(item) for item in value]
-    if isinstance(value, dict):
-        return {str(k): _scrub_value(v) for k, v in value.items()}
-    return value
+    return redact_value(value)
 
 
 def _scrub_frozen_models(models: Any) -> list[dict[str, Any]]:
@@ -386,6 +392,7 @@ def export_project_backup(
                 dv.selected_rows,
                 dv.reference_source_id,
                 dv.reference_revision,
+                original_sha256=ds.original_sha256, mapping=_scrub_value(dv.mapping),
             )
             exported_ds_sha_by_rev[(ds.id, dv.revision)] = ds_sha
             dver_list.append(
@@ -410,6 +417,7 @@ def export_project_backup(
             {
                 "id": str(ds.id),
                 "original_sha256": ds.original_sha256,
+                "original_csv": _safe_csv(ds.original_csv),
                 "current_revision": ds.current_revision,
                 "created_at": ds.created_at.isoformat() + "Z",
                 "updated_at": ds.updated_at.isoformat() + "Z",
@@ -613,6 +621,9 @@ def export_project_backup(
         snap_sha = compute_snapshot_hash(
             transient_snap, transient_runs, version=SNAPSHOT_HASH_VERSION
         )
+        # A re-export after restore has a new relational ID but the original prompt inputs.
+        dataset_id = _uuid_or_none(snap.dataset_id)
+        frozen_id = clean_rows[0].get("dataset_id", dataset_id) if clean_rows else dataset_id
         snapshots_out.append(
             {
                 "id": str(snap.id),
@@ -624,7 +635,8 @@ def export_project_backup(
                 "source_sha256": clean_src_sha,
                 "frozen_code": snap_clean_code,
                 "frozen_functions": clean_fns,
-                "dataset_id": _uuid_or_none(snap.dataset_id),
+                "dataset_id": dataset_id,
+                **({"frozen_dataset_id": frozen_id} if frozen_id != dataset_id else {}),
                 "dataset_revision": snap.dataset_revision,
                 "dataset_sha256": clean_ds_sha,
                 "frozen_rows": clean_rows,
@@ -764,7 +776,12 @@ def export_project_backup(
                 "source_sha256": ex.source_sha256,
                 "dataset_id": _uuid_or_none(ex.dataset_id),
                 "dataset_revision": ex.dataset_revision,
-                "dataset_sha256": ex.dataset_sha256,
+                "dataset_sha256": (
+                    exported_ds_sha_by_rev[(ex.dataset_id, ex.dataset_revision)]
+                    if ex.dataset_id is not None and ex.dataset_revision is not None
+                    and (ex.dataset_id, ex.dataset_revision) in exported_ds_sha_by_rev
+                    else ex.dataset_sha256
+                ),
                 "artifact_sha256": ex.artifact_sha256,
                 "status": ex.status,
                 "total_cases": ex.total_cases,
@@ -997,6 +1014,15 @@ def _verify_bundle_integrity(bundle: dict[str, Any]) -> None:
                 "Invalid Dataset original_sha256 in backup bundle",
                 {"datasets": "original_sha256 must be 64-char hex or null"},
             )
+        raw_csv = ds.get("original_csv")
+        if raw_csv is not None:
+            if not isinstance(raw_csv, str):
+                raise AppError(ErrorCode.INPUT_INVALID, "Invalid original CSV")
+            raw_bytes = raw_csv.encode()
+            if (not 0 < len(raw_bytes) <= CSV_MAX_REQUEST_BYTES
+                    or hashlib.sha256(raw_bytes).hexdigest() != orig_sha
+                    or _safe_csv(raw_bytes) is None):
+                raise AppError(ErrorCode.INPUT_INVALID, "Invalid CSV digest, size or content")
         for ver in ds.get("versions", []):
             ref_src_uuid = _parse_optional_uuid(
                 ver.get("reference_source_id"),
@@ -1040,13 +1066,23 @@ def _verify_bundle_integrity(bundle: dict[str, Any]) -> None:
                 )
             input_rows = ver.get("input_rows", [])
             rows = ver.get("rows", [])
-            _validate_embedded_python_rows(input_rows, field_name="datasets.versions.input_rows")
-            _validate_embedded_python_rows(rows, field_name="datasets.versions.rows")
+            if not isinstance(rows, list) or not isinstance(input_rows, list):
+                raise AppError(ErrorCode.INPUT_INVALID, "Invalid dataset rows")
+            valid = {row["row_number"] for row in rows if row.get("status") == "valid"}
+            if not set(ver.get("selected_rows", [])) <= valid:
+                raise AppError(ErrorCode.INPUT_INVALID, "Excluded dataset row selected")
+            # Excluded inputs are inert diagnostic data and can contain invalid Python.
+            for entries in (input_rows, rows):
+                _validate_embedded_python_rows(
+                    [row for row in entries if row["row_number"] in valid],
+                    field_name="datasets.versions.rows",
+                )
             actual_ds_sha = compute_dataset_sha256(
                 input_rows,
                 ver.get("selected_rows", []),
                 ref_src_uuid,
                 ref_rev,
+                original_sha256=orig_sha if "original_csv" in ds else None, mapping=mapping,
             )
             if not hmac.compare_digest(actual_ds_sha, str(ver.get("sha256", ""))):
                 raise AppError(
@@ -1608,9 +1644,14 @@ def restore_project_backup(
     bundle: dict[str, Any],
 ) -> BackupRestoreOutput:
     """Verify bundle_sha256 & all inner entity SHA-256s, then restore into a new owned project."""
-    _verify_bundle_integrity(bundle)
-
     now = utcnow()
+    try:
+        _verify_bundle_integrity(bundle)
+        bundle = copy.deepcopy(bundle)
+        ids = prepare_restore(bundle, now.isoformat() + "Z")
+    except (ValueError, TypeError, AttributeError, KeyError, OverflowError, RecursionError) as exc:
+        raise AppError(ErrorCode.INPUT_INVALID, "Malformed backup bundle") from exc
+
     proj_data = bundle["project"]
     raw_name = redact_secrets(str(proj_data.get("name") or "")).strip()
     if not raw_name or len(raw_name) > 120:
@@ -1622,7 +1663,7 @@ def restore_project_backup(
     raw_desc = proj_data.get("description")
     clean_desc = redact_secrets(str(raw_desc)) if raw_desc is not None else None
 
-    new_project_id = uuid.uuid4()
+    new_project_id = ids[proj_data["id"]]
     new_project = Project(
         id=new_project_id,
         owner_id=owner_id,
@@ -1667,7 +1708,7 @@ def restore_project_backup(
     source_id_map: dict[str, uuid.UUID] = {}
     for src_data in bundle.get("sources", []):
         old_src_id = str(_parse_required_uuid(src_data["id"], field_name="sources.id"))
-        new_src_id = uuid.uuid4()
+        new_src_id = ids[old_src_id]
         source_id_map[old_src_id] = new_src_id
         db.add(
             Source(
@@ -1684,7 +1725,7 @@ def restore_project_backup(
             encoded = code.encode("utf-8")
             db.add(
                 SourceVersion(
-                    id=uuid.uuid4(),
+                    id=ids[sv_data["id"]],
                     source_id=new_src_id,
                     revision=int(sv_data["revision"]),
                     origin=str(sv_data.get("origin") or SourceOrigin.UNKNOWN.value),
@@ -1700,7 +1741,7 @@ def restore_project_backup(
     dataset_rev_sha_map: dict[tuple[str, int], str] = {}
     for ds_data in bundle.get("datasets", []):
         old_ds_id = str(_parse_required_uuid(ds_data["id"], field_name="datasets.id"))
-        new_ds_id = uuid.uuid4()
+        new_ds_id = ids[old_ds_id]
         dataset_id_map[old_ds_id] = new_ds_id
         orig_sha = ds_data.get("original_sha256")
         db.add(
@@ -1708,6 +1749,9 @@ def restore_project_backup(
                 id=new_ds_id,
                 project_id=new_project_id,
                 original_sha256=str(orig_sha).lower() if orig_sha is not None else None,
+                original_csv=(
+                    ds_data["original_csv"].encode() if ds_data.get("original_csv") else None
+                ),
                 current_revision=int(ds_data["current_revision"]),
                 created_at=_parse_iso_dt(ds_data.get("created_at"), fallback=now),
                 updated_at=_parse_iso_dt(ds_data.get("updated_at"), fallback=now),
@@ -1725,11 +1769,14 @@ def restore_project_backup(
             clean_rows, _ = _refresh_row_python_digests(_scrub_value(dv_data["rows"]))
             selected = list(dv_data["selected_rows"])
             ref_rev = int(dv_data["reference_revision"]) if mapped_ref is not None else None
-            new_ds_sha = compute_dataset_sha256(clean_inputs or [], selected, mapped_ref, ref_rev)
+            new_ds_sha = compute_dataset_sha256(
+                clean_inputs or [], selected, mapped_ref, ref_rev,
+                original_sha256=orig_sha, mapping=_scrub_value(dv_data.get("mapping")),
+            )
             dataset_rev_sha_map[(old_ds_id, rev)] = new_ds_sha
             db.add(
                 DatasetVersion(
-                    id=uuid.uuid4(),
+                    id=ids[dv_data["id"]],
                     dataset_id=new_ds_id,
                     revision=rev,
                     sha256=new_ds_sha,
@@ -1758,7 +1805,7 @@ def restore_project_backup(
     restored_prompt_versions = 0
     for tpl_data in bundle.get("prompts", []):
         old_tpl_id = str(_parse_required_uuid(tpl_data["id"], field_name="prompts.id"))
-        new_tpl_id = uuid.uuid4()
+        new_tpl_id = ids[old_tpl_id]
         template_id_map[old_tpl_id] = new_tpl_id
 
         pending_versions: list[PromptVersion] = []
@@ -1798,7 +1845,7 @@ def restore_project_backup(
 
             pending_versions.append(
                 PromptVersion(
-                    id=uuid.uuid4(),
+                    id=ids[pv_data["id"]],
                     template_id=new_tpl_id,
                     strategy=strat,
                     version=ver_num,
@@ -1844,7 +1891,7 @@ def restore_project_backup(
     exp_id_map: dict[str, uuid.UUID] = {}
     for exp_data in bundle.get("experiments", []):
         old_exp_id = str(_parse_required_uuid(exp_data["id"], field_name="experiments.id"))
-        new_exp_id = uuid.uuid4()
+        new_exp_id = ids[old_exp_id]
         exp_id_map[old_exp_id] = new_exp_id
         draft_cfg = copy.deepcopy(_scrub_value(exp_data["draft_config"]))
         if isinstance(draft_cfg, dict):
@@ -1855,10 +1902,8 @@ def restore_project_backup(
             if old_cfg_src is None:
                 if "source_id" in draft_cfg:
                     draft_cfg["source_id"] = None
-            elif str(old_cfg_src) in source_id_map:
-                draft_cfg["source_id"] = str(source_id_map[str(old_cfg_src)])
             else:
-                draft_cfg["source_id"] = str(old_cfg_src)
+                draft_cfg["source_id"] = str(source_id_map[str(old_cfg_src)])
 
             old_cfg_ds = _parse_optional_uuid(
                 draft_cfg.get("dataset_id"), field_name="experiments.draft_config.dataset_id"
@@ -1866,10 +1911,8 @@ def restore_project_backup(
             if old_cfg_ds is None:
                 if "dataset_id" in draft_cfg:
                     draft_cfg["dataset_id"] = None
-            elif str(old_cfg_ds) in dataset_id_map:
-                draft_cfg["dataset_id"] = str(dataset_id_map[str(old_cfg_ds)])
             else:
-                draft_cfg["dataset_id"] = str(old_cfg_ds)
+                draft_cfg["dataset_id"] = str(dataset_id_map[str(old_cfg_ds)])
         db.add(
             Experiment(
                 id=new_exp_id,
@@ -1894,7 +1937,7 @@ def restore_project_backup(
     for snap_data in bundle.get("snapshots", []):
         restored_snapshots += 1
         old_snap_id = str(_parse_required_uuid(snap_data["id"], field_name="snapshots.id"))
-        new_snap_id = uuid.uuid4()
+        new_snap_id = ids[old_snap_id]
         snapshot_id_map[old_snap_id] = new_snap_id
 
         old_exp_id = str(
@@ -1906,7 +1949,7 @@ def restore_project_backup(
             snap_data.get("source_id"), field_name="snapshots.source_id"
         )
         if old_src_uuid is not None:
-            mapped_src_id: uuid.UUID | None = source_id_map.get(str(old_src_uuid), old_src_uuid)
+            mapped_src_id: uuid.UUID | None = source_id_map[str(old_src_uuid)]
             src_rev: int | None = int(snap_data["source_revision"])
             redacted_frozen = redact_secrets(str(snap_data["frozen_code"]))
             frozen_code: str | None = redacted_frozen
@@ -1921,7 +1964,7 @@ def restore_project_backup(
             snap_data.get("dataset_id"), field_name="snapshots.dataset_id"
         )
         if old_ds_uuid is not None:
-            mapped_ds_id: uuid.UUID | None = dataset_id_map.get(str(old_ds_uuid), old_ds_uuid)
+            mapped_ds_id: uuid.UUID | None = dataset_id_map[str(old_ds_uuid)]
             ds_rev_int = int(snap_data["dataset_revision"])
             ds_rev: int | None = ds_rev_int
             mapped_ds_sha: str | None = dataset_rev_sha_map.get(
@@ -1939,7 +1982,7 @@ def restore_project_backup(
                     old_tid_uuid = _parse_optional_uuid(
                         p_entry.get("template_id"), field_name="snapshots.frozen_prompts.template_id"
                     )
-                    if old_tid_uuid is not None and str(old_tid_uuid) in template_id_map:
+                    if old_tid_uuid is not None:
                         p_entry["template_id"] = str(template_id_map[str(old_tid_uuid)])
 
         frozen_params = _scrub_value(snap_data["frozen_parameters"])
@@ -1961,7 +2004,7 @@ def restore_project_backup(
                 if r_data.get("id") is not None
                 else uuid.uuid4()
             )
-            new_srun_id = uuid.uuid4()
+            new_srun_id = ids[str(old_run_uuid)]
             snapshot_run_id_map[str(old_run_uuid)] = new_srun_id
 
             raw_target_sha = str(
@@ -2058,7 +2101,7 @@ def restore_project_backup(
     # Restore optional Wave 0 entities: GenerationJobs, GenerationRuns, GenerationAttempts
     generation_run_id_map: dict[str, uuid.UUID] = {}
     for job_data in bundle.get("generation_jobs", []):
-        new_job_id = uuid.uuid4()
+        new_job_id = ids[job_data["id"]]
         old_j_snap = str(
             _parse_required_uuid(job_data["snapshot_id"], field_name="generation_jobs.snapshot_id")
         )
@@ -2087,7 +2130,7 @@ def restore_project_backup(
             old_gr_id = str(
                 _parse_required_uuid(gr_data["id"], field_name="generation_jobs.runs.id")
             )
-            new_gr_id = uuid.uuid4()
+            new_gr_id = ids[old_gr_id]
             generation_run_id_map[old_gr_id] = new_gr_id
             old_gr_snap = str(
                 _parse_required_uuid(
@@ -2150,7 +2193,7 @@ def restore_project_backup(
             for att_data in gr_data.get("attempts", []):
                 db.add(
                     GenerationAttempt(
-                        id=uuid.uuid4(),
+                        id=ids[att_data["id"]],
                         run_id=new_gr_id,
                         attempt_no=int(att_data["attempt_no"]),
                         dispatch_state=str(att_data["dispatch_state"]),
@@ -2179,7 +2222,7 @@ def restore_project_backup(
     execution_id_map: dict[str, uuid.UUID] = {}
     for ex_data in bundle.get("executions", []):
         old_ex_id = str(_parse_required_uuid(ex_data["id"], field_name="executions.id"))
-        new_ex_id = uuid.uuid4()
+        new_ex_id = ids[old_ex_id]
         execution_id_map[old_ex_id] = new_ex_id
         old_ex_gr = _parse_optional_uuid(
             ex_data.get("generation_run_id"), field_name="executions.generation_run_id"
@@ -2207,14 +2250,14 @@ def restore_project_backup(
                 ),
                 suite_name=redact_secrets(str(ex_data["suite_name"])),
                 source_id=(
-                    source_id_map.get(str(old_ex_src), old_ex_src)
+                    source_id_map[str(old_ex_src)]
                     if old_ex_src is not None
                     else None
                 ),
                 source_revision=ex_data.get("source_revision"),
                 source_sha256=ex_data.get("source_sha256"),
                 dataset_id=(
-                    dataset_id_map.get(str(old_ex_ds), old_ex_ds)
+                    dataset_id_map[str(old_ex_ds)]
                     if old_ex_ds is not None
                     else None
                 ),
@@ -2265,11 +2308,7 @@ def restore_project_backup(
         mapped_legacy: uuid.UUID | None = None
         if old_mr_legacy is not None:
             legacy_str = str(old_mr_legacy)
-            mapped_legacy = (
-                snapshot_id_map.get(legacy_str)
-                or generation_run_id_map.get(legacy_str)
-                or old_mr_legacy
-            )
+            mapped_legacy = ids[legacy_str]
         clean_details = _scrub_value(mr_data.get("details") or {})
         if not isinstance(clean_details, dict):
             clean_details = {}
@@ -2288,7 +2327,7 @@ def restore_project_backup(
             pass
         db.add(
             MetricRecord(
-                id=uuid.uuid4(),
+                id=ids[mr_data["id"]],
                 project_id=new_project_id,
                 snapshot_id=mapped_snap,
                 run_id=mapped_run,
@@ -2324,14 +2363,10 @@ def restore_project_backup(
         mapped_ar_legacy: uuid.UUID | None = None
         if old_ar_legacy is not None:
             leg_str = str(old_ar_legacy)
-            mapped_ar_legacy = (
-                generation_run_id_map.get(leg_str)
-                or snapshot_id_map.get(leg_str)
-                or old_ar_legacy
-            )
+            mapped_ar_legacy = ids[leg_str]
         db.add(
             AssertionReview(
-                id=uuid.uuid4(),
+                id=ids[ar_data["id"]],
                 project_id=new_project_id,
                 run_id=(
                     generation_run_id_map[str(old_ar_run)] if old_ar_run is not None else None

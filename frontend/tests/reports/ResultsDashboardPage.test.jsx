@@ -47,7 +47,7 @@ const strategySummary = {
 
 let historyPages
 
-function routes({ history, deleteResponse, results, snapshots, evaluation } = {}) {
+function routes({ history, deleteResponse, results, snapshots, evaluation, comparison } = {}) {
   return async (url, init = {}) => {
     const { pathname, searchParams } = new URL(url)
     const method = init.method ?? 'GET'
@@ -60,7 +60,7 @@ function routes({ history, deleteResponse, results, snapshots, evaluation } = {}
     if (pathname.endsWith('/reports/results')) {
       return results ? results() : Response.json({ runs: [resultRun('run-1', { line_coverage: 0, mutation_score: 'FAILED' })], summary })
     }
-    if (pathname.endsWith('/reports/strategy-summary')) return Response.json(strategySummary)
+    if (pathname.endsWith('/reports/strategy-summary')) return Response.json(comparison?.() ?? strategySummary)
     if (pathname.endsWith('/reports/exports/runs.csv')) {
       return new Response('id\r\n', { headers: { 'Content-Type': 'text/csv', 'Content-Disposition': 'attachment; filename="project-proj-1-runs.csv"' } })
     }
@@ -208,6 +208,9 @@ describe('ResultsDashboardPage (UC-11, UC-13, FE-01, FE-02, FE-03, FE-06)', () =
       expect(get('[data-testid="export-csv-btn"]').textContent).toContain('Export filtered runs CSV')
       await act(async () => change(get('[data-testid="filter-status-select"]'), 'COMPLETED'))
       await act(async () => change(get('[data-testid="search-results-input"]'), 'add'))
+      expect(get('[data-testid="export-csv-btn"]').disabled).toBe(true)
+      await vi.waitFor(() => expect(get('[data-testid="export-csv-btn"]').disabled).toBe(false))
+      expect(new URL(calls('/reports/history').at(-1)[0]).searchParams.get('search')).toBe('add')
       await act(async () => get('[data-testid="export-csv-btn"]').click())
       await vi.waitFor(() => expect(get('[data-testid="dashboard-feedback"]').textContent).toContain('project-proj-1-runs.csv'))
       const exportUrl = new URL(calls('/reports/exports/runs.csv')[0][0])
@@ -273,7 +276,14 @@ describe('ResultsDashboardPage (UC-11, UC-13, FE-01, FE-02, FE-03, FE-06)', () =
   })
 
   it('shows the server strategy summary on the comparison tab without ranking and preserves multi-snapshot experiments (FE-02/FE-03)', async () => {
+    let hasSecondStrategy = false
+    const group = strategySummary.groups[0]
+    const comparable = { ...strategySummary, groups: [{
+      ...group, status: 'COMPARABLE', strategies_with_valid_samples: ['L1', 'L2'],
+      strategies: [...group.strategies, { ...group.strategies[0], strategy: 'L2' }],
+    }] }
     fetchMock.mockImplementation(routes({
+      comparison: () => hasSecondStrategy ? comparable : strategySummary,
       snapshots: () => Response.json([
         { id: 'snap-1', snapshot_number: 1 },
         { id: 'snap-2', snapshot_number: 2 },
@@ -300,6 +310,10 @@ describe('ResultsDashboardPage (UC-11, UC-13, FE-01, FE-02, FE-03, FE-06)', () =
       expect(latestSummaryUrl.searchParams.get('snapshot_id')).toBeNull()
       expect(latestSummaryUrl.searchParams.getAll('snapshot_ids')).toEqual(['snap-1', 'snap-2'])
 
+      expect(get('[data-testid="export-comparison-csv-btn"]').disabled).toBe(true)
+      hasSecondStrategy = true
+      await act(async () => client.refetchQueries({ queryKey: ['private', 'report-strategy-summary'] }))
+      await vi.waitFor(() => expect(get('[data-testid="export-comparison-csv-btn"]').disabled).toBe(false))
       // Forward FE-03 neutral comparison filters + multi-snapshot scope to strategy-comparison.csv
       await act(async () => change(get('[data-testid="strategy-baseline-select"]'), 'L2'))
       await act(async () => get('[data-testid="strategy-toggle-L5"]').click())
@@ -346,5 +360,101 @@ describe('ResultsDashboardPage (UC-11, UC-13, FE-01, FE-02, FE-03, FE-06)', () =
       expect(get('[data-testid="metric-line-coverage"]')?.textContent).toBe('87.5%')
       expect(get('[data-testid="metric-mutation-score"]')?.textContent).toContain('0.0%')
     })
+  })
+})
+
+describe('SRS v1.2 scoped report interactions', () => {
+  it('scopes progress by experiment and supports arrow-key tab navigation', async () => {
+    fetchMock.mockImplementation(routes({ snapshots: () => Response.json([]) }))
+    await renderPage('/projects/proj-1/results?experiment=exp-1')
+    await vi.waitFor(() => expect(calls('/reports/progress')).toHaveLength(1))
+    expect(new URL(calls('/reports/progress')[0][0]).searchParams.get('experiment_id')).toBe('exp-1')
+    const history = get('#tab-history')
+    const comparison = get('#tab-comparison')
+    expect(history.tabIndex).toBe(0)
+    expect(comparison.tabIndex).toBe(-1)
+    await act(async () => history.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })))
+    expect(document.activeElement).toBe(comparison)
+    expect(comparison.getAttribute('aria-selected')).toBe('true')
+    const panel = get('#' + comparison.getAttribute('aria-controls'))
+    expect(panel.getAttribute('role')).toBe('tabpanel')
+    expect(panel.getAttribute('aria-labelledby')).toBe(comparison.id)
+    expect(panel.hidden).toBe(false)
+    await act(async () => comparison.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true })))
+    expect(document.activeElement).toBe(history)
+    expect(panel.hidden).toBe(true)
+  })
+
+  it('guards export during a pending history fetch and after an empty search', async () => {
+    let finish
+    fetchMock.mockImplementation(routes({
+      history: (params) => params.has('search')
+        ? new Promise((resolve) => { finish = resolve })
+        : Response.json([historyItem('run-1', 'COMPLETED')]),
+    }))
+    await renderPage()
+    const exportButton = get('[data-testid="export-csv-btn"]')
+    await vi.waitFor(() => expect(exportButton.disabled).toBe(false))
+    await act(async () => change(get('[data-testid="search-results-input"]'), 'no-results'))
+    expect(exportButton.disabled).toBe(true)
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    expect(exportButton.disabled).toBe(true)
+    await act(async () => finish(Response.json([], { headers: { 'X-Total-Count': '0' } })))
+    await vi.waitFor(() => expect(get('[data-testid="results-no-matches-state"]')).not.toBeNull())
+    expect(exportButton.disabled).toBe(true)
+    expect(get('[data-testid="history-total"]').textContent).toContain('0 matching')
+    expect(calls('/exports/')).toHaveLength(0)
+  })
+
+  it('shows the server message if the final match disappears before export', async () => {
+    historyPages = [[historyItem('run-1', 'COMPLETED')]]
+    fetchMock.mockImplementation((url, init) => url.includes('/exports/runs.csv')
+      ? Response.json({ detail: { code: 'INPUT_INVALID', message: 'No rows match this export.' } }, { status: 422 })
+      : routes()(url, init))
+    await renderPage()
+    await vi.waitFor(() => expect(get('[data-testid="export-csv-btn"]').disabled).toBe(false))
+    await act(async () => get('[data-testid="export-csv-btn"]').click())
+    expect(get('[data-testid="dashboard-feedback"]').textContent).toContain('No rows match this export.')
+  })
+
+  it('loads the exact execution, renders evidence and cancels it without cancelling the generation job', async () => {
+    const results = () => Response.json({ runs: [{ ...resultRun('run-1', {}), execution_id: 'exec-7' }], summary })
+    const fallback = routes({ results, history: () => Response.json([historyItem('run-1', 'COMPLETED')]) })
+    fetchMock.mockImplementation((url, init) => {
+      if (url.endsWith('/executions/exec-7')) return Response.json({
+        id: 'exec-7', generation_run_id: 'run-1', status: 'RUNNING', artifact_sha256: 'f'.repeat(64),
+        cases: [{ name: 'test_specific', status: 'PASSED' }], logs: ['[10:00:01] Specific log entry'],
+        oracle: { summary: { REFERENCE_OBSERVED: 1 }, reference_run: true },
+      })
+      if (url.endsWith('/executions/exec-7/cancel')) return Response.json({ status: 'CANCELLING' })
+      return fallback(url, init)
+    })
+    await renderPage()
+    await vi.waitFor(() => expect(get('[data-testid="inspect-run-btn-run-1"]')).not.toBeNull())
+    await act(async () => get('[data-testid="inspect-run-btn-run-1"]').click())
+    await vi.waitFor(() => expect(document.body.textContent).toContain('test_specific'))
+    expect(document.body.textContent).toContain('Specific log entry')
+    expect(document.body.textContent).toContain('reference-observed')
+    expect(document.body.textContent).toContain('f'.repeat(64))
+    expect(calls('/evaluations/runs/run-1?execution_id=exec-7')).toHaveLength(1)
+    const cancel = [...document.body.querySelectorAll('button')].find((button) => button.textContent === 'Cancel Run')
+    await act(async () => cancel.click())
+    await vi.waitFor(() => expect(get('[data-testid="dashboard-feedback"]')?.textContent).toContain('Execution cancellation requested.'))
+    expect(calls('/executions/exec-7/cancel')[0][1].method).toBe('POST')
+    expect(calls('/generation/jobs/')).toHaveLength(0)
+  })
+
+  it('sends job cancellation for a paused generation run and surfaces conflicts', async () => {
+    const fallback = routes({ history: () => Response.json([historyItem('run-1', 'PAUSED')]) })
+    fetchMock.mockImplementation((url, init) => url.endsWith('/generation/jobs/job-1/cancel')
+      ? Response.json({ detail: { code: 'RUN_INVALID_STATE', message: 'Already finished.' } }, { status: 409 })
+      : fallback(url, init))
+    await renderPage()
+    await vi.waitFor(() => expect(get('[data-testid="inspect-run-btn-run-1"]')).not.toBeNull())
+    await act(async () => get('[data-testid="inspect-run-btn-run-1"]').click())
+    const cancel = [...document.body.querySelectorAll('button')].find((button) => button.textContent === 'Cancel generation job')
+    await act(async () => cancel.click())
+    await vi.waitFor(() => expect(get('[data-testid="dashboard-feedback"]')?.textContent).toContain('Already finished.'))
+    expect(calls('/generation/jobs/job-1/cancel')[0][1].method).toBe('POST')
   })
 })

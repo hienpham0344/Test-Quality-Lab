@@ -8,7 +8,7 @@ import { GenerationProgressPage } from '../../src/features/generation/Generation
 
 const session = { accessToken: 'test-token' }
 const queryKey = ['private', 'generation', 'demo-project']
-const approved = { id: 'approved-1', name: 'Coverage baseline', run_count: 2, can_start: true }
+const approved = { id: 'approved-1', experiment_id: 'exp-1', name: 'Coverage baseline', run_count: 2, can_start: true }
 const unavailable = { id: 'draft-1', name: 'Draft', run_count: 2, can_start: false }
 const run = { id: 'run-1', function_name: 'add', model: 'example-model', strategy: 'L1', repeat: 1 }
 const job = {
@@ -29,7 +29,18 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   notifyManager.setNotifyFunction((notify) => act(notify))
   fetchMock = vi.fn()
-  vi.stubGlobal('fetch', fetchMock)
+  vi.stubGlobal('fetch', (url, options) => {
+    if (url.includes('/experiments/exp-1/snapshots/')) return Promise.resolve(Response.json({
+      id: url.split('/').at(-1), snapshot_sha256: 'a'.repeat(64), source_sha256: 'b'.repeat(64),
+      dataset_sha256: 'c'.repeat(64), frozen_parameters: { temperature: 0, top_p: 1 },
+      frozen_models: [{ provider: 'groq', model: 'test-model' }],
+      frozen_prompts: { L2: {
+        origin: 'USER_CUSTOM', version: 4, sha256: 'd'.repeat(64), schema_version: 'v1',
+        output_schema: { type: 'object', properties: { code: { type: 'string' } } },
+      } },
+    }))
+    return fetchMock(url, options)
+  })
   container = document.body.appendChild(document.createElement('div'))
   root = createRoot(container)
   client = new QueryClient()
@@ -68,6 +79,7 @@ async function selectApproved(id = approved.id) {
     select.value = id
     select.dispatchEvent(new Event('change', { bubbles: true }))
   })
+  await vi.waitFor(() => expect(get('[aria-label="Frozen snapshot"]')).not.toBeNull())
 }
 
 function submit(form = get('form')) {
@@ -87,10 +99,32 @@ describe('Generation progress (#42)', () => {
       .mockResolvedValueOnce(progress([], [approved, other]))
     await renderPage('?snapshot=approved-1')
     await vi.waitFor(() => expect(get('#generation-snapshot')?.value).toBe(approved.id))
-    expect(get('button[type=submit]').disabled).toBe(false)
+    await vi.waitFor(() => expect(get('button[type=submit]').disabled).toBe(false))
+    const review = get('[aria-label="Frozen snapshot"]').textContent
+    for (const hash of ['a', 'b', 'c', 'd']) expect(review).toContain(hash.repeat(64))
+    expect(review).toContain('L2 v4')
+    expect(review).toContain('groq/test-model')
+    expect(review).toContain('temperature=0')
     await selectApproved(other.id)
     await act(async () => client.refetchQueries({ queryKey }))
     expect(get('#generation-snapshot').value).toBe(other.id)
+  })
+
+  it('blocks launch while the immutable details are pending or incomplete', async () => {
+    const originalFetch = globalThis.fetch
+    let resolveDetails
+    vi.stubGlobal('fetch', (url, options) => url.includes('/snapshots/')
+      ? new Promise((resolve) => { resolveDetails = resolve })
+      : originalFetch(url, options))
+    fetchMock.mockResolvedValueOnce(progress())
+    await renderPage('?snapshot=approved-1')
+    await vi.waitFor(() => expect(resolveDetails).toBeTypeOf('function'))
+    expect(get('button[type=submit]').disabled).toBe(true)
+    await act(async () => submit())
+    await act(async () => resolveDetails(Response.json({ id: approved.id, frozen_prompts: {} })))
+    await vi.waitFor(() => expect(get('[role=alert]')?.textContent).toContain('Launch disabled'))
+    expect(get('button[type=submit]').disabled).toBe(true)
+    expect(postCalls()).toHaveLength(0)
   })
 
   it('leaves an unavailable snapshot in the URL unselected', async () => {
@@ -98,6 +132,26 @@ describe('Generation progress (#42)', () => {
     await renderPage('?snapshot=draft-1')
     await vi.waitFor(() => expect(get('#generation-snapshot')?.value).toBe(''))
     expect(get('button[type=submit]').disabled).toBe(true)
+  })
+
+  it('joins generation ordinals by run ID when the generation list omits them', async () => {
+    fetchMock.mockImplementation((url) => url.endsWith('/reports/progress')
+      ? Response.json({ planned_runs: 8, total_runs: 1, by_status: { FAILED: 1 }, unconfirmed_jobs: [],
+        runs: [{ run_id: run.id, ordinal: 8 }] })
+      : progress([{ ...run, job_id: job.id, status: 'FAILED' }]))
+    await renderPage()
+    await vi.waitFor(() => expect(get('tbody')?.textContent).toContain('Ordinal 8'))
+    expect(container.textContent).toContain('First failed run: #8')
+  })
+
+  it('shows server ordinals and queue counts without renumbering filtered rows', async () => {
+    fetchMock.mockResolvedValueOnce(progress([
+      { ...run, status: 'QUEUED', ordinal: 29 }, { ...run, id: 'r2', status: 'CANCELLED', ordinal: 9 },
+    ]))
+    await renderPage()
+    await vi.waitFor(() => expect(get('tbody')?.textContent).toContain('Ordinal 29'))
+    expect(container.textContent).toContain('1 queued')
+    expect(container.textContent).toContain('1 cancelled')
   })
 
   it('renders snapshot, status, timestamps and job errors alongside runs', async () => {
@@ -249,6 +303,7 @@ describe('Generation progress (#42)', () => {
       .mockResolvedValueOnce(progress([], [{ ...approved, can_start: false }], [job]))
     await renderPage('?snapshot=approved-1')
     await vi.waitFor(() => expect(get('#generation-snapshot')?.value).toBe(approved.id))
+    await vi.waitFor(() => expect(get('button[type=submit]').disabled).toBe(false))
     await act(async () => submit())
     await act(async () => client.refetchQueries({ queryKey }))
     await vi.waitFor(() => expect(get('button[type=submit]').textContent).toContain('Retry enqueue'))
@@ -276,6 +331,7 @@ describe('Generation progress (#42)', () => {
         .mockResolvedValueOnce(progress([], []))
       await renderPage('?snapshot=approved-1')
       await vi.waitFor(() => expect(get('#generation-snapshot')?.value).toBe(approved.id))
+      await vi.waitFor(() => expect(get('button[type=submit]').disabled).toBe(false))
       await act(async () => submit())
       if (uncertain) await act(async () => client.refetchQueries({ queryKey }))
       await vi.waitFor(() => expect(get('button[type=submit]').disabled).toBe(true))
@@ -334,7 +390,7 @@ describe('Generation progress (#42)', () => {
     fetchMock.mockResolvedValueOnce(progress([], [{ ...approved, can_start: false }], [failedEnqueue]))
     await renderPage('?snapshot=approved-1')
     await vi.waitFor(() => expect(get('#generation-snapshot')?.value).toBe(approved.id))
-    expect(get('button[type=submit]').disabled).toBe(false)
+    await vi.waitFor(() => expect(get('button[type=submit]').disabled).toBe(false))
   })
 
   it('stops 5s polling cleanly after startGeneration mutation fails with 401', async () => {

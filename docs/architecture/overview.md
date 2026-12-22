@@ -1,19 +1,16 @@
-# Application architecture v1.0
+# LLM Test Quality Lab architecture
 
-React UI -> FastAPI modular monolith -> PostgreSQL and Redis/Celery workers.
-An untrusted-code execution service is **not implemented**. A future privileged
-launcher must mediate execution of ephemeral sandbox containers. No Docker
-socket is mounted into the API or standard worker.
+The SRS v1.2 application uses a feature-oriented React frontend with a shared API client. The FastAPI modular monolith routes requests through `router -> service -> repository` in `backend/app/modules/{domain}`. Shared database, provider and queue adapters live in `backend/app/infrastructure`. Redis and Celery handle background work and scheduled maintenance.
 
-## Ownership
-- Frontend is organized by feature.
-- Backend business services live in `backend/app/modules/{domain}`.
-- External adapters live under `backend/app/infrastructure`.
-- Runtime state, prompt versions, model parameters and metric provenance
-  must be immutable for completed experiment runs.
-- Python source and CSV source-of-truth belong in PostgreSQL per SRS.
-- Derived artifacts belong on local Docker volumes (backed up together with DB).
+## Data flow
 
-## Deferred
-No research repository, custom prompting or JSON export is authorized yet.
-SRS TBD-04 leaves official L1–L5 text unresolved; none ships in scaffold.
+1. Owner-scoped projects store Python and CSV revisions in PostgreSQL. Source inspection uses static AST checks. CSV import preserves the original digest, mappings, row selections and optional reference revision.
+2. Experiments freeze input hashes, targets, model parameters and prompt versions into immutable snapshots. The supported input modes are `PYTHON`, `CSV_WITH_REFERENCE` and `CSV_ONLY`.
+3. Celery processes generation jobs and records attempts, redacted responses and validation stages. A failed syntax or target-link check ends the run with `FAILED` and `ARTIFACT_INVALID`.
+4. Evaluation appends metric batches with provenance. Reports and CSV exports distinguish measured zero, `N/A`, `FAILED` and `TIMEOUT`. Derived artifacts use Docker volumes and must be backed up with the database.
+
+## Approval and execution boundaries
+
+Official `L1`–`L5` slots start `UNAPPROVED` and contain no official prompt text (`TBD-04`). Projects can create, schema-validate, approve and freeze `USER_CUSTOM` versions. Project approval leaves `tbd04_official_approved` false. Statistical studies and the research campaign remain out of scope.
+
+The execution API binds requests to frozen revisions. [Sandbox policy](../../infra/security/sandbox-policy.md) keeps untrusted Python disabled pending launcher security review. `DisabledLauncher` returns `BLOCKED` with `SANDBOX_DISABLED` and no runtime measurement. Neither API nor worker mounts the Docker socket.

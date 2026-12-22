@@ -5,16 +5,19 @@ launcher that returns canned runner output; no generated code is executed."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.orm import Session
 
 from app.core.clock import utcnow
+from app.core.exceptions import AppError, ErrorCode
 from app.infrastructure.llm import ProviderId
 from app.infrastructure.llm.mock import MockLLMAdapter, MockSuccess
 from app.infrastructure.queue.celery_app import celery_app
@@ -24,10 +27,12 @@ from app.infrastructure.sandbox.results import JUNIT_BEGIN, JUNIT_END
 from app.jobs import tasks
 from app.modules.audit.models import AuditEvent
 from app.modules.datasets.service import DatasetService
+from app.modules.evaluation.models import MetricRecord
+from app.modules.evaluation.service import EvaluationService
 from app.modules.execution import router as execution_router
 from app.modules.execution.models import Execution
 from app.modules.execution.service import ExecutionWorker
-from app.modules.generation.models import GenerationRun
+from app.modules.generation.models import GenerationAttempt, GenerationRun
 from app.modules.generation.service import GenerationExecutionService
 from app.modules.sources.service import SourceService
 from tests.integration.test_generation_retry_cancel import (  # noqa: F401 — fixture reuse
@@ -62,7 +67,7 @@ def _eligible_run(api, content: str = GOOD_TEST, request_id: str = "req-exec") -
     with Session(api["engine"]) as db:
         GenerationExecutionService(
             db, vault=api["vault"], settings=api["settings"],
-            registry=MockLLMAdapter.build_registry(MockLLMAdapter(ProviderId.GROQ, steps=[MockSuccess(content=content)])),
+            registry=MockLLMAdapter.build_registry(MockLLMAdapter(ProviderId.GROQ, steps=[MockSuccess(content=json.dumps({"test_module": content}))])),
         ).execute_job(job_id)
         run = db.scalars(select(GenerationRun).where(GenerationRun.job_id == job_id)).one()
         db.expunge(run)
@@ -128,6 +133,197 @@ def test_trigger_records_oracle_policy_and_blocks_while_sandbox_disabled(exec_ap
     with Session(api["engine"]) as db:
         actions = [e.action for e in db.scalars(select(AuditEvent)) if e.resource_id == uuid.UUID(body["id"])]
     assert actions == ["execution.started"]
+
+
+def test_generation_task_and_blocked_execution_persist_scoped_metrics(exec_api, monkeypatch):
+    api = exec_api
+    client, project_id = api["client"], api["proj_a_id"]
+    base = f"/api/v1/projects/{project_id}"
+    snapshot_id = _create_and_freeze_snapshot(client, project_id, api["src_a_id"], repeats=1)
+    job_id = client.post(f"{base}/generation", json={
+        "snapshot_id": snapshot_id, "request_id": "auto-evaluation",
+    }).json()["job_id"]
+    adapter = MockLLMAdapter(ProviderId.GROQ, steps=[
+        MockSuccess(content=json.dumps({"test_module": GOOD_TEST})),
+    ])
+    monkeypatch.setattr(tasks, "SessionLocal", lambda: Session(api["engine"]))
+    monkeypatch.setattr(tasks, "_worker_vault", lambda: api["vault"])
+    monkeypatch.setattr(tasks, "_worker_settings", lambda: api["settings"])
+    monkeypatch.setattr(tasks, "_worker_registry", lambda: MockLLMAdapter.build_registry(adapter))
+    assert tasks.execute_generation_job.run(job_id)["status"] == "COMPLETED"
+    with Session(api["engine"]) as db:
+        run_id = db.scalars(select(GenerationRun.id).where(GenerationRun.job_id == uuid.UUID(job_id))).one()
+        aggregate = db.scalars(select(MetricRecord).where(
+            MetricRecord.snapshot_id == uuid.UUID(snapshot_id), MetricRecord.run_id.is_(None),
+        )).one()
+        assert aggregate.metric_name == "generation_success_rate" and aggregate.state == "N/A"
+    evaluation_url = f"{base}/evaluations/runs/{run_id}"
+    assert client.get(evaluation_url).json()["evaluation_scope"] == "run"
+
+    created = client.post(f"{base}/executions", json={"generation_run_id": str(run_id)}).json()
+    assert created["status"] == "QUEUED" and created["metrics"] is None
+    assert client.get(f"{base}/executions/{created['id']}").json()["metrics"] is None
+    finished = _work(api, created["id"])
+    assert finished.status == "BLOCKED" and finished.error_info["code"] == "SANDBOX_DISABLED"
+    evaluation = client.get(evaluation_url, params={"execution_id": created["id"]})
+    assert evaluation.status_code == 200
+    assert evaluation.json()["evaluation_scope"] == "execution"
+    assert evaluation.json()["execution_id"] == created["id"]
+    [listed] = client.get(f"{base}/executions").json()
+    detail = client.get(f"{base}/executions/{created['id']}").json()
+    # Appendix D requires verified pytest collection for generation success.
+    assert listed["metrics"] == detail["metrics"] == {
+        "structural_validity": 100.0, "syntax_validity": 100.0, "validity": 100.0,
+        "assertion_quality": "N/A", "assertion_score": "N/A", "generation_success_rate": "N/A",
+        "pytest_collection": "N/A", "runtime_pass_rate": "N/A", "execution_duration": "N/A",
+        "coverage": "N/A", "line_coverage": "N/A", "branch_coverage": "N/A", "mutation_score": "N/A",
+    }
+    [reported] = client.get(f"{base}/reports/results").json()["runs"]
+    assert reported["execution_id"] == created["id"]
+    assert reported["evaluation_key"] == evaluation.json()["evaluation_key"]
+    for name in ("structural_validity", "syntax_validity", "generation_success_rate", "coverage", "mutation_score"):
+        assert reported["metrics"][name] == detail["metrics"][name]
+
+
+def test_partial_generation_evaluates_only_missing_terminal_runs_and_dispatched_cancellations(
+    exec_api, monkeypatch,
+):
+    api = exec_api
+    client, project_id = api["client"], api["proj_a_id"]
+    snapshot_id = _create_and_freeze_snapshot(client, project_id, api["src_a_id"], repeats=6)
+    job_id = uuid.UUID(client.post(f"/api/v1/projects/{project_id}/generation", json={
+        "snapshot_id": snapshot_id, "request_id": "partial-evaluation",
+    }).json()["job_id"])
+    calls = []
+
+    def evaluate_run(_self, owner_id, pid, run_id):
+        assert (owner_id, pid) == (api["owner_a"], project_id)
+        calls.append(run_id)
+        if run_id == ids[0]:
+            raise AppError(ErrorCode.INPUT_INVALID, "Ineligible run")
+
+    def evaluate_snapshot(_self, _owner_id, _pid, sid):
+        calls.append(sid)
+
+    monkeypatch.setattr(EvaluationService, "evaluate_run", evaluate_run)
+    monkeypatch.setattr(EvaluationService, "evaluate_snapshot_generation_success", evaluate_snapshot)
+    with Session(api["engine"]) as db:
+        runs = list(db.scalars(select(GenerationRun).where(
+            GenerationRun.job_id == job_id,
+        ).order_by(GenerationRun.ordinal)))
+        ids = [r.id for r in runs]
+        statuses = ["FAILED", "TIMEOUT", "CANCELLED", "CANCELLED", "COMPLETED", "QUEUED"]
+        for run, status in zip(runs, statuses, strict=True):
+            run.status = status
+        for run, dispatch in zip(runs[2:4], ["SENT", "NOT_SENT"], strict=True):
+            run.attempt_count = 1
+            db.add(GenerationAttempt(run_id=run.id, attempt_no=1, dispatch_state=dispatch, created_at=utcnow()))
+        db.add(MetricRecord(
+            project_id=project_id, snapshot_id=uuid.UUID(snapshot_id), run_id=ids[4],
+            metric_name="syntax_validity", state="MEASURED", numeric_value=0.0, details={}, evaluated_at=utcnow(),
+        ))
+        db.commit()
+        tasks._evaluate_generation_job(db, uuid.uuid4())  # a job removed before evaluation
+        assert calls == []
+        tasks._evaluate_generation_job(db, job_id)
+    assert calls == [ids[0], ids[1], ids[2], uuid.UUID(snapshot_id)]
+
+
+def test_measured_zero_is_numeric_and_does_not_leak_to_a_sibling_execution(exec_api):
+    api = exec_api
+    _eligible_run(api)
+    client = api["client"]
+    url = f"/api/v1/projects/{api['proj_a_id']}/executions"
+    first = client.post(url, json={}).json()["id"]
+    junit = JUNIT_OK.replace('time="0.01"/>', 'time="0.01"><failure/></testcase>')
+    launcher = FakeLauncher(lambda *_: LaunchResult(1, f"{JUNIT_BEGIN}{junit}{JUNIT_END}", "", 420))
+    assert _work(api, first, launcher).status == "COMPLETED"
+    second = client.post(url, json={}).json()["id"]
+    assert _work(api, second).status == "BLOCKED"
+    metrics = {entry["id"]: entry["metrics"] for entry in client.get(url).json()}
+    assert metrics[first] == client.get(f"{url}/{first}").json()["metrics"]
+    assert isinstance(metrics[first]["runtime_pass_rate"], float)
+    assert metrics[first]["runtime_pass_rate"] == 0.0
+    assert metrics[first]["generation_success_rate"] == 100.0
+    assert metrics[second]["runtime_pass_rate"] == "N/A"
+    assert metrics[second]["generation_success_rate"] == "N/A"
+
+
+def test_legacy_blocked_batches_use_only_static_metrics_and_latest_snapshot_in_bulk(exec_api):
+    api = exec_api
+    run = _eligible_run(api)
+    client = api["client"]
+    url = f"/api/v1/projects/{api['proj_a_id']}/executions"
+    blocked, sibling, completed, queued = [client.post(url, json={}).json()["id"] for _ in range(4)]
+    now = utcnow()
+
+    def metric(name, value, key, *, execution_id=None, snapshot=False, older=False):
+        return MetricRecord(
+            project_id=run.project_id, snapshot_id=run.snapshot_id, run_id=None if snapshot else run.id,
+            execution_id=uuid.UUID(execution_id) if execution_id else None, evaluation_key=key,
+            metric_name=name, state=value if isinstance(value, str) else "MEASURED",
+            numeric_value=None if isinstance(value, str) else value, details={},
+            evaluated_at=now - timedelta(seconds=1) if older else now,
+        )
+
+    with Session(api["engine"]) as db:
+        for execution_id in (blocked, sibling):
+            db.get(Execution, uuid.UUID(execution_id)).status = "BLOCKED"
+        db.get(Execution, uuid.UUID(completed)).status = "COMPLETED"
+        db.add_all([
+            metric("syntax_validity", 0.0, "run"),
+            metric("structural_validity", 100.0, "run"),
+            metric("assertion_quality", 0.0, "run"),
+            metric("line_coverage", 80.0, "run"),
+            metric("mutation_score", "TIMEOUT", "run"),
+            metric("generation_success_rate", 0.0, "old-snapshot", snapshot=True, older=True),
+            metric("generation_success", 100.0, "snapshot", snapshot=True),
+            metric("syntax_validity", 100.0, "old", execution_id=completed, older=True),
+            metric("line_coverage", 0.0, "latest", execution_id=completed),
+            metric("mutation_score", "TIMEOUT", "latest", execution_id=completed),
+            metric("branch_coverage", "FAILED", "latest", execution_id=completed),
+        ])
+        db.commit()
+
+    metric_queries = []
+
+    def track_queries(_conn, _cursor, statement, *_args):
+        if "metric_records" in statement:
+            metric_queries.append(statement)
+
+    event.listen(api["engine"], "before_cursor_execute", track_queries)
+    try:
+        metrics = {entry["id"]: entry["metrics"] for entry in client.get(url).json()}
+    finally:
+        event.remove(api["engine"], "before_cursor_execute", track_queries)
+    assert len(metric_queries) <= 2
+    assert metrics[queued] is None
+    static = metrics[blocked]
+    assert static == metrics[sibling] == client.get(f"{url}/{blocked}").json()["metrics"]
+    assert static["structural_validity"] == static["generation_success_rate"] == 100.0
+    assert static["syntax_validity"] == static["validity"] == 0.0
+    assert static["assertion_quality"] == static["assertion_score"] == 0.0
+    assert static["coverage"] == static["line_coverage"] == static["mutation_score"] == "N/A"
+    scoped = metrics[completed]
+    assert scoped["syntax_validity"] == "N/A"  # no merging older batches or run-level results
+    assert scoped["coverage"] == scoped["line_coverage"] == 0.0
+    assert isinstance(scoped["coverage"], float)
+    assert scoped["branch_coverage"] == "FAILED" and scoped["mutation_score"] == "TIMEOUT"
+
+
+def test_evaluation_domain_error_does_not_undo_blocked_execution(exec_api, monkeypatch):
+    api = exec_api
+    _eligible_run(api)
+    url = f"/api/v1/projects/{api['proj_a_id']}/executions"
+    execution_id = api["client"].post(url, json={}).json()["id"]
+
+    def removed(*_args):
+        assert _load(api, uuid.UUID(execution_id)).status == "BLOCKED"
+        raise AppError(ErrorCode.NOT_FOUND, "Run removed")
+
+    monkeypatch.setattr(EvaluationService, "evaluate_run", removed)
+    assert _work(api, execution_id).status == "BLOCKED"
+    assert api["client"].get(f"{url}/{execution_id}").json()["metrics"] is None
 
 
 def test_trigger_with_broker_down_fails_the_run_and_returns_503(exec_api, monkeypatch, caplog):
@@ -696,3 +892,129 @@ def test_source_and_dataset_override_rejected_and_csv_only_supported(exec_api):
     assert blocked.duration_ms is None
     assert blocked.error_info["code"] == "SANDBOX_DISABLED"
     assert not any(Path(api["settings"].sandbox_workdir).iterdir())
+
+
+def test_partial_staging_cleans_only_the_directory_it_created(exec_api, monkeypatch):
+    api = exec_api
+    _eligible_run(api)
+    url = f"/api/v1/projects/{api['proj_a_id']}/executions"
+    body = api["client"].post(url, json={}).json()
+    root = Path(api["settings"].sandbox_workdir)
+    original = Path.write_text
+
+    def fail_second_write(path, *args, **kwargs):
+        if path.name == "target.py" and path.parent.parent == root:
+            assert (path.parent / "test_generated.py").is_file()
+            raise OSError("partial staging")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", fail_second_write)
+    launcher = FakeLauncher(lambda *_: pytest.fail("partial workspace was launched"))
+    result = _work(api, body["id"], launcher)
+    assert result.status == "FAILED" and result.error_info["code"] == "WORKSPACE_ERROR"
+    assert not list(root.iterdir())
+    second = api["client"].post(url, json={}).json()
+    existing = root / uuid.UUID(second["id"]).hex
+    existing.mkdir()
+    (existing / "keep").touch()
+    assert _work(api, second["id"], launcher).status == "FAILED"
+    assert (existing / "keep").exists()
+
+
+def _runner_evidence(body, xml):
+    return {
+        "verified": True, "execution_id": body["id"],
+        "source_sha256": body["source_sha256"], "artifact_sha256": body["artifact_sha256"],
+        "junit_sha256": hashlib.sha256(xml.encode()).hexdigest(),
+        "runner_duration_ms": 125,
+        "collection": {"collected_count": 2, "collection_passed": True},
+        "runtime": {"passed": 2, "failed": 0, "error": 0, "skipped": 0, "timeout": 0},
+        "coverage": {"verified": True, "trace": {
+            "covered_lines": 1, "total_lines": 2, "covered_branches": 0, "total_branches": 2,
+        }},
+        "mutation": {"verified": True, "baseline_passed": True,
+                     "mutants": [{"operator": "AOR", "line": 1, "status": "KILLED"}]},
+    }
+
+
+def test_worker_preserves_full_evidence_and_requires_verified_mutation(exec_api):
+    api = exec_api
+    _eligible_run(api)
+    url = f"/api/v1/projects/{api['proj_a_id']}/executions"
+    xml = JUNIT_OK.replace('<failure message="assert 1 == 0"/>', "")
+    for verified in (True, False):
+        body = api["client"].post(url, json={}).json()
+        evidence = _runner_evidence(body, xml)
+        evidence["mutation"]["verified"] = verified
+        result = LaunchResult(0, f"{JUNIT_BEGIN}{xml}{JUNIT_END}", "", 600, verified_evidence=evidence)
+        finished = _work(api, body["id"], FakeLauncher(lambda *_: result))
+        assert finished.status == "COMPLETED" and finished.duration_ms == 125
+        for field in ("coverage", "mutation", "runner_duration_ms", "junit_sha256"):
+            assert finished.measurement_evidence[field] == evidence[field]
+        metrics = api["client"].get(f"{url}/{body['id']}").json()["metrics"]
+        assert metrics["line_coverage"] == 50.0 and metrics["branch_coverage"] == 0.0
+        assert metrics["mutation_score"] == (100.0 if verified else "N/A")
+        assert metrics["execution_duration"] == 0.125
+
+
+def test_worker_rejects_contradictory_signed_or_legacy_reports(exec_api):
+    api = exec_api
+    _eligible_run(api)
+    url = f"/api/v1/projects/{api['proj_a_id']}/executions"
+    xml = JUNIT_OK.replace('<failure message="assert 1 == 0"/>', "")
+    for change in (
+        {"source_sha256": "a" * 64}, {"artifact_sha256": "a" * 64}, {"verified": False},
+        {"collection": {"collection_passed": True, "collected_count": 1}},
+        {"runtime": {"passed": 1}}, {"junit_sha256": "b" * 64}, {"runner_duration_ms": -1},
+        "no_tests", "invalid_time",
+    ):
+        body = api["client"].post(url, json={}).json()
+        evidence = _runner_evidence(body, xml) | change if isinstance(change, dict) else None
+        report = xml.replace('time="0.01"', 'time="-1"') if change == "invalid_time" else xml
+        result = LaunchResult(5 if change == "no_tests" else 0, f"{JUNIT_BEGIN}{report}{JUNIT_END}",
+                              "", 1, verified_evidence=evidence)
+        finished = _work(api, body["id"], FakeLauncher(lambda *_: result))
+        assert finished.status == "FAILED" and finished.error_info["code"] == "RUNNER_ERROR"
+        assert finished.measurement_evidence is None and not finished.cases
+
+
+@pytest.mark.parametrize("missing", ["source_sha256", "artifact_sha256"])
+def test_evaluation_cannot_substitute_execution_columns_for_missing_evidence_hash(missing):
+    digests = {"source_sha256": "a" * 64, "artifact_sha256": "b" * 64}
+    execution = Execution(status="COMPLETED", **digests)
+    with Session() as db:
+        evaluator = EvaluationService(db)
+        for missing_expected in (False, True):
+            evidence = {"verified": True, **digests, "runtime": {"passed": 1}}
+            expected = dict(digests)
+            if missing_expected:
+                expected[missing] = None
+            else:
+                del evidence[missing]
+            execution.measurement_evidence = evidence
+            result = evaluator._unpack_execution_evidence(
+                execution, expected_source_sha256=expected["source_sha256"],
+                expected_artifact_sha256=expected["artifact_sha256"],
+            )
+            assert missing in result["hash_mismatch_reason"] and result["runtime"] is None
+
+
+def test_signed_runner_timeout_preserves_evidence_and_has_no_invented_cases(exec_api):
+    api = exec_api
+    _eligible_run(api)
+    body = api["client"].post(f"/api/v1/projects/{api['proj_a_id']}/executions", json={}).json()
+    xml = "<testsuite/>"
+    evidence = {
+        "verified": True, "execution_id": body["id"],
+        "source_sha256": body["source_sha256"], "artifact_sha256": body["artifact_sha256"],
+        "junit_sha256": hashlib.sha256(xml.encode()).hexdigest(),
+        "runner": {"duration_ms": 45000, "exit_code": 124, "status": "TIMEOUT"},
+        "collection": {"collected_count": 0, "collection_passed": False, "status": "TIMEOUT"},
+        "runtime": {"timeout": 1, "status": "TIMEOUT"},
+        "coverage": {"runner_status": "TIMEOUT", "verified": True},
+    }
+    result = LaunchResult(124, f"{JUNIT_BEGIN}{xml}{JUNIT_END}", "", 46000, verified_evidence=evidence)
+    finished = _work(api, body["id"], FakeLauncher(lambda *_: result))
+    assert finished.status == "TIMEOUT" and finished.error_info["code"] == "RUNNER_TIMEOUT"
+    assert finished.duration_ms == 45000 and finished.measurement_evidence == evidence
+    assert finished.total_cases == 0 and not finished.cases

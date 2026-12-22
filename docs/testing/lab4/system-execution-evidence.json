@@ -1,0 +1,1129 @@
+{
+  "execution_date": "2026-12-20",
+  "git": {
+    "base_commit": "4c13253ca44eeb19b16213f95c6d6088f297815f",
+    "branch": "feature/lab4-perform-test-and-report",
+    "tested_revision": "4c13253ca44eeb19b16213f95c6d6088f297815f"
+  },
+  "lab1": {
+    "executed": 982,
+    "failed": 1,
+    "modules": [
+      {
+        "executed": 50,
+        "failed": 0,
+        "module": "AUTH-UI",
+        "na": 0,
+        "passed": 50,
+        "sheet": "Module1",
+        "total": 50,
+        "untested": 0
+      },
+      {
+        "executed": 138,
+        "failed": 0,
+        "module": "PROJECT-UI",
+        "na": 0,
+        "passed": 138,
+        "sheet": "Module2",
+        "total": 138,
+        "untested": 0
+      },
+      {
+        "executed": 24,
+        "failed": 0,
+        "module": "AUTH-BE",
+        "na": 0,
+        "passed": 24,
+        "sheet": "Module3",
+        "total": 24,
+        "untested": 0
+      },
+      {
+        "executed": 17,
+        "failed": 0,
+        "module": "PROJECT-BE",
+        "na": 0,
+        "passed": 17,
+        "sheet": "Module4",
+        "total": 17,
+        "untested": 0
+      },
+      {
+        "executed": 40,
+        "failed": 1,
+        "module": "SOURCE-BE",
+        "na": 0,
+        "passed": 39,
+        "sheet": "Module5",
+        "total": 40,
+        "untested": 0
+      },
+      {
+        "executed": 56,
+        "failed": 0,
+        "module": "DATASET-BE",
+        "na": 0,
+        "passed": 56,
+        "sheet": "Module6",
+        "total": 56,
+        "untested": 0
+      },
+      {
+        "executed": 4,
+        "failed": 0,
+        "module": "AI-CONFIG-BE",
+        "na": 0,
+        "passed": 4,
+        "sheet": "Module7",
+        "total": 4,
+        "untested": 0
+      },
+      {
+        "executed": 11,
+        "failed": 0,
+        "module": "PROMPT-BE",
+        "na": 0,
+        "passed": 11,
+        "sheet": "Module8",
+        "total": 11,
+        "untested": 0
+      },
+      {
+        "executed": 11,
+        "failed": 0,
+        "module": "EXPERIMENT-BE",
+        "na": 0,
+        "passed": 11,
+        "sheet": "Module9",
+        "total": 11,
+        "untested": 0
+      },
+      {
+        "executed": 46,
+        "failed": 0,
+        "module": "GENERATION-BE",
+        "na": 0,
+        "passed": 46,
+        "sheet": "Module10",
+        "total": 46,
+        "untested": 0
+      },
+      {
+        "executed": 23,
+        "failed": 0,
+        "module": "EVALUATION-BE",
+        "na": 0,
+        "passed": 23,
+        "sheet": "Module11",
+        "total": 23,
+        "untested": 0
+      },
+      {
+        "executed": 73,
+        "failed": 0,
+        "module": "REPORT-AUDIT-BE",
+        "na": 0,
+        "passed": 73,
+        "sheet": "Module12",
+        "total": 73,
+        "untested": 0
+      },
+      {
+        "executed": 5,
+        "failed": 0,
+        "module": "SYSTEM-BE",
+        "na": 0,
+        "passed": 5,
+        "sheet": "Module13",
+        "total": 5,
+        "untested": 0
+      },
+      {
+        "executed": 0,
+        "failed": 0,
+        "module": "LIVE-SERVICES",
+        "na": 0,
+        "passed": 0,
+        "sheet": "Module14",
+        "total": 7,
+        "untested": 7
+      },
+      {
+        "executed": 30,
+        "failed": 0,
+        "module": "EXECUTION-BE",
+        "na": 0,
+        "passed": 30,
+        "sheet": "Module15",
+        "total": 30,
+        "untested": 0
+      },
+      {
+        "executed": 54,
+        "failed": 0,
+        "module": "SOURCES-DATASETS-UI",
+        "na": 0,
+        "passed": 54,
+        "sheet": "Module16",
+        "total": 54,
+        "untested": 0
+      },
+      {
+        "executed": 28,
+        "failed": 0,
+        "module": "AI-CONFIG-PROMPTS-UI",
+        "na": 0,
+        "passed": 28,
+        "sheet": "Module17",
+        "total": 28,
+        "untested": 0
+      },
+      {
+        "executed": 45,
+        "failed": 0,
+        "module": "EXPERIMENTS-UI",
+        "na": 0,
+        "passed": 45,
+        "sheet": "Module18",
+        "total": 45,
+        "untested": 0
+      },
+      {
+        "executed": 32,
+        "failed": 0,
+        "module": "GENERATION-UI",
+        "na": 0,
+        "passed": 32,
+        "sheet": "Module19",
+        "total": 32,
+        "untested": 0
+      },
+      {
+        "executed": 159,
+        "failed": 0,
+        "module": "EXECUTIONS-EVAL-UI",
+        "na": 0,
+        "passed": 159,
+        "sheet": "Module20",
+        "total": 159,
+        "untested": 0
+      },
+      {
+        "executed": 136,
+        "failed": 0,
+        "module": "REPORTS-API-UI",
+        "na": 0,
+        "passed": 136,
+        "sheet": "Module21",
+        "total": 136,
+        "untested": 0
+      }
+    ],
+    "na": 0,
+    "passed": 981,
+    "total": 989,
+    "untested": 7,
+    "version": "v1.5"
+  },
+  "lab4": {
+    "by_module": {
+      "AI-CONFIG-BE": 1,
+      "AUTH-BE": 1,
+      "DATASET-BE": 1,
+      "EVALUATION-BE": 1,
+      "EXECUTION-BE": 1,
+      "EXECUTIONS-EVAL-UI": 1,
+      "EXPERIMENT-BE": 1,
+      "EXPERIMENTS-UI": 1,
+      "REPORT-AUDIT-BE": 3,
+      "REPORTS-API-UI": 1,
+      "SOURCE-BE": 3,
+      "SYSTEM-BE": 2
+    },
+    "by_priority": {
+      "High": 12,
+      "Immediately": 1,
+      "Medium": 4
+    },
+    "by_severity": {
+      "Medium": 8,
+      "Serious": 9
+    },
+    "by_status": {
+      "Closed": 16,
+      "Open": 1
+    },
+    "by_type": {
+      "Business Logic": 5,
+      "Coding Logic": 7,
+      "Feature missing": 2,
+      "User Interface": 3
+    },
+    "defects": [
+      {
+        "case_id": "BB-053",
+        "case_ids": [
+          "BB-053"
+        ],
+        "id": "SYS-001",
+        "module": "SOURCE-BE",
+        "priority": "Medium",
+        "result": "Fail",
+        "severity": "Medium",
+        "status": "Open",
+        "type": "Feature missing"
+      },
+      {
+        "case_id": "BB-AUD-01",
+        "case_ids": [
+          "BB-AUD-01"
+        ],
+        "id": "SYS-002",
+        "module": "SYSTEM-BE",
+        "priority": "Medium",
+        "result": "Pass",
+        "severity": "Medium",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "case_id": "BB-AUD-02",
+        "case_ids": [
+          "BB-AUD-02"
+        ],
+        "id": "SYS-003",
+        "module": "SYSTEM-BE",
+        "priority": "High",
+        "result": "Pass",
+        "severity": "Medium",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "case_id": "BB-327",
+        "case_ids": [
+          "BB-327",
+          "BB-328"
+        ],
+        "id": "SYS-004",
+        "module": "SOURCE-BE",
+        "priority": "High",
+        "result": "Pass",
+        "severity": "Medium",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "case_id": "BB-146",
+        "case_ids": [
+          "BB-146"
+        ],
+        "id": "SYS-005",
+        "module": "DATASET-BE",
+        "priority": "High",
+        "result": "Pass",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "case_id": "BB-047",
+        "case_ids": [
+          "BB-047",
+          "BB-327"
+        ],
+        "id": "SYS-006",
+        "module": "SOURCE-BE",
+        "priority": "High",
+        "result": "Pass",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "case_id": "BB-116",
+        "case_ids": [
+          "BB-116"
+        ],
+        "id": "SYS-007",
+        "module": "REPORT-AUDIT-BE",
+        "priority": "High",
+        "result": "Pass",
+        "severity": "Medium",
+        "status": "Closed",
+        "type": "Feature missing"
+      },
+      {
+        "case_id": "BB-123",
+        "case_ids": [
+          "BB-123"
+        ],
+        "id": "SYS-008",
+        "module": "REPORT-AUDIT-BE",
+        "priority": "Immediately",
+        "result": "Pass",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "case_id": "BB-329",
+        "case_ids": [
+          "BB-329"
+        ],
+        "id": "SYS-009",
+        "module": "REPORT-AUDIT-BE",
+        "priority": "High",
+        "result": "Pass",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Business Logic"
+      },
+      {
+        "case_id": "BB-128",
+        "case_ids": [
+          "BB-128"
+        ],
+        "id": "SYS-010",
+        "module": "AUTH-BE",
+        "priority": "High",
+        "result": "Pass",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Business Logic"
+      },
+      {
+        "case_id": "BB-124",
+        "case_ids": [
+          "BB-124"
+        ],
+        "id": "SYS-011",
+        "module": "AI-CONFIG-BE",
+        "priority": "High",
+        "result": "Pass",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Coding Logic"
+      },
+      {
+        "case_id": "BB-201",
+        "case_ids": [
+          "BB-201"
+        ],
+        "id": "SYS-012",
+        "module": "EXPERIMENT-BE",
+        "priority": "High",
+        "result": "Pass",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Business Logic"
+      },
+      {
+        "case_id": "BB-162",
+        "case_ids": [
+          "BB-162"
+        ],
+        "id": "SYS-013",
+        "module": "EVALUATION-BE",
+        "priority": "High",
+        "result": "Pass",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "Business Logic"
+      },
+      {
+        "case_id": "BB-193",
+        "case_ids": [
+          "BB-193"
+        ],
+        "id": "SYS-014",
+        "module": "EXECUTION-BE",
+        "priority": "High",
+        "result": "Pass",
+        "severity": "Medium",
+        "status": "Closed",
+        "type": "Business Logic"
+      },
+      {
+        "case_id": "FE-556",
+        "case_ids": [
+          "FE-556"
+        ],
+        "id": "SYS-015",
+        "module": "REPORTS-API-UI",
+        "priority": "High",
+        "result": "Pass",
+        "severity": "Serious",
+        "status": "Closed",
+        "type": "User Interface"
+      },
+      {
+        "case_id": "FE-221",
+        "case_ids": [
+          "FE-221"
+        ],
+        "id": "SYS-016",
+        "module": "EXECUTIONS-EVAL-UI",
+        "priority": "Medium",
+        "result": "Pass",
+        "severity": "Medium",
+        "status": "Closed",
+        "type": "User Interface"
+      },
+      {
+        "case_id": "FE-366",
+        "case_ids": [
+          "FE-366"
+        ],
+        "id": "SYS-017",
+        "module": "EXPERIMENTS-UI",
+        "priority": "Medium",
+        "result": "Pass",
+        "severity": "Medium",
+        "status": "Closed",
+        "type": "User Interface"
+      }
+    ],
+    "total": 17
+  },
+  "openapi": {
+    "modules": {
+      "ai-configs": {
+        "operation_count": 5,
+        "path_count": 4
+      },
+      "audit": {
+        "operation_count": 5,
+        "path_count": 5
+      },
+      "auth": {
+        "operation_count": 10,
+        "path_count": 10
+      },
+      "datasets": {
+        "operation_count": 8,
+        "path_count": 7
+      },
+      "evaluations": {
+        "operation_count": 6,
+        "path_count": 5
+      },
+      "executions": {
+        "operation_count": 4,
+        "path_count": 3
+      },
+      "experiments": {
+        "operation_count": 8,
+        "path_count": 5
+      },
+      "generation": {
+        "operation_count": 4,
+        "path_count": 3
+      },
+      "projects": {
+        "operation_count": 5,
+        "path_count": 3
+      },
+      "prompts": {
+        "operation_count": 7,
+        "path_count": 6
+      },
+      "reports": {
+        "operation_count": 8,
+        "path_count": 8
+      },
+      "sources": {
+        "operation_count": 5,
+        "path_count": 3
+      },
+      "system": {
+        "operation_count": 3,
+        "path_count": 3
+      }
+    },
+    "operation_count": 78,
+    "path_count": 65
+  },
+  "probes": [
+    {
+      "actual": {
+        "json_paste": {
+          "contract": "docs/api/contracts/sources.md:14-16",
+          "expected_fields": [
+            "name",
+            "lineno",
+            "end_lineno",
+            "signature"
+          ],
+          "functions": [
+            {
+              "line": 1,
+              "name": "f",
+              "signature": "f(x)"
+            },
+            {
+              "line": 4,
+              "name": "g",
+              "signature": "g()"
+            }
+          ],
+          "http_status": 201,
+          "missing_end_lineno": true
+        },
+        "raw_upload": {
+          "contract": "docs/api/contracts/sources.md:14-16",
+          "expected_fields": [
+            "name",
+            "lineno",
+            "end_lineno",
+            "signature"
+          ],
+          "functions": [
+            {
+              "line": 1,
+              "name": "f",
+              "signature": "f(x)"
+            },
+            {
+              "line": 4,
+              "name": "g",
+              "signature": "g()"
+            }
+          ],
+          "http_status": 201,
+          "missing_end_lineno": true
+        }
+      },
+      "case_ids": [
+        "BB-053"
+      ],
+      "case_modules": {
+        "BB-053": "SOURCE-BE"
+      },
+      "defect_id": "SYS-001",
+      "defect_status": "Open",
+      "endpoint": "POST /api/v1/projects/{project_id}/sources",
+      "finding": "FR-PYS-002",
+      "id": "PROBE-BB-053",
+      "input": {
+        "code": "def f(x):\n    return x\n\ndef g():\n    return 2\n",
+        "raw_upload_headers": {
+          "Content-Type": "text/x-python",
+          "X-Filename": "sample.py"
+        }
+      },
+      "module": "SOURCE-BE",
+      "status": "Fail"
+    },
+    {
+      "actual": {
+        "body": {
+          "name": "Test Quality Lab API",
+          "version": "0.1.0"
+        },
+        "http_status": 200
+      },
+      "case_ids": [
+        "BB-AUD-01"
+      ],
+      "case_modules": {
+        "BB-AUD-01": "SYSTEM-BE"
+      },
+      "defect_id": "SYS-002",
+      "defect_status": "Closed",
+      "endpoint": "GET /api/v1/system/info",
+      "finding": "BE-01",
+      "id": "PROBE-BB-AUD-01",
+      "module": "SYSTEM-BE",
+      "status": "Pass"
+    },
+    {
+      "actual": {
+        "detail": {
+          "code": "INPUT_INVALID",
+          "fields": {
+            "name": "Project name must contain 1 to 120 characters"
+          },
+          "message": "Project name must contain 1 to 120 characters"
+        },
+        "http_status": 422
+      },
+      "case_ids": [
+        "BB-AUD-02"
+      ],
+      "case_modules": {
+        "BB-AUD-02": "SYSTEM-BE"
+      },
+      "defect_id": "SYS-003",
+      "defect_status": "Closed",
+      "endpoint": "POST /api/v1/projects",
+      "finding": "BE-02a",
+      "id": "PROBE-BB-AUD-02",
+      "input": {
+        "name": ""
+      },
+      "module": "SYSTEM-BE",
+      "status": "Pass"
+    },
+    {
+      "actual": {
+        "application/octet-stream": {
+          "bytes": 1048577,
+          "detail": {
+            "code": "INPUT_INVALID",
+            "fields": {
+              "code": "Source exceeds size limit"
+            },
+            "message": "Source exceeds size limit"
+          },
+          "http_status": 413
+        },
+        "text/plain": {
+          "bytes": 1,
+          "detail": {
+            "code": "INPUT_INVALID",
+            "fields": {
+              "code": "Use JSON or raw Python file bytes"
+            },
+            "message": "Use JSON or raw Python file bytes"
+          },
+          "http_status": 415
+        }
+      },
+      "case_ids": [
+        "BB-327",
+        "BB-328"
+      ],
+      "case_modules": {
+        "BB-327": "SOURCE-BE",
+        "BB-328": "SOURCE-BE"
+      },
+      "defect_id": "SYS-004",
+      "defect_status": "Closed",
+      "endpoint": "POST /api/v1/projects/{project_id}/sources",
+      "finding": "BE-02b",
+      "id": "PROBE-BB-327-328",
+      "module": "SOURCE-BE",
+      "status": "Pass"
+    },
+    {
+      "actual": {
+        "http_status": 201,
+        "input": "nested \\ud800",
+        "reason": "expected_output must be valid JSON",
+        "row_status": "invalid",
+        "unicode_encode_error": false
+      },
+      "case_ids": [
+        "BB-146",
+        "BB-AUD-03"
+      ],
+      "case_modules": {
+        "BB-146": "DATASET-BE",
+        "BB-AUD-03": "SYSTEM-BE"
+      },
+      "defect_id": "SYS-005",
+      "defect_status": "Closed",
+      "endpoint": "POST /api/v1/projects/{project_id}/datasets",
+      "finding": "BE-04",
+      "id": "PROBE-BB-146-AUD-03",
+      "module": "DATASET-BE",
+      "status": "Pass"
+    },
+    {
+      "actual": {
+        "access-control-allow-headers": "Accept, Accept-Language, Authorization, Content-Language, Content-Type, X-Filename",
+        "http_status": 200
+      },
+      "case_ids": [
+        "BB-047",
+        "BB-327"
+      ],
+      "case_modules": {
+        "BB-047": "SOURCE-BE",
+        "BB-327": "SOURCE-BE"
+      },
+      "defect_id": "SYS-006",
+      "defect_status": "Closed",
+      "endpoint": "OPTIONS /api/v1/projects/{project_id}/sources",
+      "finding": "4c13253",
+      "id": "PROBE-CORS-X-FILENAME",
+      "input": {
+        "Access-Control-Request-Headers": "Authorization, Content-Type, X-Filename",
+        "Access-Control-Request-Method": "POST",
+        "Origin": "http://localhost:5173"
+      },
+      "module": "SOURCE-BE",
+      "status": "Pass"
+    },
+    {
+      "actual": {
+        "results.csv": {
+          "columns": [
+            "run_id",
+            "project_id",
+            "experiment_id",
+            "snapshot_id",
+            "snapshot_sha256",
+            "input_mode",
+            "source_id",
+            "source_name",
+            "source_sha256",
+            "target_source_sha256",
+            "dataset_id",
+            "dataset_name",
+            "dataset_sha256",
+            "execution_id",
+            "evaluation_key",
+            "suite_name",
+            "function_name",
+            "strategy",
+            "prompt_origin",
+            "prompt_version",
+            "prompt_sha256",
+            "schema_version",
+            "provider",
+            "model",
+            "temperature",
+            "top_p",
+            "max_tokens",
+            "seed",
+            "seed_omission_reason",
+            "timeout_seconds",
+            "repeat_index",
+            "status",
+            "generation_latency_ms",
+            "duration_ms",
+            "total_cases",
+            "completed_cases",
+            "passed_cases",
+            "failed_cases",
+            "error_cases",
+            "skipped_cases",
+            "timeout_cases",
+            "oracle_source",
+            "oracle_usable",
+            "oracle_reason",
+            "oracle_is_ground_truth",
+            "structural_validity",
+            "syntax_validity",
+            "pytest_collection",
+            "runtime_pass_rate",
+            "line_coverage",
+            "branch_coverage",
+            "mutation_score",
+            "assertion_quality",
+            "execution_duration",
+            "generation_success_rate",
+            "structural_validity_state",
+            "structural_validity_numerator",
+            "structural_validity_denominator",
+            "structural_validity_unit",
+            "structural_validity_reason",
+            "structural_validity_evaluator_version",
+            "structural_validity_formula_version",
+            "structural_validity_tool_version",
+            "syntax_validity_state",
+            "syntax_validity_numerator",
+            "syntax_validity_denominator",
+            "syntax_validity_unit",
+            "syntax_validity_reason",
+            "syntax_validity_evaluator_version",
+            "syntax_validity_formula_version",
+            "syntax_validity_tool_version",
+            "pytest_collection_state",
+            "pytest_collection_numerator",
+            "pytest_collection_denominator",
+            "pytest_collection_unit",
+            "pytest_collection_reason",
+            "pytest_collection_evaluator_version",
+            "pytest_collection_formula_version",
+            "pytest_collection_tool_version",
+            "runtime_pass_rate_state",
+            "runtime_pass_rate_numerator",
+            "runtime_pass_rate_denominator",
+            "runtime_pass_rate_unit",
+            "runtime_pass_rate_reason",
+            "runtime_pass_rate_evaluator_version",
+            "runtime_pass_rate_formula_version",
+            "runtime_pass_rate_tool_version",
+            "line_coverage_state",
+            "line_coverage_numerator",
+            "line_coverage_denominator",
+            "line_coverage_unit",
+            "line_coverage_reason",
+            "line_coverage_evaluator_version",
+            "line_coverage_formula_version",
+            "line_coverage_tool_version",
+            "branch_coverage_state",
+            "branch_coverage_numerator",
+            "branch_coverage_denominator",
+            "branch_coverage_unit",
+            "branch_coverage_reason",
+            "branch_coverage_evaluator_version",
+            "branch_coverage_formula_version",
+            "branch_coverage_tool_version",
+            "mutation_score_state",
+            "mutation_score_numerator",
+            "mutation_score_denominator",
+            "mutation_score_unit",
+            "mutation_score_reason",
+            "mutation_score_evaluator_version",
+            "mutation_score_formula_version",
+            "mutation_score_tool_version",
+            "assertion_quality_state",
+            "assertion_quality_numerator",
+            "assertion_quality_denominator",
+            "assertion_quality_unit",
+            "assertion_quality_reason",
+            "assertion_quality_evaluator_version",
+            "assertion_quality_formula_version",
+            "assertion_quality_tool_version",
+            "execution_duration_state",
+            "execution_duration_numerator",
+            "execution_duration_denominator",
+            "execution_duration_unit",
+            "execution_duration_reason",
+            "execution_duration_evaluator_version",
+            "execution_duration_formula_version",
+            "execution_duration_tool_version",
+            "generation_success_rate_state",
+            "generation_success_rate_numerator",
+            "generation_success_rate_denominator",
+            "generation_success_rate_unit",
+            "generation_success_rate_reason",
+            "generation_success_rate_evaluator_version",
+            "generation_success_rate_formula_version",
+            "generation_success_rate_tool_version",
+            "error_message",
+            "created_at"
+          ],
+          "content_type": "text/csv",
+          "http_status": 200
+        },
+        "runs.csv": {
+          "columns": [
+            "run_id",
+            "project_id",
+            "experiment_id",
+            "snapshot_id",
+            "snapshot_sha256",
+            "input_mode",
+            "source_id",
+            "source_name",
+            "source_sha256",
+            "target_source_sha256",
+            "dataset_id",
+            "dataset_name",
+            "dataset_sha256",
+            "execution_id",
+            "evaluation_key",
+            "suite_name",
+            "function_name",
+            "strategy",
+            "prompt_origin",
+            "prompt_version",
+            "prompt_sha256",
+            "schema_version",
+            "provider",
+            "model",
+            "temperature",
+            "top_p",
+            "max_tokens",
+            "seed",
+            "seed_omission_reason",
+            "timeout_seconds",
+            "repeat_index",
+            "status",
+            "generation_latency_ms",
+            "duration_ms",
+            "total_cases",
+            "completed_cases",
+            "passed_cases",
+            "failed_cases",
+            "error_cases",
+            "skipped_cases",
+            "timeout_cases",
+            "oracle_source",
+            "oracle_usable",
+            "oracle_reason",
+            "oracle_is_ground_truth",
+            "structural_validity",
+            "syntax_validity",
+            "pytest_collection",
+            "runtime_pass_rate",
+            "line_coverage",
+            "branch_coverage",
+            "mutation_score",
+            "assertion_quality",
+            "execution_duration",
+            "generation_success_rate",
+            "structural_validity_state",
+            "structural_validity_numerator",
+            "structural_validity_denominator",
+            "structural_validity_unit",
+            "structural_validity_reason",
+            "structural_validity_evaluator_version",
+            "structural_validity_formula_version",
+            "structural_validity_tool_version",
+            "syntax_validity_state",
+            "syntax_validity_numerator",
+            "syntax_validity_denominator",
+            "syntax_validity_unit",
+            "syntax_validity_reason",
+            "syntax_validity_evaluator_version",
+            "syntax_validity_formula_version",
+            "syntax_validity_tool_version",
+            "pytest_collection_state",
+            "pytest_collection_numerator",
+            "pytest_collection_denominator",
+            "pytest_collection_unit",
+            "pytest_collection_reason",
+            "pytest_collection_evaluator_version",
+            "pytest_collection_formula_version",
+            "pytest_collection_tool_version",
+            "runtime_pass_rate_state",
+            "runtime_pass_rate_numerator",
+            "runtime_pass_rate_denominator",
+            "runtime_pass_rate_unit",
+            "runtime_pass_rate_reason",
+            "runtime_pass_rate_evaluator_version",
+            "runtime_pass_rate_formula_version",
+            "runtime_pass_rate_tool_version",
+            "line_coverage_state",
+            "line_coverage_numerator",
+            "line_coverage_denominator",
+            "line_coverage_unit",
+            "line_coverage_reason",
+            "line_coverage_evaluator_version",
+            "line_coverage_formula_version",
+            "line_coverage_tool_version",
+            "branch_coverage_state",
+            "branch_coverage_numerator",
+            "branch_coverage_denominator",
+            "branch_coverage_unit",
+            "branch_coverage_reason",
+            "branch_coverage_evaluator_version",
+            "branch_coverage_formula_version",
+            "branch_coverage_tool_version",
+            "mutation_score_state",
+            "mutation_score_numerator",
+            "mutation_score_denominator",
+            "mutation_score_unit",
+            "mutation_score_reason",
+            "mutation_score_evaluator_version",
+            "mutation_score_formula_version",
+            "mutation_score_tool_version",
+            "assertion_quality_state",
+            "assertion_quality_numerator",
+            "assertion_quality_denominator",
+            "assertion_quality_unit",
+            "assertion_quality_reason",
+            "assertion_quality_evaluator_version",
+            "assertion_quality_formula_version",
+            "assertion_quality_tool_version",
+            "execution_duration_state",
+            "execution_duration_numerator",
+            "execution_duration_denominator",
+            "execution_duration_unit",
+            "execution_duration_reason",
+            "execution_duration_evaluator_version",
+            "execution_duration_formula_version",
+            "execution_duration_tool_version",
+            "generation_success_rate_state",
+            "generation_success_rate_numerator",
+            "generation_success_rate_denominator",
+            "generation_success_rate_unit",
+            "generation_success_rate_reason",
+            "generation_success_rate_evaluator_version",
+            "generation_success_rate_formula_version",
+            "generation_success_rate_tool_version",
+            "error_message",
+            "created_at"
+          ],
+          "content_type": "text/csv",
+          "http_status": 200
+        }
+      },
+      "case_ids": [
+        "BB-116"
+      ],
+      "case_modules": {
+        "BB-116": "REPORT-AUDIT-BE"
+      },
+      "defect_id": "SYS-007",
+      "defect_status": "Closed",
+      "endpoint": "GET /api/v1/projects/{project_id}/reports/exports/{results,runs}.csv",
+      "finding": "4c13253",
+      "id": "PROBE-CSV-RESULTS-ALIAS",
+      "module": "REPORT-AUDIT-BE",
+      "status": "Pass"
+    }
+  ],
+  "sha256": {
+    "Lab1_Black_Box_Test_Cases.xlsx": "91bdd08c92c89b8914dfba66207a1986c0b0466abbefc3a3d9d7bae1af6f99fc",
+    "Lab4_System_Test_Defect_Log.xls": "f8e5362b96aa8e58728aa53cd226e7ae75aacbece6eb6311044b09b89019e6e5",
+    "Lab4_System_Test_Defect_Log.xlsx": "c4b1aad092b86e32f83ac0299e917d6bd11bbf181c03667a9aabba1751fbbe1d",
+    "docs/testing/lab4/System Test Defect Log.xls": "f8e5362b96aa8e58728aa53cd226e7ae75aacbece6eb6311044b09b89019e6e5",
+    "docs/testing/lab4/System Test Defect Log.xlsx": "c4b1aad092b86e32f83ac0299e917d6bd11bbf181c03667a9aabba1751fbbe1d"
+  },
+  "test_suites": {
+    "backend": {
+      "duration_seconds": 141.744,
+      "errors": 0,
+      "failed": 0,
+      "passed": 354,
+      "skipped": 0,
+      "source": "/tmp/sys_backend_junit.xml",
+      "suite": "pytest integration + performance",
+      "tests": 354
+    },
+    "e2e_api": {
+      "classification": "E2E fixture drift after 3cd89fc (SRS v1.2)",
+      "collected": 58,
+      "command": "python e2e_tests/run_e2e.py --suite api",
+      "duration_seconds": 153.14,
+      "environment": "isolated Docker Compose",
+      "failed": 3,
+      "failures": [
+        {
+          "code": "NOT_FOUND",
+          "http_status": 404,
+          "reason": "Unevaluated execution_id",
+          "test": "test_fe06_run_scoped_evaluation_and_assertion_review_persistence"
+        },
+        {
+          "code": "INPUT_INVALID",
+          "http_status": 422,
+          "reason": "Unlinked dataset_revision",
+          "test": "test_fe02_detect_source_dataset_and_parameter_drift_as_incomparable"
+        },
+        {
+          "code": "INPUT_INVALID",
+          "http_status": 422,
+          "reason": "Mismatched CSV function_name",
+          "test": "test_t4_s1_full_handover_pipeline_mailpit_to_csv_export"
+        }
+      ],
+      "passed": 55,
+      "source": "/tmp/sys_e2e_api.log"
+    },
+    "frontend": {
+      "eslint_duration_seconds": 3.738,
+      "eslint_error_count": 0,
+      "eslint_exit_code": 0,
+      "eslint_files_checked": 183,
+      "eslint_source": "eslint . --format json (frontend)",
+      "eslint_warning_count": 0,
+      "failed": 0,
+      "passed": 708,
+      "source": "/tmp/sys_frontend_vitest.json",
+      "suite": "Vitest",
+      "suites": 161,
+      "suites_failed": 0,
+      "suites_passed": 161,
+      "tests": 708
+    }
+  }
+}

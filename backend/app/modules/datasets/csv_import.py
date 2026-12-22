@@ -19,6 +19,7 @@ csv.field_size_limit(MAX_REQUEST_BYTES)
 class CsvRow:
     row_number: int
     values: list[str]
+    error: str | None = None
 
 
 @dataclass
@@ -99,13 +100,12 @@ def parse_csv(
             raise _schema("Malformed CSV row", f"rows.{number}") from exc
         if not values:  # Empty physical lines do not become tasks.
             continue
+        error = None
         if len(values) != len(headers):
-            raise _schema(
-                f"CSV row must contain {len(headers)} columns", f"rows.{number}"
-            )
+            error = f"CSV row must contain {len(headers)} columns, got {len(values)}"
         if len(rows) >= MAX_ROWS:
             raise _schema(f"CSV must contain at most {MAX_ROWS} rows", "rows")
-        rows.append(CsvRow(number, values))
+        rows.append(CsvRow(number, values, error))
     if not rows:
         raise _schema("CSV must contain at least one data row", "rows")
     return ParsedCsv(headers, delimiter, rows)
@@ -183,7 +183,11 @@ def map_csv(parsed: ParsedCsv, mapping: dict) -> tuple[dict[str, str], list[dict
     rows: list[dict] = []
     for row in parsed.rows:
         canonical: dict = {"row_number": row.row_number}
+        if row.error:
+            canonical["csv_error"] = row.error
         for target, index in indices.items():
+            if index >= len(row.values):
+                continue
             value = row.values[index]
             if target == "function_name" or value.strip():
                 canonical[target] = value

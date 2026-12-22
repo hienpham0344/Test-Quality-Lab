@@ -1,51 +1,35 @@
-# Postman
+# LLM Test Quality Lab API in Postman
 
-- `test-quality-lab.postman_collection.json` - one folder per module, one request per endpoint,
-  plus error/lifecycle checks and status/schema assertions.
-- `local.postman_environment.json` - local values and empty placeholder IDs only; token and API
-  credential variables are empty secrets.
+Import `test-quality-lab.postman_collection.json` (Collection v2.1) and `local.postman_environment.json`. Select **LLM Test Quality Lab - local** and start the [local stack](../../development/setup.md). The collection contains 94 requests in 12 folders. Choose the requests for your scenario. Some sign out, cancel jobs, delete data or intentionally produce an error.
 
-## Folders
+## Set up a local project
 
-- `auth` - registration, email verification via Mailpit, sign-in/sign-out, token refresh, and
-  password reset (`docs/api/contracts/auth.md`).
-- `ai-configs` - Sprint 3 LLM provider catalog (`groq`, `gemini`, `openrouter`), encrypted
-  credential upsert, KEK envelope rotation, masked listing, and deletion
-  (`docs/api/contracts/ai-config.md`).
-- `prompts` - Sprint 3/4 `L1`-`L5` strategy listing, readiness check, atomic `L1`-`L5` bundle
-  finalization, immutable version registration (using clearly labeled non-official test examples
-  because official `L1`-`L5` wording remains unapproved under SRS `TBD-04`), version history,
-  approval, and deterministic rendering (`docs/api/contracts/prompts.md`).
-- `experiments` - Sprint 3 matrix validation (`<= 1000` planned runs), draft creation/listing/patch,
-  and append-only immutable snapshot freezing and retrieval (`docs/api/contracts/experiments.md`).
-- `generation` - Sprint 4 dashboard inspection, idempotent snapshot generation queue launch (`202`),
-  and active job cancellation (`docs/api/contracts/generation.md`).
-- `evaluations` - Sprint 6 static AST + verified trace evaluation (`0.0` vs `N/A`/`FAILED`/`TIMEOUT`),
-  snapshot generation-success calculation, and human assertion rubric reviews
-  (`docs/api/contracts/evaluations.md`).
-- `reports` - Sprint 7 live summary & filtered results, sanitized RFC 4180 CSV exports (`runs.csv`
-  and `strategy-comparison.csv`), and safe run result deletion (`docs/api/contracts/reports.md`).
-- `audit` - Sprint 7 owner-scoped audit trail (`GET /audit-events`), project SHA-256 integrity
-  verification, orphan artifact cleanup, and secret-free backup export/restore
-  (`docs/operations/backup-restore.md`).
+1. Set private local values for `password` and `newPassword` before using **auth**. Register, retrieve the verification link through the Mailpit request, verify and sign in. Successful login sets `accessToken` and `refreshToken`. Protected requests inherit Bearer authentication. Sign in again after logout or password reset. Registration is limited to five requests per minute per IP.
+2. In **projects**, send `POST /projects` to set `project_id`. The remaining requests cover listing, reading, editing, revision history and error responses.
+3. In **sources**, send either `POST /sources` example. Paste uses JSON and upload sends raw UTF-8 Python with `Content-Type: text/x-python` and `X-Filename: add.py`. Each creates a source and updates `source_id` and `source_revision`. Running both leaves the second selected. List sources, list revisions and get the selected revision with `GET /sources/{{source_id}}/versions/{{source_revision}}`.
+4. Run **datasets** in order. The example row refers to `add` and has no embedded code. It becomes selectable after linking the source.
 
-## Usage
+| Request under `/projects/{{project_id}}/datasets` | Result |
+|---|---|
+| `POST /preview` | Upload raw CSV bytes, inspect headers and physical line 2 without saving. |
+| `POST /import?mapping=…` | Resend the same bytes. Map `task_id`, `function_name`, `input_data` and `expected_output` to `task`, `target`, `args` and `expected`. Store `dataset_id` and `dataset_revision`. |
+| `POST /{{dataset_id}}/reference` | Link the owned Python revision and revalidate the `preview_only` row. |
+| `POST /{{dataset_id}}/selection` | Select `row_numbers: [2]`. Both reference and selection save a new revision and update `dataset_revision`. |
+| `GET` on the collection, `GET /{{dataset_id}}` and `GET /{{dataset_id}}/versions/{{dataset_revision}}` | List datasets, read the current dataset and check the selected immutable revision. |
 
-1. Start the local stack (`docker compose up -d`), import both JSON files into Postman, and select
-   the **Test Quality Lab - local** environment.
-2. Run `auth` to populate `accessToken` (inherited via collection-level Bearer auth). The register
-   request creates a fresh email each run, and the Mailpit helper requests copy verification/reset
-   tokens into the environment. Public auth routes are rate limited per IP: wait a minute between
-   full runs.
-3. Before running the Sprint 3 folders (`ai-configs`, `prompts`, `experiments`), set `project_id`,
-   `source_id`, `dataset_id`, and `provider_api_key_placeholder` in your local Postman environment
-   current values. Creating an experiment and freezing a snapshot automatically populate
-   `experiment_id` and `snapshot_id`. Note that `DELETE /projects/{{project_id}}/ai-configs/groq`
-   removes the stored credential, so re-run `PUT /projects/{{project_id}}/ai-configs/groq` before
-   freezing an experiment snapshot that targets `groq`.
+See the [source](../contracts/sources.md) and [dataset](../contracts/datasets.md) contracts for limits and error codes.
 
-Command line (`auth` flow):
-`npx newman run docs/api/postman/test-quality-lab.postman_collection.json --folder auth -e docs/api/postman/local.postman_environment.json`
+## Remaining folders
 
-Never commit real API keys, tokens, or passwords: keep secret placeholders empty and clear current
-values before exporting.
+| Folder | Requests and prerequisites |
+|---|---|
+| `ai-configs` | Provider catalog, configuration, masked listing, rotation and deletion. Configure `provider_api_key_placeholder` locally before upsert. Restore the provider after deletion if a snapshot needs it. |
+| `prompts` | List, version, approve and render project-scoped `USER_CUSTOM` examples, check readiness and finalize a bundle. Official templates remain unbundled under `TBD-04`. |
+| `experiments` | Validate, create, list and edit drafts. The example uses row 2 and the stored source and dataset revisions. Creation sets `experiment_id` and freezing sets `snapshot_id`. List and read snapshots. |
+| `generation` | Inspect the dashboard, start a job, inspect artifacts and cancel an active job. A live start can contact the configured provider. |
+| `executions` | Trigger, list, read and cancel executions. Untrusted execution stays blocked by `SANDBOX_DISABLED`. |
+| `evaluations` | Evaluate a run, check rejected client evidence, review assertions and compute generation success. |
+| `reports` | Summary, progress with optional `snapshot_id` and `experiment_id`, history, strategy summary and results. Successful CSV checks need matching rows. The collection checks 137 `runs.csv` columns, nine fields per metric in `strategy-comparison.csv`, and `422 INPUT_INVALID` for empty exports. Run deletion is destructive and rejects non-terminal states with `409 RUN_INVALID_STATE`. |
+| `audit` | Read audit events, check integrity, clean up orphaned artifacts and export or restore backups. |
+
+Keep passwords, tokens and provider keys out of shared files. Clear local values and captured responses before exporting a collection or environment.

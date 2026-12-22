@@ -220,11 +220,7 @@ class GenerationRepository:
 
     def resume_paused(self, job: GenerationJob, at: datetime) -> None:
         for run in self.list_job_runs(job.id, lock=True):
-            if run.status == GenerationRunStatus.PAUSED or (
-                run.status == GenerationRunStatus.FAILED
-                and (run.error_info or {}).get("code")
-                in ("PROVIDER_QUOTA_EXHAUSTED", "PROVIDER_RATE_LIMITED")
-            ):
+            if run.status == GenerationRunStatus.PAUSED:
                 if self.transition_run(run, run.status, GenerationRunStatus.QUEUED, at):
                     run.finished_at = None
                     run.error_info = None

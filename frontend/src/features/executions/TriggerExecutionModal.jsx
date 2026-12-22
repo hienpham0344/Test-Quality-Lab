@@ -1,6 +1,6 @@
 import { Modal } from '../../components/common/Modal'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Play, RefreshCw, ShieldAlert, X } from 'lucide-react'
+import { AlertTriangle, Play, RefreshCw, ShieldAlert, ShieldCheck, X } from 'lucide-react'
 
 export function TriggerExecutionModal({
   runs = [],
@@ -14,6 +14,7 @@ export function TriggerExecutionModal({
   onConfirm,
   onClose,
   isSubmitting = false,
+  sandboxEnabled = false,
 }) {
   const eligibleRuns = useMemo(
     () => runs.filter((r) => r.status === 'COMPLETED' && r.artifact_eligible === true),
@@ -112,14 +113,24 @@ export function TriggerExecutionModal({
       </div>
 
       {/* Security notice */}
-      <div className="mt-4 rounded-lg border border-amber-800/60 bg-amber-950/30 p-3 text-xs text-amber-300/90 flex items-start gap-2">
-        <ShieldAlert size={16} className="shrink-0 mt-0.5 text-amber-400" />
-        <span>
-          Untrusted Python execution is currently disabled: execution of generated tests is disabled until the sandbox
-          security review passes. This run will be recorded as BLOCKED, nothing will be executed, and coverage and
-          mutation metrics will show N/A.
-        </span>
-      </div>
+      {sandboxEnabled ? (
+        <div className="mt-4 rounded-lg border border-emerald-800/60 bg-emerald-950/25 p-3 text-xs text-emerald-300/90 flex items-start gap-2">
+          <ShieldCheck size={16} className="shrink-0 mt-0.5 text-emerald-400" />
+          <span>
+            Isolated Docker runtime is active: this suite will run inside a digest-pinned sandbox container
+            (1 CPU, 1 GiB RAM, 60s limit, network disabled, custom seccomp) to measure JUnit, coverage, and mutation metrics.
+          </span>
+        </div>
+      ) : (
+        <div className="mt-4 rounded-lg border border-amber-800/60 bg-amber-950/30 p-3 text-xs text-amber-300/90 flex items-start gap-2">
+          <ShieldAlert size={16} className="shrink-0 mt-0.5 text-amber-400" />
+          <span>
+            Untrusted Python execution is currently disabled: execution of generated tests is disabled until the sandbox
+            security review passes. This run will be recorded as BLOCKED, nothing will be executed, and coverage and
+            mutation metrics will show N/A.
+          </span>
+        </div>
+      )}
 
       <form onSubmit={handleSubmit} className="mt-4 space-y-4">
         <div>

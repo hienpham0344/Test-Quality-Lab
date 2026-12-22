@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import uuid
 
 import pytest
@@ -202,7 +203,7 @@ def _seed_run(
             repeat_index=ordinal,
             status=status,
             attempt_count=attempt_count,
-            generated_code=generated_code,
+            generated_code=json.dumps({"test_module": generated_code}) if generated_code else generated_code,
             parsed_code=eff_parsed,
             artifact_sha256=art_sha,
             error_info=error_info,
@@ -686,6 +687,18 @@ def test_assertion_rubric_reviews_drive_assertion_quality_with_redaction_and_app
     )
     assert aq_0["state"] == "MEASURED" and aq_0["numeric_value"] == 0.0
 
+    path = f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}"
+    for label, expected in [("TRIVIAL", 0.0), ("EFFECTIVE", 50.0), ("TRIVIAL", 0.0)]:
+        review = {"assertion_id": "AST-01", "rubric_label": label}
+        assert client.put(f"{path}/assertion-reviews", json={"reviews": [review]}).status_code == 200
+        evaluated = client.post(f"{path}/evaluate")
+        latest = client.get(path)
+        assert latest.status_code == evaluated.status_code == 200
+        assert latest.json()["evaluation_key"] == evaluated.json()["evaluation_key"]
+        for result in (evaluated, latest):
+            records = {m["metric_name"]: m for m in result.json()["metric_records"]}
+            assert records["assertion_quality"]["numeric_value"] == expected
+
     # Unknown assertion ID rejected with 422 INPUT_INVALID
     bad_ast = client.put(
         f"/api/v1/projects/{project_id}/evaluations/runs/{run_id}/assertion-reviews",
@@ -817,7 +830,7 @@ def test_resolves_generation_run_table_directly_when_stacked_with_s4(eval_env) -
                     repeat_index=1,
                     status="COMPLETED",
                     attempt_count=1,
-                    generated_code="def test_add_from_db():\n    assert add(4, 5) == 9\n",
+                    generated_code=json.dumps({"test_module": "def test_add_from_db():\n    assert add(4, 5) == 9\n"}),
                     created_at=now,
                     updated_at=now,
                 ),

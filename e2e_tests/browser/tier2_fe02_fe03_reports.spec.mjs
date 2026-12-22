@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { test, expect } from '@playwright/test';
 import {
+  apiRequest,
   approvePrompts,
   configureGroq,
   createDataset,
@@ -18,6 +19,19 @@ import {
 
 const CALC_V1 = 'def add(a: int, b: int) -> int:\n    return a + b\n';
 const CALC_V2 = 'def add(a: int, b: int) -> int:\n    return (a + b) + 0\n';
+
+const APPENDIX_D_METRICS = [
+  'structural_validity', 'syntax_validity', 'pytest_collection', 'runtime_pass_rate',
+  'line_coverage', 'branch_coverage', 'mutation_score', 'assertion_quality',
+  'execution_duration', 'generation_success_rate',
+];
+
+function expectResultsHeaders(headers) {
+  expect(headers).toHaveLength(137);
+  expect(headers).toEqual(expect.arrayContaining([
+    ...APPENDIX_D_METRICS, 'seed_omission_reason', 'timeout_seconds', 'oracle_is_ground_truth',
+  ]));
+}
 
 function defaultAddRow(overrides = {}) {
   return {
@@ -655,28 +669,34 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
     await installAuthToken(page, user.accessToken);
     await gotoResultsReady(page, `/projects/${fe03Proj.id}/results`);
 
-    // 1. Search filter with zero matching runs exports header-only CSV cleanly
+    // 1. Block stale downloads during debounce and refuse an empty export on both endpoints.
+    const exportButton = page.getByTestId('export-csv-btn');
+    await expect(exportButton).toBeEnabled();
+    const downloads = [];
+    page.on('download', (download) => downloads.push(download));
     await page.getByTestId('search-results-input').fill('nonexistent-filter-xyz');
-    const dlPromise = page.waitForEvent('download');
-    await page.getByTestId('export-csv-btn').click();
-    const parsed = parseCsv(await readDownloadText(await dlPromise));
-    expect(parsed.headers).toHaveLength(134);
-    expect(parsed.headers).toEqual(
-      expect.arrayContaining([
-        'structural_validity',
-        'syntax_validity',
-        'pytest_collection',
-        'runtime_pass_rate',
-        'line_coverage',
-        'branch_coverage',
-        'mutation_score',
-        'assertion_quality',
-        'execution_duration',
-        'generation_success_rate',
-      ]),
-    );
-    expect(parsed.rows).toHaveLength(0);
-    await expect(page.getByTestId('dashboard-feedback')).toContainText(/Downloaded/i);
+    expect(await exportButton.isDisabled()).toBe(true);
+    await expect(page.getByTestId('history-total')).toHaveText('0 matching runs');
+    await expect(page.getByTestId('results-no-matches-state')).toBeVisible();
+    await expect(exportButton).toBeDisabled();
+
+    for (const path of [
+      'runs.csv?search=nonexistent-filter-xyz',
+      'strategy-comparison.csv?model=nonexistent-filter-xyz',
+    ]) {
+      const { data } = await apiRequest(`/projects/${fe03Proj.id}/reports/exports/${path}`, {
+        token: user.accessToken,
+        expectedStatus: 422,
+      });
+      expect(data.detail).toMatchObject({
+        code: 'INPUT_INVALID',
+        message: 'No matching report rows available to export',
+      });
+    }
+    expect(downloads).toHaveLength(0);
+    await page.getByTestId('no-matches-reset-btn').click();
+    await expect(page.getByTestId('history-total')).toHaveText('3 matching runs');
+    await expect(exportButton).toBeEnabled();
 
     // 2. Server function filter with zero matching runs displays no-matches state and disables export
     await page.getByTestId('filter-function-input').fill('nonexistent_fn_xyz');
@@ -720,6 +740,7 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
     const historyDlPromise = page.waitForEvent('download');
     await page.getByTestId('export-csv-btn').click();
     const historyParsed = parseCsv(await readDownloadText(await historyDlPromise));
+    expectResultsHeaders(historyParsed.headers);
     expect(historyParsed.rows).toHaveLength(1);
     expect(historyParsed.rows[0].run_id).toBe(fe03Runs.L1.id);
     expect(historyParsed.rows[0].strategy).toBe('L1');
@@ -732,6 +753,13 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
     const compDlPromise = page.waitForEvent('download');
     await page.getByTestId('export-comparison-csv-btn').click();
     const compParsed = parseCsv(await readDownloadText(await compDlPromise));
+    const suffixes = [
+      'mean', 'min', 'max', 'pooled', 'pooled_numerator', 'pooled_denominator',
+      'valid_samples', 'excluded', 'unit',
+    ];
+    for (const metric of APPENDIX_D_METRICS) {
+      expect(compParsed.headers).toEqual(expect.arrayContaining(suffixes.map((s) => `${metric}_${s}`)));
+    }
     expect(compParsed.rows.map((r) => r.strategy)).toEqual(['L1']);
     expect(Number(compParsed.rows[0].total_runs)).toBe(1);
     expect(compParsed.rows.find((r) => r.strategy === 'L2')).toBeUndefined();
@@ -812,21 +840,7 @@ test.describe('FE-02 & FE-03 Tier 2: Provenance Edge Cases, Missing Evidence, CS
     expect(rawCsv).toContain('"Suite ""Alpha"", Beta — kiểm thử 🧪 #1"');
 
     const parsed = parseCsv(rawCsv);
-    expect(parsed.headers).toHaveLength(134);
-    expect(parsed.headers).toEqual(
-      expect.arrayContaining([
-        'structural_validity',
-        'syntax_validity',
-        'pytest_collection',
-        'runtime_pass_rate',
-        'line_coverage',
-        'branch_coverage',
-        'mutation_score',
-        'assertion_quality',
-        'execution_duration',
-        'generation_success_rate',
-      ]),
-    );
+    expectResultsHeaders(parsed.headers);
     expect(parsed.rows).toHaveLength(1);
     expect(parsed.rows[0].suite_name).toBe(`${trickyExpName} #1`);
     expect(parsed.rows[0].dataset_name).toBe(`dataset_rev_${ds.revision}.csv`);

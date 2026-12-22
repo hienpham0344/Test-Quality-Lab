@@ -158,7 +158,7 @@ def test_csv_preview_is_bounded_but_validates_all_rows(api):
     assert preview.status_code == 200
     assert preview.json()["row_count"] == 25
     assert len(preview.json()["preview_rows"]) == 20
-    malformed = client.post(url, content=data + b"bad,width,extra\n", headers=headers)
+    malformed = client.post(url, content=data + b'bad,"unclosed\n', headers=headers)
     assert malformed.status_code == 422
     assert "rows.27" in malformed.json()["detail"]["fields"]
 
@@ -181,7 +181,7 @@ def test_csv_import_rejects_invalid_mapping_without_persisting(api, mapping):
 
 
 @pytest.mark.parametrize("action", ["preview", "import"])
-@pytest.mark.parametrize("data", [b"\xff", b"name,name\nf,g\n", b"name,note\nf\n"])
+@pytest.mark.parametrize("data", [b"\xff", b"name,name\nf,g\n", b'name,note\nf,"missing end\n'])
 def test_csv_endpoints_report_encoding_and_schema_errors(api, action, data):
     client, project_id, _, _ = api
     base = f"/api/v1/projects/{project_id}/datasets"
@@ -271,6 +271,38 @@ def api_with_db():
         yield client, project_id, owner_id, other_id, engine
     app.dependency_overrides.clear()
     engine.dispose()
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_selection_backfills_legacy_source_origin_only_on_new_revision(api_with_db, linked):
+    client, pid, _, _, engine = api_with_db
+    base = f"/api/v1/projects/{pid}"
+    source = client.post(f"{base}/sources", json={"code": "def f(): return 1\n"}).json()
+    dataset_id = uuid.uuid4()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    rows = [
+        {"row_number": 2, "function_name": "f", "status": "valid", "source_sha256": "a" * 64},
+        {"row_number": 3, "function_name": "g", "status": "valid", "source_sha256": "b" * 64,
+         "source_origin": "embedded"},
+        {"row_number": 4, "status": "preview_only", "source_sha256": None},
+    ]
+    with Session(engine) as db:
+        db.add(Dataset(id=dataset_id, project_id=pid, current_revision=1, created_at=now, updated_at=now))
+        db.add(DatasetVersion(
+            dataset_id=dataset_id, revision=1, sha256="0" * 64, input_rows=rows, rows=rows,
+            selected_rows=[], created_at=now,
+            reference_source_id=uuid.UUID(source["source_id"]) if linked else None,
+            reference_revision=1 if linked else None,
+        ))
+        db.commit()
+    path = f"{base}/datasets/{dataset_id}"
+    result = client.post(f"{path}/selection", json={"row_numbers": [2, 3]})
+    assert result.status_code == 200
+    current = result.json()["rows"]
+    assert [r["has_embedded_source"] for r in current] == [not linked, True, False]
+    assert current[0]["source_origin"] == ("reference" if linked else "embedded")
+    assert current[1]["source_origin"] == "embedded"
+    assert client.get(f"{path}/versions/1").json()["rows"] == rows
 
 
 def test_post_datasets_nested_surrogates_and_vietnamese_emoji_db_consistency(api_with_db):
@@ -593,7 +625,7 @@ def test_csv_upload_exact_limit_and_bounded_original(api_with_db, size):
     with Session(engine) as db:
         dataset = db.scalar(select(Dataset))
         assert dataset.original_sha256 == digest
-        assert dataset.original_csv == (data if size <= 1024 * 1024 else None)
+        assert dataset.original_csv == data
     if size == CSV_MAX_REQUEST_BYTES:
         for endpoint in ("preview", "import"):
             response = client.post(f"{base}/{endpoint}", params=params, content=data + b"x", headers=headers)

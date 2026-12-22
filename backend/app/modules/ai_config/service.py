@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Literal
 
 from pydantic import SecretStr
 from sqlalchemy.orm import Session
@@ -12,6 +13,7 @@ from app.infrastructure.llm import (
     PROVIDER_CATALOG,
     GenerationParameters,
     ProviderId,
+    ProviderRegistry,
     parse_provider_id,
     validate_model_id,
 )
@@ -21,6 +23,8 @@ from app.modules.ai_config.schemas import (
     ProviderCatalogEntry,
     ProviderCredentialInput,
     ProviderCredentialOutput,
+    ProviderModelEntry,
+    ProviderModelsOutput,
 )
 from app.modules.audit.service import AuditAction, AuditService
 from app.modules.projects.repository import ProjectRepository
@@ -38,7 +42,7 @@ class AIConfigService:
     def _aad(project_id: uuid.UUID, provider: ProviderId) -> str:
         return f"{project_id}:{provider.value}"
 
-    def _require_project(self, owner_id: uuid.UUID, project_id: uuid.UUID) -> None:
+    def require_project(self, owner_id: uuid.UUID, project_id: uuid.UUID) -> None:
         if self.projects.get(owner_id, project_id) is None:
             raise AppError(ErrorCode.NOT_FOUND, "Project not found")
 
@@ -69,7 +73,7 @@ class AIConfigService:
     def list_catalog(
         self, owner_id: uuid.UUID, project_id: uuid.UUID
     ) -> list[ProviderCatalogEntry]:
-        self._require_project(owner_id, project_id)
+        self.require_project(owner_id, project_id)
         return [
             ProviderCatalogEntry(id=item.id, label=item.label, auth_scheme=item.auth_scheme)
             for item in PROVIDER_CATALOG
@@ -78,7 +82,7 @@ class AIConfigService:
     def list_configured(
         self, owner_id: uuid.UUID, project_id: uuid.UUID
     ) -> list[ProviderCredentialOutput]:
-        self._require_project(owner_id, project_id)
+        self.require_project(owner_id, project_id)
         vault = self._require_vault()
         return [self._to_output(row, vault) for row in self.repo.list_by_project(project_id)]
 
@@ -89,7 +93,7 @@ class AIConfigService:
         provider_raw: str,
         payload: ProviderCredentialInput,
     ) -> ProviderCredentialOutput:
-        self._require_project(owner_id, project_id)
+        self.require_project(owner_id, project_id)
         provider = parse_provider_id(provider_raw)
         model = validate_model_id(payload.default_model)
         if provider == ProviderId.GEMINI and ("/" in model or ":" in model):
@@ -144,7 +148,7 @@ class AIConfigService:
     def rotate_encryption(
         self, owner_id: uuid.UUID, project_id: uuid.UUID, provider_raw: str
     ) -> ProviderCredentialOutput:
-        self._require_project(owner_id, project_id)
+        self.require_project(owner_id, project_id)
         provider = parse_provider_id(provider_raw)
         vault = self._require_vault()
         record = self.repo.lock_credential(project_id, provider.value)
@@ -165,7 +169,7 @@ class AIConfigService:
     def delete_credential(
         self, owner_id: uuid.UUID, project_id: uuid.UUID, provider_raw: str
     ) -> None:
-        self._require_project(owner_id, project_id)
+        self.require_project(owner_id, project_id)
         provider = parse_provider_id(provider_raw)
         record = self.repo.lock_credential(project_id, provider.value)
         if record is None:
@@ -177,7 +181,7 @@ class AIConfigService:
     def get_credential_metadata(
         self, owner_id: uuid.UUID, project_id: uuid.UUID, provider_raw: str | ProviderId
     ) -> ProviderCredential:
-        self._require_project(owner_id, project_id)
+        self.require_project(owner_id, project_id)
         provider = (
             provider_raw
             if isinstance(provider_raw, ProviderId)
@@ -199,3 +203,54 @@ class AIConfigService:
         provider = ProviderId(record.provider)
         vault = self._require_vault()
         return vault.decrypt(record.encrypted_secret, aad=self._aad(project_id, provider))
+
+    def list_models(
+        self,
+        owner_id: uuid.UUID,
+        project_id: uuid.UUID,
+        provider_raw: str | ProviderId,
+        registry: ProviderRegistry,
+        *,
+        api_key: SecretStr | None = None,
+    ) -> ProviderModelsOutput:
+        self.require_project(owner_id, project_id)
+        provider = (
+            provider_raw
+            if isinstance(provider_raw, ProviderId)
+            else parse_provider_id(provider_raw)
+        )
+        source: Literal["saved_key", "provided_key", "public"]
+        secret: SecretStr | None
+        if api_key is not None:
+            secret = api_key
+            source = "provided_key"
+        else:
+            record = self.repo.get_by_provider(project_id, provider.value)
+            if record is not None:
+                vault = self._require_vault()
+                secret = vault.decrypt(record.encrypted_secret, aad=self._aad(project_id, provider))
+                source = "saved_key"
+            elif provider == ProviderId.OPENROUTER:
+                secret = None
+                source = "public"
+            else:
+                raise AppError(
+                    ErrorCode.CREDENTIAL_MISSING,
+                    f"No encrypted API key configured for provider '{provider.value}'",
+                    {"provider": provider.value},
+                )
+
+        adapter = registry.get(provider)
+        entries = [
+            ProviderModelEntry(
+                id=item.id,
+                label=item.label,
+                context_length=item.context_length,
+            )
+            for item in adapter.list_models(secret)
+        ]
+        return ProviderModelsOutput(
+            provider=provider,
+            source=source,
+            models=entries,
+        )

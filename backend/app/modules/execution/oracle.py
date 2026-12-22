@@ -74,19 +74,31 @@ def outputs_match(expected: str, observed: str) -> bool:
     def numeric(value: Any) -> bool:
         return isinstance(value, (int, float)) and not isinstance(value, bool)
 
-    if numeric(left) and numeric(right):
-        return math.isclose(float(left), float(right), rel_tol=1e-9, abs_tol=1e-12)
-    return bool(type(left) is type(right) and left == right)
+    def same(a: Any, b: Any) -> bool:
+        if type(a) is int and type(b) is int:
+            return bool(a == b)
+        if numeric(a) and numeric(b):
+            try:
+                return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
+            except OverflowError:
+                return False
+        if type(a) is not type(b):
+            return False
+        if isinstance(a, dict):
+            return a.keys() == b.keys() and all(same(v, b[k]) for k, v in a.items())
+        if isinstance(a, (list, tuple)):
+            return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+        return bool(a == b)
+
+    return same(left, right)
 
 
 def _expected_text(raw: Any, *, provenance: Any = None, has_expected: bool = False) -> str | None:
     """Dataset rows keep expected_output as parsed JSON; preserve explicit JSON null via provenance."""
     if raw is None:
-        if provenance is not None or has_expected:
+        if provenance == "csv" or has_expected:
             return "null"
         return None
-    if isinstance(raw, str):
-        return raw.strip() or None
     return json.dumps(raw, ensure_ascii=False, sort_keys=True)
 
 

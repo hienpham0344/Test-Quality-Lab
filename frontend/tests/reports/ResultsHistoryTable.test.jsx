@@ -75,7 +75,16 @@ describe('ResultsHistoryTable (FR-RPT-003, FR-RPT-006)', () => {
     expect(row2.textContent).toContain('N/A')
     expect(get('[data-testid="inspect-run-btn-r3"]')).toBeNull()
     await act(async () => get('[data-testid="inspect-run-btn-r1"]').click())
-    expect(onInspectRun).toHaveBeenCalledWith(resultsById.get('r1'))
+    expect(onInspectRun).toHaveBeenCalledWith(expect.objectContaining({ ...resultsById.get('r1'), job_id: 'job-1', run_id: 'r1' }))
+  })
+
+  it.each(['PENDING', 'QUEUED', 'RUNNING', 'PAUSED', 'CANCELLING'])('blocks deletion while %s', async (status) => {
+    const onDeleteRun = vi.fn()
+    await render({ items: [item('active', status)], total: 1, onDeleteRun })
+    const button = get('[data-testid="delete-run-btn-active"]')
+    expect(button.disabled).toBe(true)
+    await act(async () => button.click())
+    expect(onDeleteRun).not.toHaveBeenCalled()
   })
 
   it('pages with offset/limit against the server total', async () => {

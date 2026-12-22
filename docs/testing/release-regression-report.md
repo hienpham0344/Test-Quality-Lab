@@ -4,13 +4,18 @@
 
 This report documents the automated verification baseline for **Test Quality Lab** aligned with **SRS v1.2** across Alembic migration head **`20261218_0017`**, all `56` Functional Requirements, all `10` `Phụ lục D` metric definitions, data integrity and security boundaries (`NFR-SEC-001`–`004`, `NFR-REL-001`–`002`, `NFR-DAT-001`–`002`, `NFR-OBS-001`, `NFR-REP-001`–`002`, `NFR-MNT-001`), and the Carbon Dark React workbench (`< 500 kB` code-split production chunks).
 
-| Verification Suite | Command Executed | Verified Result & Evidence Scope |
+The 2026-12-20 Lab 4 results below cover `feature/lab4-perform-test-and-report` at `4c13253`. Earlier migration and bundle checks retain their original scope. See the [execution report](lab4/Lab4_Test_Execution_And_Defect_Report.md) for the open source-ingestion defect and the three API E2E failures.
+
+| Verification Suite | Command or evidence | Verified Result & Evidence Scope |
 | :--- | :--- | :--- |
-| **Backend Ruff Lint** | `cd backend && .venv/bin/ruff check app tests ../sandbox/tests ../Lab3_AuthService_Automation.py ../outputs/backend-labs-latest` | **PASSED** (`All checks passed!`, `0` errors; strict `router -> service -> repository` layering across domain modules and Lab 1–3 scripts) |
+| **Backend Ruff & mypy** | `ruff check backend/app backend/tests` and `cd backend && mypy app` | **PASSED** on 2026-12-20. mypy checked 141 source files. See [unit evidence](lab4/unit-execution-evidence.json). |
 | **Wave 0 Schema & Migration `0017` Suite** | `cd backend && pytest -q tests/unit/test_srs_foundation.py tests/integration/test_srs_migration_0017.py tests/unit/test_session_service.py` | **PASSED** (Real `0016 -> 0017` Alembic upgrade on populated legacy DB, ORM metadata parity, `CSV_ONLY` snapshot hashes, `ck_prompt_versions_approved_schema`, `generation_attempts`, `executions` `ON DELETE CASCADE`, and `evaluation_key` constraints) |
-| **Backend Domain, Lab 3 & Sandbox Policy Suites** | `cd backend && .venv/bin/pytest tests/unit tests/integration ../Lab3_AuthService_Automation.py --cov=app --cov-branch` + `cd backend && .venv/bin/pytest -q ../sandbox/tests tests/performance` | **PASSED** (`1,152/1,152` unit/integration/Lab3 tests passing: `727` unit + `335` integration + `90` Lab3, `12` `live` tests deselected; `93.90%` statement / `82.08%` branch / `91.21%` combined coverage; plus `19/19` passing across `sandbox/tests` (`18` fail-closed & Compose isolation) and `tests/performance` (`1` read-latency test)) |
-| **Frontend ESLint Check** | `cd frontend && npm run lint` | **PASSED** (`0` ESLint errors across all Carbon Dark components, routes, and feature modules) |
-| **Frontend Vitest Unit & Component Suite** | `cd frontend && npx vitest run --reporter=json --outputFile=../outputs/backend-labs-latest/frontend-vitest.json` | **PASSED** (`54/54` test files, `642/642` tests passing across setup, shell, onboarding, executions, evaluations, reports, and audit) |
+| **Backend Domain & Lab 3** | `PYTHONPATH=backend backend/.venv/bin/python -B -m pytest -c backend/pyproject.toml Lab3_AuthService_Automation.py backend/tests/unit backend/tests/integration --cov=app --cov-branch` | **PASSED** on 2026-12-20. 1,250/1,250 passed (807 unit + 353 integration + 90 Lab 3). Coverage reached 94.37% statement, 83.78% branch and 91.92% combined. |
+| **Sandbox Policy & Performance** | `cd backend && .venv/bin/python -B -c 'import pytest, uvloop; uvloop.install(); raise SystemExit(pytest.main(["-p", "no:cacheprovider", "-q", "../sandbox/tests", "tests/performance", "--tb=line"]))'` | **PASSED** in a separate check with uvloop. 19/19 passed (18 sandbox policy + 1 read-latency test). The same performance case also appears in the 354/354 integration and performance run. |
+| **Frontend ESLint Check** | `eslint . --format json` in `frontend` via the [system builder](../../scripts/lab4/build_system_lab4.py) | **PASSED** on 2026-12-20. ESLint checked 183 files with 0 errors and 0 warnings (exit 0). |
+| **Frontend Vitest Unit & Component Suite** | [System evidence](lab4/system-execution-evidence.json) and `/tmp/sys_frontend_vitest.json` | **PASSED** on 2026-12-20. 708/708 tests passed in 161/161 suites across 55/55 test files. The raw report lists one `testResults` entry per file. |
+| **Lab 4 Deliverables Verifier** | `backend/.venv/bin/python scripts/lab4/verify_lab4_deliverables.py` | **PASSED** with `--root` pointing to the assembled package. 0 errors, 19 files scanned and 9 workbooks recalculated with LibreOfficeKit. The scan includes the five Markdown documents. |
+| **Black-box probes & API E2E** | [System evidence](lab4/system-execution-evidence.json) and `python e2e_tests/run_e2e.py --suite api` | **PARTIAL**. 6/7 probes passed. `BB-053` → `SYS-001` remains Open. Isolated Docker Compose API E2E passed 55/58 with 3 fixture failures after `3cd89fc`. |
 | **Frontend Production Bundle Split Check** | `cd frontend && npm run build` | **PASSED** (`18` JS chunks emitted, **every chunk `< 500 kB`**, max chunk `react-core` `~223 kB`, `0` chunk-size warnings) |
 
 > **Honest Scope & Locked Governance Gates (`AGENTS.md`, `Phụ lục F`, `Phụ lục I`)**:
@@ -47,14 +52,27 @@ This report documents the automated verification baseline for **Test Quality Lab
 
 ---
 
-## 4. Lab 1–3 Deliverables Baseline (`2026-12-19`)
+## 4. Lab 1–4 Deliverables & Defect Log Baseline (2026-12-20)
 
-Verified via `outputs/backend-labs-latest/workbook-qa.json` (`PASS`, `0` formula errors across all 3 workbooks) and `outputs/backend-labs-latest/delivery-manifest.json` (byte-for-byte identical between repository root and `outputs/backend-labs-latest/`):
+The [Lab 4 package index](lab4/README.md) lists the two root BIFF8 XLS logs, their identical XLS copies and the two XLSX logs under `docs/testing/lab4/`, execution summaries and tooling. The following sizes and SHA-256 digests identify the assembled release files. Each log contains a single `Defects` sheet.
 
-| Deliverable | Version | Sheets (Charts) | Test Counts & Result | Bytes | SHA-256 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `Lab1_Black_Box_Test_Cases.xlsx` | `v1.4` (`TQL_LAB1_BB_v1.4`) | `24` (`0` charts) | `989` cases (`982` Pass, `0` Fail, `7` Untested; `642` FE Vitest + `340` BE [`335` integration + `2` health + `3` probes] + `7` live/readiness) | `175,210` | `e5ae9fb6fa7a8e811a9cfe3c48465a0e47c3a73fd192b451a3ca18f59d60b85f` |
-| `Lab2_Unit_Test_Cases.xlsx` | `v1.5` (`TQL_LAB2_UTC_v1.5`) | `79` (`2` charts) | `790` cases (`790` PASS, `0` FAIL; `727` BE unit + `63` Lab 3 cataloged cases) | `586,608` | `c596b0058a5c6ba5c93cda3a6fa6b66c0daa5404f685bdb44642b098b9a9eb05` |
-| `Lab3_Automation_Test_Report.xlsx` | `Lab3` (`SRS v1.2`, `2026-12-19`) | `4` (`0` charts) | `1,152` cases (`1,152` PASS, `0` FAIL; `335` integration + `727` unit + `90` Lab 3) | `203,073` | `f885f9439c2216526ea53b4a1c520290a99577c957b1d364d4ab033305eaf951` |
+| Repository path | Version / format | Sheets (charts) | Scope and results | Bytes | SHA-256 |
+| --- | --- | ---: | --- | ---: | --- |
+| [`Lab1_Black_Box_Test_Cases.xlsx`](../../Lab1_Black_Box_Test_Cases.xlsx) | v1.5 · XLSX | 24 (0) | 989 cases in 21 modules · 981 Pass, 1 Fail, 7 Untested, 0 N/A | 178,727 | `91bdd08c92c89b8914dfba66207a1986c0b0466abbefc3a3d9d7bae1af6f99fc` |
+| [`Lab2_Unit_Test_Cases.xlsx`](../../Lab2_Unit_Test_Cases.xlsx) | v1.6 · XLSX | 87 (2) | 870 cases in 84 Function sheets · 870 Passed, 0 Failed, 0 Untested | 645,553 | `23344096ba46e0256106cc9826fab952727e3070d1b7c9f380302b9fdf1b431c` |
+| [`Lab3_AuthService_Automation.py`](../../Lab3_AuthService_Automation.py) | SRS v1.2 · Python | — | 90 automated tests | 73,703 | `9a1b2079715a4a6d78e162a1cf84c235069b92586e7bc8d962afefa079e1d034` |
+| [`Lab3_Automation_Test_Report.xlsx`](../../Lab3_Automation_Test_Report.xlsx) | 2026-12-20 · XLSX | 4 (0) | 1,250 PASS, 0 FAIL · 807 unit + 353 integration + 90 Lab 3 | 213,201 | `4acdc3d0e3163da95f33540149eb3bf8376921776f118eb0141e006844e6a945` |
+| [`Lab4_Unit_Test_Defect_Log.xls`](../../Lab4_Unit_Test_Defect_Log.xls) | 2026-12-20 · BIFF8 XLS | 1 (0) | 18 defects · 18 Closed | 17,920 | `d46268e0f8acdec600a75442d0ab297f6bb02e8b62fac577c314fae179bfb176` |
+| [`Lab4_System_Test_Defect_Log.xls`](../../Lab4_System_Test_Defect_Log.xls) | 2026-12-20 · BIFF8 XLS | 1 (0) | 17 defects · 1 Open, 16 Closed | 22,528 | `f8e5362b96aa8e58728aa53cd226e7ae75aacbece6eb6311044b09b89019e6e5` |
+| [`docs/testing/lab4/Unit Test Defect Log.xlsx`](lab4/Unit%20Test%20Defect%20Log.xlsx) | 2026-12-20 · XLSX | 1 (0) | 18 defects · 18 Closed | 8,575 | `40726df7c652f8d1b561a1148a056b7f065c9b19e349e76eef9c63be9eb8415d` |
+| [`docs/testing/lab4/Unit Test Defect Log.xls`](lab4/Unit%20Test%20Defect%20Log.xls) | 2026-12-20 · BIFF8 XLS | 1 (0) | 18 defects · 18 Closed | 17,920 | `d46268e0f8acdec600a75442d0ab297f6bb02e8b62fac577c314fae179bfb176` |
+| [`docs/testing/lab4/System Test Defect Log.xlsx`](lab4/System%20Test%20Defect%20Log.xlsx) | 2026-12-20 · XLSX | 1 (0) | 17 defects · 1 Open, 16 Closed | 10,754 | `c4b1aad092b86e32f83ac0299e917d6bd11bbf181c03667a9aabba1751fbbe1d` |
+| [`docs/testing/lab4/System Test Defect Log.xls`](lab4/System%20Test%20Defect%20Log.xls) | 2026-12-20 · BIFF8 XLS | 1 (0) | 17 defects · 1 Open, 16 Closed | 22,528 | `f8e5362b96aa8e58728aa53cd226e7ae75aacbece6eb6311044b09b89019e6e5` |
+| [`docs/testing/lab4/Lab4_Test_Execution_And_Defect_Report.md`](lab4/Lab4_Test_Execution_And_Defect_Report.md) | 2026-12-20 · Markdown | — | 8 steps · 18 Unit and 17 System defects | 35,271 | `6f08f8559e83e5e124537c7abd9b2c3d0573594bda5d49bcdb1e0c9ff863ab40` |
+| [`docs/testing/lab4/README.md`](lab4/README.md) | 2026-12-20 · Markdown | — | Package index and reproduction commands | 7,083 | `184ac61151a10bf3e50237f70f1392883d59c8e1be2ec3fde49d56d20f3d884e` |
 
-> **Governance Preservation**: All Lab 1–3 evidence preserves `AGENTS.md` boundaries (`SANDBOX_DISABLED` fail-closed `BLOCKED` / `N/A`, `TBD-04` official `L1`–`L5` templates unapproved / `USER_CUSTOM` only, and `10` `Phụ lục D` metric states distinguishing numeric `0.0`, `N/A`, `FAILED`, and `TIMEOUT`).
+Lab 1 executed 982/989 cases (99.29%). Of those, 981/982 passed (99.90%). `BB-053` failed because both source submission paths omit `end_lineno`. The seven `LIVE-01`–`LIVE-07` cases remain Untested. The Unit and System logs include historical fixes, so their 35 records represent 34 Closed regressions and 1 Open defect.
+
+The non-live backend inventory is 1,161 tests (807 unit + 353 integration + 1 performance), with 12 live tests deselected. The 90 Lab 3 tests and 18 sandbox tests are separate. The Lab 2 catalogue includes 63 of the Lab 3 tests.
+
+> **Governance preservation.** All Lab 1–4 evidence follows [AGENTS.md](../../AGENTS.md). `SANDBOX_DISABLED` yields `BLOCKED` and unavailable runtime metrics remain `N/A`. Official L1–L5 templates remain unapproved under `TBD-04`, with `USER_CUSTOM` only. All 10 Phụ lục D metrics distinguish numeric `0.0`, `N/A`, `FAILED` and `TIMEOUT`.

@@ -66,6 +66,8 @@ describe('email verification', () => {
         requests.mockResolvedValueOnce(new Response(null, { status: 503 }));
         await openPage('/verify-email');
         expect(container.textContent).toContain('temporarily unavailable');
+        expect(container.querySelector('a[href="/login"]').textContent).toBe('Back to sign in');
+        expect(container.querySelector('a[href="/resend-verification"]').textContent).toBe('Resend verification');
         await act(async () => container.querySelector('button').click());
         expect(container.textContent).toContain('Your email is verified');
         expect(requests).toHaveBeenCalledTimes(2);

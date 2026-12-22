@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -37,3 +38,25 @@ class ProviderCredentialOutput(BaseModel):
     default_params: GenerationParameters
     created_at: datetime
     updated_at: datetime
+
+
+class ProviderModelEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str
+    label: str
+    context_length: int | None = None
+
+
+class ProviderModelsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    api_key: SecretStr | None = Field(default=None, min_length=8, max_length=512)
+
+
+class ProviderModelsOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    provider: ProviderId
+    source: Literal["saved_key", "provided_key", "public"]
+    models: list[ProviderModelEntry]

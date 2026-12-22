@@ -123,11 +123,16 @@ class ExperimentService:
         rows = None
         targets: dict[FrozenTargetKey, list[int]] = {}
         if cfg.dataset_id is not None and cfg.dataset_revision is not None:
-            if self.datasets.dataset(owner_id, project_id, cfg.dataset_id) is None:
-                raise AppError(ErrorCode.NOT_FOUND, "CSV dataset not found")
-            dataset = self.datasets.version(cfg.dataset_id, cfg.dataset_revision)
+            dataset = self.datasets.owned_version(
+                owner_id, project_id, cfg.dataset_id, cfg.dataset_revision
+            )
             if dataset is None:
                 raise AppError(ErrorCode.NOT_FOUND, "CSV dataset revision not found")
+            if source and (dataset.reference_source_id, dataset.reference_revision) != (
+                source.source_id, source.revision
+            ):
+                raise AppError(ErrorCode.INPUT_INVALID, "Dataset reference revision mismatch",
+                               {"dataset_revision": "Link this revision to the selected source"})
             rows, targets = resolve_selected_rows(cfg, dataset, source.sha256 if source else None)
             cfg = cfg.model_copy(update={"selected_rows": [row["row_number"] for row in rows]})
 
@@ -159,7 +164,7 @@ class ExperimentService:
             )
         return cleaned_name, description
 
-    def _to_experiment_output(self, row: Experiment) -> ExperimentOutput:
+    def _to_experiment_output(self, owner_id: uuid.UUID, row: Experiment) -> ExperimentOutput:
         cfg = ExperimentConfigInput.model_validate(row.draft_config)
         count = len(cfg.function_names)
         if (
@@ -167,7 +172,9 @@ class ExperimentService:
             and cfg.dataset_id is not None
             and cfg.dataset_revision is not None
         ):
-            dataset = self.datasets.version(cfg.dataset_id, cfg.dataset_revision)
+            dataset = self.datasets.owned_version(
+                owner_id, row.project_id, cfg.dataset_id, cfg.dataset_revision
+            )
             if dataset is None:
                 raise AppError(ErrorCode.NOT_FOUND, "CSV dataset revision not found")
             selected = set(
@@ -322,7 +329,7 @@ class ExperimentService:
         self.audit.record(AuditAction.EXPERIMENT_CREATED, owner_id)
         self.db.commit()
         self.db.refresh(exp)
-        return self._to_experiment_output(exp)
+        return self._to_experiment_output(owner_id, exp)
 
     def list_experiments(
         self,
@@ -347,7 +354,7 @@ class ExperimentService:
         counts = self.repo.run_counts(project_id)
         jobs = self.repo.job_statuses(project_id)
         items = [
-            self._to_list_item(row, counts.get(row.id, (0, 0, 0)), jobs.get(row.id, []))
+            self._to_list_item(owner_id, row, counts.get(row.id, (0, 0, 0)), jobs.get(row.id, []))
             for row in self.repo.list_by_project(project_id)
         ]
         if status is not None:
@@ -357,10 +364,10 @@ class ExperimentService:
         return ExperimentPage(items=items[offset : offset + limit], total=len(items))
 
     def _to_list_item(
-        self, row: Experiment, counts: tuple[int, int, int], job_statuses: list[str]
+        self, owner_id: uuid.UUID, row: Experiment, counts: tuple[int, int, int], job_statuses: list[str]
     ) -> ExperimentListItem:
         total, done, failed = counts
-        base = self._to_experiment_output(row).model_dump()
+        base = self._to_experiment_output(owner_id, row).model_dump()
         return ExperimentListItem(
             **base,
             status=derive_experiment_status(row.latest_snapshot_number, job_statuses),
@@ -376,7 +383,7 @@ class ExperimentService:
         exp = self.repo.get_experiment(project_id, experiment_id)
         if exp is None:
             raise AppError(ErrorCode.NOT_FOUND, "Experiment not found")
-        return self._to_experiment_output(exp)
+        return self._to_experiment_output(owner_id, exp)
 
     def patch_experiment(
         self,
@@ -404,7 +411,7 @@ class ExperimentService:
         exp.updated_at = utcnow()
         self.db.commit()
         self.db.refresh(exp)
-        return self._to_experiment_output(exp)
+        return self._to_experiment_output(owner_id, exp)
 
     def freeze_snapshot(
         self,

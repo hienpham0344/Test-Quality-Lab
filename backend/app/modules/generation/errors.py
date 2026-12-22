@@ -16,10 +16,20 @@ from app.core.exceptions import AppError, ErrorCode
 from app.infrastructure.llm.base import ProviderHTTPError
 
 _HTTP_STATUS_RE = re.compile(r"\bHTTP\s+(\d{3})\b")
-# Provider wording for an exhausted quota or billing limit (OpenAI-compatible, Gemini, OpenRouter).
+_URL_RE = re.compile(r"""https?://[^\s"'<>]+""", re.IGNORECASE)
+# Explicit exhaustion and daily limits take precedence even with code "rate_limit_exceeded".
 _QUOTA_RE = re.compile(
-    r"quota|insufficient[_ ]?(credits|funds|balance)|billing|exceeded your current|"
-    r"credit(s)? (limit|exhausted)|RESOURCE_EXHAUSTED|payment required",
+    r"insufficient[_ ]?(?:quota|credits|funds|balance)|exceeded your current|"
+    r"credits? (?:limit|exhausted)|RESOURCE_EXHAUSTED|payment required|"
+    r"\b(?:TPD|RPD|(?:tokens|requests) per day|daily limit)\b",
+    re.IGNORECASE,
+)
+_QUOTA_WORD_RE = re.compile(r"quota|billing", re.IGNORECASE)
+_SHORT_WINDOW_RE = re.compile(
+    r"\b(?:TPM|RPM|(?:tokens|requests) per (?:minute|second))\b", re.IGNORECASE
+)
+_RETRY_HINT_RE = re.compile(
+    r"\btry again in\s+(?:(\d+)m\s*)?(\d+(?:\.\d+)?)\s*(ms|s|m)\b",
     re.IGNORECASE,
 )
 
@@ -109,6 +119,22 @@ def classify_run_error(exc: BaseException) -> RunErrorClass:
     )
 
 
+def _parse_retry_hint(message: str) -> float | None:
+    match = _RETRY_HINT_RE.search(message)
+    if not match:
+        return None
+    minutes, amount, unit = match.groups()
+    scale = {"ms": 0.001, "s": 1, "m": 60}[unit.lower()]
+    seconds = float(minutes or 0) * 60 + float(amount) * scale
+    return min(3600.0, max(0.1, seconds))
+
+
+def _is_quota_error(message: str) -> bool:
+    if _QUOTA_RE.search(message):
+        return True
+    return bool(_QUOTA_WORD_RE.search(message) and not _SHORT_WINDOW_RE.search(message))
+
+
 def _classify_upstream(exc: AppError) -> RunErrorClass:
     status = _http_status(exc)
     retry_after = exc.retry_after if isinstance(exc, ProviderHTTPError) else None
@@ -116,7 +142,11 @@ def _classify_upstream(exc: AppError) -> RunErrorClass:
         return RunErrorClass(
             ProviderErrorKind.AUTH, "provider", RunErrorCode.PROVIDER_AUTH_FAILED, False
         )
-    if status == 402 or (status == 429 and _QUOTA_RE.search(exc.message)):
+    # Groq appends an upgrade URL ending in /settings/billing to temporary 429s.
+    message = _URL_RE.sub(" ", exc.message)
+    if retry_after is None:
+        retry_after = _parse_retry_hint(message)
+    if status == 402 or (status == 429 and _is_quota_error(message)):
         return RunErrorClass(
             ProviderErrorKind.QUOTA,
             "provider",

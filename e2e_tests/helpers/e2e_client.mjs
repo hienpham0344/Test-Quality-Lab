@@ -9,7 +9,7 @@ export const E2E_MAILPIT_URL = (process.env.E2E_MAILPIT_URL || 'http://127.0.0.1
 
 export const DEFAULT_PASSWORD = 'E2ETestPassword!123';
 export const DEFAULT_SYSTEM_TEMPLATE =
-  'You are a concise Python pytest generator. Output only valid Python pytest code.';
+  'Return a JSON object with one test_module string containing the Python pytest code.';
 export const DEFAULT_USER_TEMPLATE =
   'Target: {function_name}\nSignature: {function_signature}\nCode:\n{function_code}\nCases:\n{csv_cases}\n';
 export const DEFAULT_SCHEMA_VERSION = 'pytest-module/v1';

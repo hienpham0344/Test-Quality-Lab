@@ -5,7 +5,16 @@ import { Link, useNavigate } from 'react-router-dom'
 import { Badge } from '../../components/common'
 import { ListSkeleton } from '../../components/common/ListSkeleton'
 import { formatDate } from '../../lib/format-date'
-import { AuthApiError, getProjectRunCount, withSessionRefresh } from '../../services/api'
+import {
+  AuthApiError,
+  getGenerationProgress,
+  getProjectRunCount,
+  getPromptReadiness,
+  listAiConfigs,
+  listDatasets,
+  listPythonSources,
+  withSessionRefresh,
+} from '../../services/api'
 import { useAllProjects } from '../projects/queries'
 import { GettingStartedPanel } from '../onboarding/GettingStartedPanel'
 
@@ -59,10 +68,10 @@ function Shortcut({ icon: Icon, title, hint, to }) {
   </Link>
 }
 
-function ProjectShortcuts({ project, session, onRefresh, onExpire }) {
-  const path = projectPath(project.id)
-  const summary = useQuery({
-    queryKey: ['private', 'report-run-count', project.id],
+function useProjectRunCount(projectId, session, onRefresh, onExpire) {
+  return useQuery({
+    queryKey: ['private', 'report-run-count', projectId],
+    enabled: Boolean(projectId),
     queryFn: async ({ signal }) => {
       let attemptedSession = session
       const refreshSession = onRefresh && (async (staleSession) => {
@@ -71,7 +80,7 @@ function ProjectShortcuts({ project, session, onRefresh, onExpire }) {
         return refreshed
       })
       try {
-        return await withSessionRefresh(session, refreshSession, (token) => getProjectRunCount(token, project.id, signal))
+        return await withSessionRefresh(session, refreshSession, (token) => getProjectRunCount(token, projectId, signal))
       } catch (error) {
         if (error instanceof AuthApiError && error.status === 401) onExpire?.(attemptedSession)
         throw error
@@ -80,6 +89,54 @@ function ProjectShortcuts({ project, session, onRefresh, onExpire }) {
     retry: false,
     gcTime: 0,
   })
+}
+
+function useWorkflowProgress(projectId, session, onRefresh, onExpire) {
+  return useQuery({
+    queryKey: ['private', 'workflow-progress', projectId],
+    enabled: Boolean(projectId),
+    queryFn: async ({ signal }) => {
+      let attemptedSession = session
+      const refreshSession = onRefresh && (async (staleSession) => {
+        const refreshed = await onRefresh(staleSession)
+        if (refreshed?.accessToken) attemptedSession = refreshed
+        return refreshed
+      })
+      const auth = (request) => withSessionRefresh(session, refreshSession, request)
+      const results = await Promise.allSettled([
+        auth((token) => listPythonSources(token, projectId, signal)),
+        auth((token) => listAiConfigs(token, projectId, signal)),
+        auth((token) => getPromptReadiness(token, projectId, signal)),
+        auth((token) => listDatasets(token, projectId, signal)),
+        auth((token) => getGenerationProgress(token, projectId, signal)),
+      ])
+      if (results.some((item) => item.status === 'rejected' && item.reason instanceof AuthApiError && item.reason.status === 401)) {
+        onExpire?.(attemptedSession)
+      }
+      const [sources, aiConfigs, promptReadiness, datasets, generation] = results
+      const fulfilled = (entry) => entry.status === 'fulfilled' ? entry.value : null
+      const sourceList = fulfilled(sources)
+      const aiConfigList = fulfilled(aiConfigs)
+      const readiness = fulfilled(promptReadiness)
+      const datasetList = fulfilled(datasets)
+      const generationData = fulfilled(generation)
+      return {
+        source: Array.isArray(sourceList) && sourceList.length > 0,
+        'ai-config': Array.isArray(aiConfigList) && aiConfigList.length > 0,
+        prompts: readiness?.all_approved === true,
+        datasets: Array.isArray(datasetList) && datasetList.length > 0,
+        experiment: Array.isArray(generationData?.approved_snapshots) && generationData.approved_snapshots.length > 0,
+        generation: Array.isArray(generationData?.runs) && generationData.runs.length > 0,
+        // `artifacts` is a manual review step with no persisted completion state.
+      }
+    },
+    retry: false,
+    gcTime: 0,
+  })
+}
+
+function ProjectShortcuts({ project, summary }) {
+  const path = projectPath(project.id)
   const hasRuns = summary.isSuccess && summary.data > 0
   const resultsHint = summary.isPending ? 'Checking run history…'
     : summary.isError ? 'Run history unavailable'
@@ -140,6 +197,12 @@ export function WorkspaceOverviewPage({ session, onRefresh, onExpire }) {
     (Date.parse(right.updated_at || right.created_at) || 0) - (Date.parse(left.updated_at || left.created_at) || 0)).slice(0, 5)
   const hasCounts = projects.every(({ experiment_count }) => Number.isInteger(experiment_count) && experiment_count >= 0)
   const latest = recent[0]
+  const runSummary = useProjectRunCount(latest?.id, session, onRefresh, onExpire)
+  const workflowProgress = useWorkflowProgress(latest?.id, session, onRefresh, onExpire)
+  const completedSteps = {
+    ...(workflowProgress.data ?? {}),
+    results: runSummary.isSuccess && runSummary.data > 0,
+  }
   const stats = [
     ['Projects', projects.length, Folder],
     ['Experiments', hasCounts ? projects.reduce((count, item) => count + item.experiment_count, 0) : '—', FlaskConical],
@@ -183,7 +246,12 @@ export function WorkspaceOverviewPage({ session, onRefresh, onExpire }) {
       </header>
 
       {!query.isPending && !expired && (
-        <GettingStartedPanel projectId={latest?.id} projectName={latest?.name} hasProjects={projects.length > 0} />
+        <GettingStartedPanel
+          projectId={latest?.id}
+          projectName={latest?.name}
+          hasProjects={projects.length > 0}
+          completedSteps={completedSteps}
+        />
       )}
 
       <div className={recent.length ? 'grid items-start gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(15rem,1fr)]' : ''}>
@@ -241,7 +309,7 @@ export function WorkspaceOverviewPage({ session, onRefresh, onExpire }) {
             </ul>
           )}
         </section>
-        {query.isSuccess && latest && <ProjectShortcuts key={latest.id} project={latest} session={session} onRefresh={onRefresh} onExpire={onExpire} />}
+        {query.isSuccess && latest && <ProjectShortcuts key={latest.id} project={latest} summary={runSummary} />}
       </div>
     </section>
   )

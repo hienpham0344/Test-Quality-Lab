@@ -256,10 +256,11 @@ class RetentionService:
             if backup_retention_days is not None
             else int(getattr(cfg, "backup_retention_days", BACKUP_RETENTION_DAYS))
         )
-        if self._log_audit_days < 1 or self._backup_days < 1:
+        if not (1 <= self._log_audit_days <= LOG_AUDIT_RETENTION_DAYS
+                and 1 <= self._backup_days <= BACKUP_RETENTION_DAYS):
             raise AppError(
                 ErrorCode.INPUT_INVALID,
-                "Retention days must be positive integers",
+                "Retention days must be positive integers within the 90-day log and 30-day backup limits",
             )
 
     def run_retention_cleanup(self, *, now: datetime | None = None) -> RetentionCleanupOutput:

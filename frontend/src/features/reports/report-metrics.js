@@ -17,7 +17,7 @@ export const STRATEGY_TAXONOMY = STRATEGY_KEYS.map((key) => ({ key, label: key, 
 
 /** Generation run statuses, in the order of the SRS 3.13 state machine. */
 export const RUN_STATUSES = ['QUEUED', 'RUNNING', 'COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED']
-export const ACTIVE_RUN_STATUSES = ['QUEUED', 'RUNNING']
+export const ACTIVE_RUN_STATUSES = ['PENDING', 'QUEUED', 'RUNNING', 'PAUSED', 'CANCELLING']
 const TERMINAL_RUN_STATUSES = ['COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED']
 
 export const HISTORY_PAGE_SIZE = 25

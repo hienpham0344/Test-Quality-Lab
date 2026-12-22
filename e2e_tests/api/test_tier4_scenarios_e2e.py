@@ -592,8 +592,15 @@ def test_t4_s5_artifact_lifecycle_and_durable_cleanup_audit(
 
     _, history_count = _get_report_history(client, project_id)
     assert history_count == 0
-    _, csv_rows = parse_csv(client.export_runs_csv(project_id))
-    assert csv_rows == []
+    for filename in ("runs.csv", "strategy-comparison.csv"):
+        response = client.request(
+            "GET",
+            f"/api/v1/projects/{project_id}/reports/exports/{filename}",
+            expected_status=422,
+        )
+        detail = response.json()["detail"]
+        assert detail["code"] == "INPUT_INVALID"
+        assert detail["message"] == "No matching report rows available to export"
 
 
 @pytest.mark.tier4

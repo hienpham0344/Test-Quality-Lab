@@ -7,11 +7,13 @@ import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
 import { GlossaryHint } from '../onboarding/HelpHint'
 import {
   ApiError, createProjectExperiment, freezeExperimentSnapshot, getDatasetVersion, getProjectExperiment, getPythonSource,
-  listAiConfigs, listAiProviders, listDatasets, listPythonSources, patchProjectExperiment,
+  listAiConfigs, listAiProviderModels, listAiProviders, listDatasets, listPythonSources, patchProjectExperiment,
   validateExperimentConfig, withSessionRefresh,
 } from '../../services/api'
+import { modelIdError, ModelPicker } from '../ai-config/ModelPicker'
 import { storedFilename } from '../sources/UploadedFiles'
 import { STRATEGY_TAXONOMY } from '../reports/report-metrics'
+import { approvedPrompts, ConfigurationReview } from './ConfigurationReview'
 import { ExperimentMatrixPreview } from './ExperimentMatrixPreview'
 import { MAX_TARGET_FUNCTIONS, RUN_LIMIT } from './matrix-calculator'
 
@@ -39,6 +41,16 @@ const parameterFields = [
   { key: 'seed', label: 'Seed (optional)', defaultValue: null, min: 0, max: 2147483647, integer: true },
   { key: 'timeout_seconds', label: 'Timeout (seconds)', defaultValue: 30, min: 0, max: 120, exclusiveMin: true },
 ]
+
+function modelTargetsError(targets) {
+  const modelsTooLong = targets.some(({ model }) => typeof model === 'string' && [...model].length > 120)
+  if (modelsTooLong) return 'Each model identifier must be 120 characters or fewer.'
+  for (const target of targets) {
+    const error = modelIdError(target)
+    if (error) return error
+  }
+  return null
+}
 
 function inferInputMode(experiment) {
   if (experiment?.input_mode === 'CSV_ONLY') return 'CSV_ONLY'
@@ -117,16 +129,18 @@ function extractCsvOnlyTargets(datasetData) {
   if (!datasetData || typeof datasetData !== 'object') {
     return { functionsMap, targetsByKey, validRows, defaultSelectedRows: [] }
   }
-  const hasReferenceSource = Boolean(datasetData.reference_source_id)
   const rawSelection = Array.isArray(datasetData.selected_rows) && datasetData.selected_rows.length > 0
     ? new Set(datasetData.selected_rows)
     : null
   const rows = Array.isArray(datasetData.rows) ? datasetData.rows : []
+  const linked = datasetData.reference_source_id || datasetData.reference_revision
+    || datasetData.source_version_id || datasetData.reference_sha256
   for (const row of rows) {
     if (!row || row.status !== 'valid' || !row.function_name) continue
-    // In CSV_ONLY mode, rows must carry embedded Python digest (not rely solely on a linked reference source without digest).
-    const hasEmbeddedSource = Boolean(row.source_sha256) && !hasReferenceSource || Boolean(row.python_source) || (Boolean(row.source_sha256) && !row.reasons?.length)
-    if (!hasEmbeddedSource) continue
+    const embedded = row.has_embedded_source === undefined
+      ? row.source_origin === 'embedded' || (row.source_origin == null && Boolean(row.source_sha256) && !linked)
+      : row.has_embedded_source === true
+    if (!embedded || row.source_origin === 'reference') continue
     validRows.push(row)
     if (rawSelection && !rawSelection.has(row.row_number)) continue
     const name = row.function_name
@@ -223,6 +237,18 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
     (token, signal) => listAiProviders(token, projectId, signal), true, trackAttemptedSession)
   const aiConfigs = useExperimentQuery(['private', 'experiment-ai-configs', projectId], session, onRefresh,
     (token, signal) => listAiConfigs(token, projectId, signal), true, trackAttemptedSession)
+  const provider = providerChoice || providers.data?.[0]?.id || ''
+  const savedConfig = provider && aiConfigs.data?.find((cfg) => cfg.provider === provider)
+  const hasSavedKey = Boolean(savedConfig)
+  const canAutoLoad = Boolean(provider && (hasSavedKey || provider === 'openrouter'))
+  const modelsQuery = useExperimentQuery(
+    ['private', 'ai-provider-models', projectId, provider, savedConfig?.updated_at ?? 'public'], session, onRefresh,
+    (token, signal) => listAiProviderModels(token, projectId, provider, signal), canAutoLoad, trackAttemptedSession,
+  )
+  const catalog = modelsQuery.data?.provider === provider ? modelsQuery.data : null
+  const modelsErrorText = modelsQuery.isError && !statusIs(modelsQuery.error, 401)
+    ? 'Could not load available models. Try again or enter a model ID manually.'
+    : null
 
   const selectedFile = !isCsvOnly ? sources.data?.find(({ id }) => id === config.source_id) : null
   const selectedSource = !isCsvOnly && config.source_id ? {
@@ -249,18 +275,24 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
     trackAttemptedSession,
   )
 
-  const expired = [sources, sourceVersion, datasets, datasetVersion, providers, aiConfigs].some(({ error }) => statusIs(error, 401))
+  const chosenStrategies = strategies.filter((strategy) => config.strategies.includes(strategy))
+  const prompts = useExperimentQuery(
+    ['private', 'experiment-prompts', projectId, chosenStrategies], session, onRefresh,
+    (token, signal) => approvedPrompts(token, projectId, chosenStrategies, signal),
+    step === 2 && chosenStrategies.length > 0, trackAttemptedSession,
+  )
+  const promptsReady = prompts.isSuccess && !prompts.isFetching && chosenStrategies.every((key) => prompts.data[key])
+  const expired = [sources, sourceVersion, datasets, datasetVersion, providers, aiConfigs, modelsQuery, prompts]
+    .some(({ error }) => statusIs(error, 401))
   useEffect(() => {
     if (expired) onExpire?.(latestSession.current)
   }, [expired, onExpire])
   useEffect(() => () => pending.current?.abort(), [])
 
-  const provider = providerChoice || providers.data?.[0]?.id || ''
   const customModel = modelsText.trim()
   const customTarget = customModel && provider ? { provider, model: customModel } : null
   const models = customTarget && !config.models.some((target) => modelLabel(target) === modelLabel(customTarget))
     ? [...config.models, customTarget] : config.models
-  const chosenStrategies = strategies.filter((strategy) => config.strategies.includes(strategy))
 
   const csvTargets = isCsvOnly ? extractCsvOnlyTargets(datasetVersion.data) : null
   const availableFunctions = isCsvOnly
@@ -284,12 +316,12 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
 
   const csvSelectedRows = isCsvOnly
     ? (Array.isArray(config.selected_rows) && config.selected_rows.length > 0
-      ? config.selected_rows
+      ? config.selected_rows.filter((number) => selectedFunctions.some((fn) => fn.rowNumbers.includes(number)))
       : selectedFunctions.flatMap((fn) => fn.rowNumbers ?? []).sort((a, b) => a - b))
     : config.selected_rows
 
   const sourceReady = isCsvOnly
-    ? Boolean(datasets.isSuccess && selectedDataset && datasetVersion.isSuccess && selectedFunctions.length > 0 && !missingFunctions && !overFunctionLimit && distinctTargets.length <= functionLimit)
+    ? Boolean(csvSelectedRows.length && datasets.isSuccess && selectedDataset && datasetVersion.isSuccess && selectedFunctions.length > 0 && !missingFunctions && !overFunctionLimit && distinctTargets.length <= functionLimit)
     : Boolean(sources.isSuccess && sourceVersion.isSuccess && selectedFunctions.length > 0 && !missingFunctions && !overFunctionLimit)
 
   const repeats = config.repeats
@@ -302,9 +334,9 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
     return !Number.isFinite(value) || value < min || value > max
       || (integer && !Number.isInteger(value)) || (exclusiveMin && value === min)
   })
-  const modelsTooLong = models.some(({ model }) => [...model].length > 120)
+  const invalidModelTarget = modelTargetsError(models)
   const configurationReady = Boolean(form.name.trim()) && models.length > 0 && models.length <= 50
-    && !modelsTooLong && !(customModel && !provider) && chosenStrategies.length > 0
+    && !invalidModelTarget && !(customModel && !provider) && chosenStrategies.length > 0
     && repeatsValid && expectedRuns <= runLimit && !invalidParameter
 
   const payloadConfig = isCsvOnly
@@ -325,7 +357,8 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
       strategies: chosenStrategies,
     }
   const payload = { name: form.name.trim(), config: payloadConfig }
-  const configKey = JSON.stringify(payload.config)
+  const reviewKey = (versions) => JSON.stringify([payload.config, versions])
+  const configKey = reviewKey(prompts.data)
   const validationResult = validation?.configKey === configKey ? validation.result : null
   const savedCompareTarget = { name: savedForm.name.trim(), config: savedForm.config }
   const savedFormKey = JSON.stringify(savedCompareTarget)
@@ -431,6 +464,12 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
     }
   }
 
+  function tryAddModels(targets) {
+    const error = modelTargetsError(targets)
+    if (error) return fail(1, 'experiment-models', error)
+    addModels(targets)
+  }
+
   function addModels(targets) {
     const uniqueModels = new Map(config.models.map((target) => [modelLabel(target), target]))
     for (const target of targets) uniqueModels.set(modelLabel(target), target)
@@ -461,7 +500,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
       }
     } else if (!form.name.trim()) fail(1, 'experiment-name', 'Enter an experiment name.')
     else if (customModel && !provider) fail(1, 'experiment-provider', 'Choose a provider for the model.')
-    else if (modelsTooLong) fail(1, 'experiment-models', 'Each model identifier must be 120 characters or fewer.')
+    else if (invalidModelTarget) fail(1, 'experiment-models', invalidModelTarget)
     else if (!models.length || models.length > 50) fail(1, 'experiment-models', 'Select 1 to 50 models.')
     else if (!chosenStrategies.length) fail(1, 'experiment-strategies', 'Select at least one prompt strategy (L1–L5).')
     else if (!repeatsValid) fail(1, 'experiment-repeats', 'Enter a whole repeat count from 1 to 1,000.')
@@ -472,7 +511,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
   }
 
   async function runAction(action) {
-    if (pending.current || !checkForm() || (action === 'freeze' && !clean)) return
+    if (pending.current || !checkForm() || (action === 'freeze' && (!clean || !promptsReady))) return
     const controller = new AbortController()
     const { signal } = controller
     pending.current = controller
@@ -486,9 +525,9 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
       return refreshed
     })
     const request = (call) => withSessionRefresh(attemptedSession, refreshSession, call)
-    const validate = async () => {
+    const validate = async (versions = prompts.data) => {
       const result = await request((token) => validateExperimentConfig(token, projectId, payload.config, signal))
-      if (!signal.aborted) setValidation({ configKey, result })
+      if (!signal.aborted) setValidation({ configKey: reviewKey(versions), result })
       return result
     }
     const showApiError = (error) => {
@@ -525,6 +564,11 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
       }
 
       setValidation(null)
+      if (action === 'validate') {
+        const refreshed = await prompts.refetch({ throwOnError: true })
+        if (!signal.aborted) await validate(refreshed.data)
+        return
+      }
       if (action === 'freeze') {
         const latest = draftForm(await request((token) => getProjectExperiment(token, projectId, experiment.id, signal)))
         if (signal.aborted) return
@@ -536,7 +580,15 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
         }
       }
       const result = await validate()
-      if (signal.aborted || action !== 'freeze' || result.can_freeze !== true) return
+      if (signal.aborted || action !== 'freeze') return
+      const confirmed = await prompts.refetch({ throwOnError: true })
+      if (signal.aborted) return
+      if (JSON.stringify(confirmed.data) !== JSON.stringify(prompts.data)) {
+        setValidation(null)
+        setFeedback({ message: 'Prompt versions changed. Review the updated versions and hashes before freezing.', fields: [] })
+        return
+      }
+      if (result.can_freeze !== true) return
       try {
         const snapshot = await request((token) => freezeExperimentSnapshot(token, projectId, experiment.id, signal))
         if (!signal.aborted) navigate(path + '/generation?snapshot=' + encodeURIComponent(snapshot.id))
@@ -544,7 +596,8 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
         if (!statusIs(error, 409) || signal.aborted) throw error
         setValidation(null)
         showApiError(error)
-        await validate()
+        const refreshed = await prompts.refetch()
+        if (!signal.aborted) await validate(refreshed.data)
       }
     } catch (error) {
       showApiError(error)
@@ -629,30 +682,26 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                   <fieldset className="space-y-2">
                     <legend className="text-xs font-medium uppercase tracking-wide text-zinc-400">Input mode</legend>
                     <div role="radiogroup" aria-label="Input mode" className="grid gap-2 sm:grid-cols-2">
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={!isCsvOnly}
-                        onClick={() => switchInputMode('PYTHON_SOURCE')}
-                        className={`flex items-start gap-2.5 rounded-lg border p-3 text-left text-sm ${focusClass} ${
+                      <label
+                        className={`cursor-pointer focus-within:outline-2 flex items-start gap-2.5 rounded-lg border p-3 text-left text-sm ${focusClass} ${
                           !isCsvOnly ? 'border-zinc-400 bg-carbon-800 text-zinc-100' : 'border-carbon-700 bg-carbon-900 text-zinc-300 hover:border-carbon-600'
                         }`}
                       >
+                        <input type="radio" name="input-mode" value="PYTHON_SOURCE" checked={!isCsvOnly}
+                          onChange={() => switchInputMode('PYTHON_SOURCE')} className="sr-only" />
                         <FileCode2 size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-zinc-300" />
                         <span>
                           <span className="block font-medium">Python source (+ optional CSV)</span>
                           <span className="mt-0.5 block text-xs text-zinc-400">Target functions from a saved <code className="font-mono">.py</code> file.</span>
                         </span>
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={isCsvOnly}
-                        onClick={() => switchInputMode('CSV_ONLY')}
-                        className={`flex items-start gap-2.5 rounded-lg border p-3 text-left text-sm ${focusClass} ${
+                      </label>
+                      <label
+                        className={`cursor-pointer focus-within:outline-2 flex items-start gap-2.5 rounded-lg border p-3 text-left text-sm ${focusClass} ${
                           isCsvOnly ? 'border-zinc-400 bg-carbon-800 text-zinc-100' : 'border-carbon-700 bg-carbon-900 text-zinc-300 hover:border-carbon-600'
                         }`}
                       >
+                        <input type="radio" name="input-mode" value="CSV_ONLY" checked={isCsvOnly}
+                          onChange={() => switchInputMode('CSV_ONLY')} className="sr-only" />
                         <Database size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-zinc-300" />
                         <span>
                           <span className="flex items-center gap-1.5 font-medium">
@@ -660,7 +709,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                           </span>
                           <span className="mt-0.5 block text-xs text-zinc-400">Standalone CSV rows with embedded <code className="font-mono">python_source</code> (<code className="font-mono">source_id: null</code>).</span>
                         </span>
-                      </button>
+                      </label>
                     </div>
                   </fieldset>
 
@@ -808,7 +857,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                             const target = { provider: savedProvider, model: default_model }
                             const label = modelLabel(target)
                             return <button key={label} type="button" className={secondary + ' font-mono text-xs'}
-                              onClick={() => addModels([target])} disabled={config.models.some((model) => modelLabel(model) === label)}>{label}</button>
+                              onClick={() => tryAddModels([target])} disabled={config.models.some((model) => modelLabel(model) === label)}>{label}</button>
                           })}
                         </div>
                       </div>
@@ -833,32 +882,51 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                     )}
                     <label htmlFor="experiment-provider" className="block text-sm font-medium text-zinc-200">Provider</label>
                     <select id="experiment-provider" value={provider} className={inputClass}
-                      onChange={(event) => { setProviderChoice(event.target.value); setFieldError(null) }}>
+                      onChange={(event) => { setProviderChoice(event.target.value); setModelsText(''); setFieldError(null) }}>
                       {!provider && <option value="">Choose a provider</option>}
                       {providers.data?.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
                     </select>
                     {showError('experiment-provider')}
                     <label htmlFor="experiment-models" className="block text-sm font-medium text-zinc-200">Model identifier</label>
-                    <div className="flex flex-wrap gap-2 sm:flex-nowrap">
-                      <input id="experiment-models" value={modelsText} className={inputClass + ' font-mono'}
-                        aria-invalid={fieldError?.id === 'experiment-models'}
-                        aria-describedby={fieldError?.id === 'experiment-models' ? 'experiment-models-error' : undefined}
-                        onChange={(event) => { setModelsText(event.target.value); setFieldError(null) }}
-                        onPaste={(event) => {
-                          const values = event.clipboardData.getData('text').split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
-                          if (!provider || values.length < 2) return
-                          event.preventDefault()
-                          const targets = values.map((model) => ({ provider, model }))
-                          addModels(customTarget ? [customTarget, ...targets] : targets)
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key !== 'Enter' || !customTarget) return
-                          event.preventDefault()
-                          addModels([customTarget])
-                        }} />
-                      <button type="button" className={secondary + ' shrink-0'} disabled={!customTarget}
-                        onClick={() => addModels([customTarget])}>Add model</button>
-                    </div>
+                    <ModelPicker
+                      key={provider}
+                      inputId="experiment-models"
+                      required={false}
+                      value={modelsText}
+                      onChange={(value) => { setModelsText(value); setFieldError(null) }}
+                      models={catalog?.models}
+                      source={catalog?.source}
+                      hasLoaded={Boolean(catalog)}
+                      loading={modelsQuery.isFetching}
+                      disabled={expired}
+                      providerSelected={Boolean(provider)}
+                      canAutoLoad={canAutoLoad}
+                      noAutoLoadHint="Save an API key in AI Providers or select Load models, or type a model ID manually."
+                      errorText={modelsErrorText}
+                      onLoadModels={async () => (await modelsQuery.refetch()).isSuccess}
+                      inputClass={inputClass}
+                      buttonClass={secondary}
+                      errorProps={{
+                        'aria-invalid': fieldError?.id === 'experiment-models',
+                        'aria-describedby': fieldError?.id === 'experiment-models' ? 'experiment-models-error' : undefined,
+                      }}
+                      onPaste={(event) => {
+                        const values = event.clipboardData.getData('text').split(/\r?\n/).map((value) => value.trim()).filter(Boolean)
+                        if (!provider || values.length < 2) return
+                        event.preventDefault()
+                        const targets = values.map((model) => ({ provider, model }))
+                        tryAddModels(customTarget ? [customTarget, ...targets] : targets)
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key !== 'Enter' || !customTarget) return
+                        event.preventDefault()
+                        tryAddModels([customTarget])
+                      }}
+                      trailingActions={
+                        <button type="button" className={secondary + ' shrink-0'} disabled={!customTarget}
+                          onClick={() => tryAddModels([customTarget])}>Add model</button>
+                      }
+                    />
                     {showError('experiment-models')}
                   </div>
                   <fieldset id="experiment-strategies" data-tour="wizard-strategy" tabIndex={-1} aria-describedby={fieldError?.id === 'experiment-strategies' ? 'experiment-strategies-error' : undefined}>
@@ -938,6 +1006,12 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
               )}
               {step === 2 && (
                 <div className="space-y-5">
+                  <ResourceState query={prompts} label="approved prompt versions" />
+                  <ConfigurationReview models={validationResult?.normalized_config?.models ?? models}
+                    parameters={validationResult?.normalized_config?.parameters ?? config.parameters} prompts={prompts.data} />
+                  {prompts.isSuccess && !promptsReady && !prompts.isFetching && (
+                    <Link className="text-sm underline" to={path + '/prompts'}>Review USER_CUSTOM prompt approvals</Link>
+                  )}
                   <ExperimentMatrixPreview
                     source={selectedSource}
                     sourceLabel={selectedFile ? sourceLabel(selectedFile) : ''}
@@ -969,7 +1043,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                   {validationResult && (
                     <div aria-label="Server validation" role="status" className="space-y-1 rounded-lg border border-carbon-700 bg-carbon-900 p-3">
                       <p className="tabular-nums">Validated runs: {validationResult.run_count.toLocaleString()}</p>
-                      <p>{validationResult.can_freeze ? 'Ready to freeze.' : 'Snapshot cannot be frozen.'}</p>
+                      <p>{validationResult.can_freeze && promptsReady ? 'Ready to freeze.' : 'Snapshot cannot be frozen.'}</p>
                       {validationResult.missing_credentials.length > 0 && (
                         <p>Missing credentials: {validationResult.missing_credentials.join(', ')}.{' '}
                           <Link className="text-zinc-100 underline hover:text-white" to={path + '/ai-config'}>Configure AI credentials</Link>
@@ -1012,7 +1086,7 @@ function ExperimentWizard({ projectId, session, onExpire, onRefresh, sourceId, e
                   </button>
                   <GlossaryHint term="freeze" />
                   <button type="button" className={primary} data-tour="wizard-freeze"
-                    disabled={Boolean(operation) || !clean || !sourceReady || !configurationReady || validationResult?.can_freeze === false}
+                    disabled={Boolean(operation) || !clean || !promptsReady || !sourceReady || !configurationReady || validationResult?.can_freeze === false}
                     onClick={() => void runAction('freeze')}>{operation === 'freeze' ? 'Freezing…' : 'Freeze Snapshot'}</button>
                 </>
               )}

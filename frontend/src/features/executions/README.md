@@ -37,7 +37,7 @@ This feature implements the Execution status, test case inspection, safe logs, p
 
 ## Components
 
-- `ExecutionsManager.jsx`: Container component with real-time polling (every 10s), status filter tabs (`All`, `Active`, `Completed`, `Cancelled`, `Failed / Timeout`, `Blocked`), search filter, sandbox security notice, feedback notifications, and modals integration. Opening a run loads `GET .../executions/{id}` (`getExecution`) for cases, logs and error; the list item is shown while it loads or if it fails (with retry). Tour anchors: `executions-banner`, `executions-trigger`, `executions-list`.
+- `ExecutionsManager.jsx`: Container component with real-time polling (every 5s), status filter tabs (`All`, `Active`, `Completed`, `Cancelled`, `Failed / Timeout`, `Blocked`), search filter, sandbox security notice, feedback notifications, and modals integration. Opening a run loads `GET .../executions/{id}` (`getExecution`) for cases, logs and error; the list item is shown while it loads or if it fails (with retry). Tour anchors: `executions-banner`, `executions-trigger`, `executions-list`.
 - `ExecutionCard.jsx`: Run item card displaying suite name, run ID, status badge, execution progress bar for active runs, key metric badges, cancellation notice banner, and contextual actions.
 - `ExecutionDetailModal.jsx`: Inspection modal with tabbed views (`All Overview`, `Quality Evaluation (UC-10)`, `Test Cases (UC-09)`, `Safe Logs (UC-09)`), pass/fail summary bar, filtered test cases table, and integrated quality visualizer and `SafeLogViewer`.
 - `QualityEvaluationView.jsx`: Composite quality view combining Line Coverage, Mutation Analysis, Assertion Quality, and Provenance Audit cards.

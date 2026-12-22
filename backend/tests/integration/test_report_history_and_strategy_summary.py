@@ -513,7 +513,7 @@ def test_delete_refuses_active_runs_and_keeps_their_data(report_api):
     ids = _run_ids_by_status(report_api)
     client, base = report_api["client"], f"/api/v1/projects/{report_api['project_id']}/reports"
 
-    for status in ("RUNNING", "QUEUED"):
+    for status in ("RUNNING", "QUEUED", "COMPLETED"):
         refused = client.delete(f"{base}/runs/{ids[status]}")
         assert refused.status_code == 409, status
         assert refused.json()["detail"]["code"] == "RUN_INVALID_STATE"
@@ -522,6 +522,10 @@ def test_delete_refuses_active_runs_and_keeps_their_data(report_api):
     with Session(report_api["engine"]) as db:
         assert db.query(AuditEvent).filter(AuditEvent.action == "report.result_deleted").count() == 0
 
+    with Session(report_api["engine"]) as db:
+        completed = db.get(GenerationRun, ids["COMPLETED"])
+        db.get(GenerationJob, completed.job_id).status = "FAILED"
+        db.commit()
     assert client.delete(f"{base}/runs/{ids['COMPLETED']}").status_code == 200
     assert {r["status"] for r in client.get(f"{base}/history").json()} == {"TIMEOUT", "RUNNING", "QUEUED"}
 
@@ -564,6 +568,11 @@ def test_runs_csv_export_matches_history_filters(report_api, params):
     history = client.get(f"{base}/history", params={**resolved, "limit": 200})
     exported = client.get(f"{base}/exports/runs.csv", params=resolved)
 
+    if resolved.get("provider") == "gemini":
+        assert history.json() == []
+        assert exported.status_code == 422
+        assert exported.json()["detail"]["fields"] == {"export": "No matching rows"}
+        return
     assert _csv_run_ids(exported) == {r["run_id"] for r in history.json()}
     assert exported.text.startswith("run_id,") and "\r\n" in exported.text
 
@@ -580,6 +589,7 @@ def test_runs_csv_export_rejects_invalid_filters_like_history(report_api, params
 
 
 def test_export_filename_header_is_exposed_to_cors(report_api):
+    _seed_matrix(report_api)
     res = report_api["client"].get(
         f"/api/v1/projects/{report_api['project_id']}/reports/exports/runs.csv",
         headers={"Origin": "http://localhost:5173"},
@@ -709,19 +719,21 @@ def test_strategy_comparison_csv_filters_scope_model_baseline_and_strategies(rep
     assert rows[0]["baseline_mutation_delta"] == "20.0"
     assert rows[0]["comparability_status"] == "COMPARABLE"
 
-    # Intersecting experiment_id + disjoint snapshot_ids -> header-only CSV
+    # Intersecting experiment_id + disjoint snapshot_ids -> no export
     disjoint = client.get(
         url,
         params=[("experiment_id", str(exp_a_id)), ("snapshot_ids", str(snap_b_id))],
     )
-    assert disjoint.status_code == 200
-    assert list(csv.DictReader(io.StringIO(disjoint.text))) == []
-    assert disjoint.text.startswith("project_id,snapshot_id,")
+    assert disjoint.status_code == 422
+    assert disjoint.json()["detail"] == {
+        "code": "INPUT_INVALID", "message": "No matching report rows available to export",
+        "fields": {"export": "No matching rows"},
+    }
 
-    # Empty experiment -> header-only CSV
+    # Empty experiment -> no export
     empty_exp_res = client.get(url, params={"experiment_id": str(exp_empty_id)})
-    assert empty_exp_res.status_code == 200
-    assert list(csv.DictReader(io.StringIO(empty_exp_res.text))) == []
+    assert empty_exp_res.status_code == 422
+    assert empty_exp_res.json() == disjoint.json()
 
     # Ownership / existence checks (404) & invalid strategy codes (422)
     assert client.get(url, params={"experiment_id": str(uuid.uuid4())}).status_code == 404
@@ -759,13 +771,14 @@ def _execution(db, project_id, run, *, status="COMPLETED", minutes=0, duration_m
 
 
 def _metric(db, project_id, snap, run, name, state, value, *, num=None, den=None, execution=None,
-            key="batch-1", minutes=0, provenance=PROV_V1, snapshot_level=False) -> MetricRecord:
+            key="batch-1", minutes=0, provenance=PROV_V1, snapshot_level=False,
+            reason="not measured") -> MetricRecord:
     rec = MetricRecord(
         id=uuid.uuid4(), project_id=project_id, snapshot_id=snap.id,
         run_id=None if snapshot_level else run.id,
         execution_id=execution.id if execution is not None else None, evaluation_key=key,
         metric_name=name, state=state, numeric_value=value, numerator=num, denominator=den,
-        reason=None if state == "MEASURED" else "not measured", source_sha256=snap.source_sha256,
+        reason=None if state == "MEASURED" else reason, source_sha256=snap.source_sha256,
         details={}, provenance=provenance, evaluated_at=T0 + timedelta(minutes=minutes),
     )
     db.add(rec)
@@ -1036,3 +1049,83 @@ def test_delete_cascades_executions_metrics_reviews_snapshot_aggregates_outbox_a
         [event] = db.query(AuditEvent).filter(AuditEvent.action == "report.result_deleted").all()
         assert event.resource_id == run_id
     assert report_api["client"].delete(f"/api/v1/projects/{pid}/reports/runs/{run_id}").status_code == 404
+
+
+def test_progress_and_literal_search_are_consistent_across_reports(report_api):
+    exp_id, snap_id = _seed_two_experiments(report_api)
+    client, base = report_api["client"], f"/api/v1/projects/{report_api['project_id']}/reports"
+    with Session(report_api["engine"]) as db:
+        db.get(Experiment, exp_id).name = "Literal %_\\"
+        db.commit()
+    for params in ({"experiment_id": str(exp_id)},
+                   {"experiment_id": str(exp_id), "snapshot_id": str(snap_id)}):
+        progress = client.get(f"{base}/progress", params=params).json()
+        assert progress["total_runs"] == 2 and progress["planned_runs"] == 4
+        assert {r["function_name"] for r in progress["runs"]} == {"sub"}
+        assert progress["by_status"]["FAILED"] == 1
+    missing = client.get(f"{base}/progress", params={"experiment_id": str(uuid.uuid4())})
+    assert missing.status_code == 404 and missing.json()["detail"]["code"] == "NOT_FOUND"
+    for search in ["%", "_", "\\", "%_\\", "LITERAL"]:
+        params = {"search": search}
+        history = client.get(f"{base}/history", params=params).json()
+        summary = client.get(f"{base}/summary", params=params).json()
+        exported = _csv_run_ids(client.get(f"{base}/exports/runs.csv", params=params))
+        assert len(history) == summary["total_runs"] == 2
+        assert exported == {r["run_id"] for r in history}
+
+
+@pytest.mark.parametrize("status,reason", [
+    ("FAILED", "Runner exited without structured results"),
+    ("TIMEOUT", "Suite exceeded 60 seconds"),
+])
+def test_recorded_duration_reason_and_provenance_survive_reporting(report_api, status, reason):
+    pid = report_api["project_id"]
+    provenance = {**PROV_V1, "tool_version": "sandbox-runner/1"}
+    with Session(report_api["engine"]) as db:
+        seed = Seed(db, pid)
+        snap = seed.snapshot()
+        run = seed.run(seed.job(snap), snap, 1, "L1")
+        execution = _execution(db, pid, run, status=status)
+        _metric(db, pid, snap, run, "execution_duration", status, None,
+                execution=execution, provenance=provenance, reason=reason)
+        db.commit()
+    base, client = f"/api/v1/projects/{pid}/reports", report_api["client"]
+    [item] = _results(report_api)["runs"]
+    assert item["metrics"]["execution_duration"] == status
+    assert item["metric_reasons"]["execution_duration"] == reason
+    assert item["metric_provenance"]["execution_duration"] == provenance
+    [row] = csv.DictReader(io.StringIO(client.get(f"{base}/exports/runs.csv").text))
+    assert row["execution_duration_state"] == row["execution_duration"] == status
+    assert row["execution_duration_reason"] == reason
+    for field, value in provenance.items():
+        assert row[f"execution_duration_{field}"] == value
+
+
+@pytest.mark.parametrize("status,expected", [
+    ("FAILED", "FAILED"), ("TIMEOUT", "TIMEOUT"), ("BLOCKED", "N/A"), ("COMPLETED", 0.004)
+])
+def test_duration_and_nested_oracle_in_run_export(report_api, status, expected):
+    pid = report_api["project_id"]
+    with Session(report_api["engine"]) as db:
+        seed = Seed(db, pid)
+        snap = seed.snapshot()
+        run = seed.run(seed.job(snap), snap, 1, "L1")
+        exe = _execution(db, pid, run, status=status, duration_ms=4)
+        exe.sandbox_policy = {"timeout_seconds": 47}
+        exe.oracle = {"rows": [{"source": "REFERENCE_OBSERVED", "reason": "observed",
+                                "is_ground_truth": False, "usable": True}]}
+        _metric(db, pid, snap, run, "generation_success_rate", "MEASURED", 0.0, num=0, den=1)
+        _metric(db, pid, snap, run, "generation_success_rate", "MEASURED", 75.0,
+                num=3, den=4, snapshot_level=True, key="aggregate", minutes=1)
+        db.commit()
+    base, client = f"/api/v1/projects/{pid}/reports", report_api["client"]
+    [item] = client.get(f"{base}/results").json()["runs"]
+    assert item["metrics"]["execution_duration"] == expected
+    assert item["metrics"]["generation_success_rate"] == 0.0
+    [row] = csv.DictReader(io.StringIO(client.get(f"{base}/exports/runs.csv").text))
+    assert len(row) == 137 and row["execution_duration"] == str(expected)
+    assert row["timeout_seconds"] == "47"
+    assert row["seed_omission_reason"] == "not_supported_or_not_configured"
+    assert (row["oracle_source"], row["oracle_reason"], row["oracle_is_ground_truth"]) == (
+        "REFERENCE_OBSERVED", "observed", "false"
+    )

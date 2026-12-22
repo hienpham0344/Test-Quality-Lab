@@ -347,6 +347,35 @@ describe('AssertionQualityCard component (UC-10 DoD)', () => {
     expect(container.textContent).not.toContain('assert add(2, 3) == 5')
   })
 
+  it('shows and filters human rubric badges independently of runtime results and assertion types', async () => {
+    const labels = ['EFFECTIVE', 'WEAK', 'TRIVIAL', 'INCORRECT', 'N/A']
+    const details = {
+      summary: { total: 5, reviewed: 4, meaningful_reviewed: 1, verified: 1, pass_rate: null },
+      assertions: labels.map((label, index) => ({
+        ...mockCompleteDetails.assertions[index],
+        status: index % 2 ? 'UNCHECKED' : label,
+        rubric_label: index % 2 ? label : null,
+      })),
+    }
+    await act(async () => {
+      root.render(<AssertionQualityCard assertionScore={25} assertionDetails={details} />)
+    })
+
+    const rows = () => [...container.querySelectorAll('tbody tr')]
+    const filter = (label) => [...container.querySelectorAll('button')].find((item) => item.textContent === label)
+    expect(container.textContent).toContain('Human review · 1 / 4 marked EFFECTIVE')
+    expect(container.textContent).not.toContain('1 / 5 verified')
+    expect(container.textContent).not.toContain('100.0%')
+    expect(rows().map((row) => row.cells[4].textContent)).toEqual(labels.map((label) => `Human review · ${label}`))
+    for (const [index, label] of labels.entries()) {
+      await act(async () => filter(`Human review · ${label}`).click())
+      expect(rows()).toHaveLength(1)
+      expect(rows()[0].textContent).toContain(details.assertions[index].id)
+    }
+    await act(async () => filter('All Statuses').click())
+    expect(rows()).toHaveLength(5)
+  })
+
   it('filters assertions by type selector', async () => {
     await act(async () => {
       root.render(
@@ -475,6 +504,70 @@ describe('AssertionQualityCard component (UC-10 DoD)', () => {
 
     afterEach(() => {
       vi.unstubAllGlobals()
+    })
+
+    it('keeps Failed and Verified runtime filters alongside saved human rubric badges', async () => {
+      fetchMock.mockResolvedValueOnce(Response.json({
+        reviews: [
+          { assertion_id: 'AST-01', rubric_label: 'WEAK', notes: null },
+          { assertion_id: 'AST-04', rubric_label: 'EFFECTIVE', notes: null },
+        ],
+      }))
+      await act(async () => {
+        root.render(
+          <AssertionQualityCard assertionScore={83.3} assertionDetails={mockCompleteDetails}
+            projectId="proj-1" runId="run-1" session={{ accessToken: 'tok-1' }} />,
+        )
+      })
+      const filter = (label) => [...container.querySelectorAll('button')].find((item) => item.textContent === label)
+      const row = (id) => container.querySelector(`[data-testid="review-rubric-${id}"]`)?.closest('tr')
+      await vi.waitFor(() => expect(row('AST-04').cells[4].textContent).toContain('Human review · EFFECTIVE'))
+      await act(async () => filter('Failed').click())
+      expect(row('AST-04').cells[4].textContent).toContain('Failed')
+      expect(row('AST-04').cells[4].textContent).toContain('Human review · EFFECTIVE')
+      expect(row('AST-01')).toBeUndefined()
+      await act(async () => filter('Verified').click())
+      expect(row('AST-01').cells[4].textContent).toContain('Verified')
+      expect(row('AST-01').cells[4].textContent).toContain('Human review · WEAK')
+      expect(row('AST-04')).toBeUndefined()
+      await act(async () => filter('Human review · EFFECTIVE').click())
+      expect(container.querySelectorAll('tbody tr')).toHaveLength(1)
+      expect(row('AST-04').cells[4].textContent).toContain('Failed')
+    })
+
+    it('uses shared auth and invokes the evaluation callback only after a successful PUT', async () => {
+      const requestAuthed = vi.fn((call) => call('shared-session'))
+      const onReviewSaved = vi.fn()
+      fetchMock
+        .mockResolvedValueOnce(Response.json({ reviews: [] }))
+        .mockResolvedValueOnce(Response.json({}, { status: 422 }))
+        .mockResolvedValueOnce(Response.json({
+          reviews: [{ assertion_id: 'AST-01', rubric_label: 'WEAK', notes: 'Saved note' }],
+        }))
+      await act(async () => {
+        root.render(
+          <AssertionQualityCard assertionScore="N/A" assertionDetails={mockCompleteDetails}
+            projectId="proj-1" runId="run-1" requestAuthed={requestAuthed} onReviewSaved={onReviewSaved} />,
+        )
+      })
+      const rubric = container.querySelector('[data-testid="review-rubric-AST-01"]')
+      const notes = container.querySelector('[data-testid="review-notes-AST-01"]')
+      const save = container.querySelector('[data-testid="save-review-btn-AST-01"]')
+      await act(async () => {
+        setInputValue(rubric, 'WEAK')
+        setInputValue(notes, 'Draft note')
+      })
+      await act(async () => save.click())
+      expect(onReviewSaved).not.toHaveBeenCalled()
+      expect(rubric.closest('tr').querySelector('[role="alert"]').textContent).toContain('Failed to save review')
+      expect(notes.value).toBe('Draft note')
+      await act(async () => save.click())
+      expect(requestAuthed).toHaveBeenCalledTimes(3)
+      expect(fetchMock.mock.calls.map(([, opts]) => opts.method)).toEqual(['GET', 'PUT', 'PUT'])
+      expect(fetchMock.mock.calls.every(([, opts]) => opts.headers.Authorization === 'Bearer shared-session')).toBe(true)
+      expect(onReviewSaved).toHaveBeenCalledExactlyOnceWith(fetchMock.mock.calls[2][1].signal)
+      expect(notes.value).toBe('Saved note')
+      expect(rubric.closest('tr').textContent).toContain('Human review · WEAK')
     })
 
     it('loads existing reviews, validates notes <= 4000 chars, and saves review via PUT', async () => {

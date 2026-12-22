@@ -109,15 +109,38 @@ describe('ExecutionDetailModal component (UC-08 / UC-09)', () => {
     })
 
     expect(container.textContent).toContain('Pass Rate:')
-    // SRS v1.2 Appendix D Runtime Pass Rate: Passed / (Passed + Failed + Error) * 100, excluding Skipped and Timeout -> 1 / (1 + 1) = 50.0%
-    expect(container.textContent).toContain('50.0%')
-    expect(container.textContent).toContain('(1/2)')
+    expect(container.querySelector('[data-testid="case-pass-rate"]').textContent).toContain('TIMEOUT')
+    expect(container.querySelector('[data-testid="case-pass-rate"]').textContent).not.toContain('%')
     expect(container.textContent).toContain('Executed Test Cases (3)')
     expect(container.textContent).toContain('Assertion Quality')
     expect(container.textContent).toContain('75.0%')
   })
 
-  it('preserves MEASURED 0.0% syntax_validity distinctly from FAILED and includes ERROR cases in pass-rate denominator while excluding SKIPPED/TIMEOUT', async () => {
+  it.each([
+    [1, 1, '50.0%'], [1, 2, '33.3%'], [0, 1, '0.0%'], [2, 0, '100.0%'],
+  ])('reports verified, complete results with %i passed and %i failed', async (passed, failed, rate) => {
+    const execution = {
+      ...mockExecution, status: 'COMPLETED', total_cases: passed + failed, completed_cases: passed + failed,
+      passed_cases: passed, failed_cases: failed, error_cases: 0, timeout_cases: 0, skipped_cases: 0,
+      oracle: { summary: { DATASET_VERIFIED: 1 } }, measurement_evidence: { verified: true },
+      cases: Array.from({ length: passed + failed }, (_, i) => ({ id: String(i), name: 'case_' + i, status: i < passed ? 'PASSED' : 'FAILED' })),
+    }
+    await act(async () => root.render(<ExecutionDetailModal execution={execution} onClose={vi.fn()} />))
+    const text = container.querySelector('[data-testid="case-pass-rate"]').textContent
+    expect(text).toContain(rate)
+    expect(text).toContain(`(${passed}/${passed + failed})`)
+  })
+
+  it.each(['COMPLETED', 'FAILED', 'BLOCKED'])('never invents counts or queue labels for %s', async (status) => {
+    const execution = { id: 'e1', status, passed_cases: null, failed_cases: null, total_cases: null }
+    await act(async () => root.render(<ExecutionDetailModal execution={execution} onClose={vi.fn()} />))
+    expect(container.textContent).toContain('N/A · Case counts not reported for ' + status)
+    expect(container.textContent).toContain('Executed Test Cases (N/A)')
+    expect(container.textContent).not.toMatch(/0 passed|0 failed|In Queue|Active \/ Pending/)
+    expect(container.textContent).not.toContain('Cancel Run')
+  })
+
+  it('preserves MEASURED 0.0% syntax_validity and withholds the rate for mixed error and timeout evidence', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
       Response.json({
         project_id: 'proj-1',
@@ -164,9 +187,8 @@ describe('ExecutionDetailModal component (UC-08 / UC-09)', () => {
         expect(container.querySelector('[data-testid="metric-syntax-validity"]')?.textContent).toBe('0.0%')
       })
       expect(container.querySelector('[data-testid="metric-syntax-validity"]').textContent).not.toBe('FAILED')
-      // Passed=1, Failed=1, Error=1 (Skipped=1, Timeout=1 excluded) -> 1 / 3 = 33.3%
-      expect(container.textContent).toContain('33.3%')
-      expect(container.textContent).toContain('(1/3)')
+      expect(container.querySelector('[data-testid="case-pass-rate"]').textContent).toContain('TIMEOUT')
+      expect(container.querySelector('[data-testid="case-pass-rate"]').textContent).not.toContain('%')
       expect(container.textContent).toContain('Error (1)')
       expect(container.textContent).toContain('Skipped (1)')
     } finally {
@@ -296,6 +318,49 @@ describe('ExecutionDetailModal FE-06 Evaluation API & States', () => {
     cases: [],
     logs: [],
   }
+
+  it.each(['execution', 'legacy'])('keeps blocked static metrics visible for %s evaluations', async (scope) => {
+    const execution = {
+      ...baseLinkedExecution,
+      status: 'BLOCKED',
+      passed_cases: 0,
+      metrics: {
+        structural_validity: 100,
+        syntax_validity: 100,
+        assertion_quality: 0,
+        generation_success_rate: 100,
+        coverage: 'N/A',
+        mutation_score: 'N/A',
+      },
+    }
+    fetchMock.mockImplementation(async (url) => {
+      if (url.includes('/assertion-reviews')) return Response.json({ reviews: [] })
+      if (scope === 'legacy') return Response.json({}, { status: 404 })
+      return Response.json({
+        run_id: execution.generation_run_id,
+        execution_id: execution.id,
+        evaluation_scope: 'execution',
+        metric_records: [
+          { metric_name: 'structural_validity', state: 'MEASURED', numeric_value: 100 },
+          { metric_name: 'syntax_validity', state: 'MEASURED', numeric_value: 100 },
+          { metric_name: 'assertion_quality', state: 'MEASURED', numeric_value: 0 },
+          { metric_name: 'generation_success_rate', state: 'N/A', numeric_value: null },
+        ],
+      })
+    })
+
+    await act(async () => {
+      root.render(<ExecutionDetailModal execution={execution} session={{ accessToken: 'tok-1' }} onClose={vi.fn()} />)
+    })
+    const metric = (name) => container.querySelector(`[data-testid="metric-${name}"]`).textContent
+    expect(metric('structural-validity')).toBe('100.0%')
+    expect(metric('syntax-validity')).toBe('100.0%')
+    expect(metric('assertion-quality')).toBe('0.0%')
+    expect(metric('generation-success')).toBe(scope === 'legacy' ? '100.0%' : 'N/A')
+    expect(metric('line-coverage')).toBe('N/A')
+    expect(metric('mutation-score')).toBe('N/A')
+    expect(container.querySelector('[data-testid="evaluation-not-evaluated"]')).toBeNull()
+  })
 
   it('fetches evaluation results and distinctly renders numeric zero, N/A, FAILED, and TIMEOUT', async () => {
     fetchMock.mockImplementation(async (url) => {

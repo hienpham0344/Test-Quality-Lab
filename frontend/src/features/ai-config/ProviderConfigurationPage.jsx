@@ -5,8 +5,9 @@ import { Eye, EyeOff, Settings2 } from 'lucide-react'
 import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
 import { formatDate } from '../../lib/format-date'
 import {
-  ApiError, deleteAiConfig, listAiConfigs, listAiProviders, rotateAiConfigEncryption, upsertAiConfig, withSessionRefresh,
+  ApiError, deleteAiConfig, fetchAiProviderModels, listAiConfigs, listAiProviderModels, listAiProviders, rotateAiConfigEncryption, upsertAiConfig, withSessionRefresh,
 } from '../../services/api'
+import { modelIdError, ModelPicker } from './ModelPicker'
 
 const parameters = [
   { id: 'temperature', label: 'Temperature', min: 0, max: 2, step: 'any', initial: 0 },
@@ -34,16 +35,31 @@ function isVaultUnavailable(error) {
   return isApiError(error, 503) && error.code === 'SERVICE_UNAVAILABLE'
 }
 
+function formatModelLoadError(error) {
+  if (isApiError(error, 401)) return null
+  if (error?.fields?.reason === 'timeout') {
+    return 'Loading models timed out. Try again or enter a model ID manually.'
+  }
+  const upstreamStatus = error?.fields?.upstream_status
+  if (upstreamStatus === '401' || upstreamStatus === '403') {
+    return 'The provider rejected the API key. Check the key or enter a model ID manually.'
+  }
+  if (isApiError(error, 409) && error.code === 'CREDENTIAL_MISSING') {
+    return 'Enter an API key above and select Load models, or type a model ID manually.'
+  }
+  if (isApiError(error, 422)) {
+    return 'Enter an API key of 8–512 characters to load models.'
+  }
+  return 'Could not load available models. Try again or enter a model ID manually.'
+}
+
 function validateConfiguration(form, provider, apiKey, model, params) {
   const errors = {}
   const values = {}
   if (!provider) errors.provider = 'Choose a provider.'
   if (apiKey.length < 8 || apiKey.length > 512) errors.api_key = 'Enter an API key of 8–512 characters.'
-  if (provider === 'gemini' && /[/:]/.test(model)) {
-    errors.default_model = 'Use a Gemini model slug without slashes or colons.'
-  } else if (!/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/.test(model) || model.includes('..')) {
-    errors.default_model = 'Enter a model identifier of 1–120 safe characters without spaces or path traversal.'
-  }
+  const modelError = modelIdError({ provider, model })
+  if (modelError) errors.default_model = modelError
 
   for (const { id, min, max, step } of parameters) {
     const raw = params[id]
@@ -84,6 +100,7 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
   const queryClient = useQueryClient()
   const secretInput = useRef(null)
   const activeAction = useRef(null)
+  const activeModelFetch = useRef(null)
   const [provider, setProvider] = useState('')
   const [model, setModel] = useState('')
   const [params, setParams] = useState(defaultParams)
@@ -93,6 +110,9 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
   const [confirmation, setConfirmation] = useState(null)
   const [deletedProviders, setDeletedProviders] = useState([])
   const [actionVaultError, setActionVaultError] = useState(false)
+  const [manualModels, setManualModels] = useState(null)
+  const [manualModelsLoading, setManualModelsLoading] = useState(false)
+  const [manualModelsError, setManualModelsError] = useState(null)
   const [message, setMessage] = useState(null)
   const [expired, setExpired] = useState(false)
   const refreshInFlightRef = useRef(null)
@@ -169,9 +189,33 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
   const configs = configsQuery.data ?? []
   const listVaultError = isVaultUnavailable(configsQuery.error)
   const vaultUnavailable = listVaultError || actionVaultError
+  const savedConfig = configs.find((config) => config.provider === provider)
+  const canAutoLoadModels = Boolean(provider) && !vaultUnavailable && (Boolean(savedConfig) || provider === 'openrouter')
+  const modelsQuery = useQuery({
+    ...queryOptions,
+    enabled: enabled && canAutoLoadModels,
+    queryKey: ['private', 'ai-provider-models', projectId, provider, savedConfig?.updated_at ?? 'public'],
+    queryFn: ({ signal }) => request((token) => listAiProviderModels(token, projectId, provider, signal), signal),
+  })
+  const activeManualModels = manualModels?.provider === provider ? manualModels : null
+  const activeQueryModels = modelsQuery.data?.provider === provider ? modelsQuery.data : null
+  const availableModels = activeManualModels?.models ?? activeQueryModels?.models ?? []
+  const modelsSource = activeManualModels?.source ?? activeQueryModels?.source ?? null
+  const modelsLoaded = Boolean(activeManualModels || activeQueryModels)
+  const modelsLoading = manualModelsLoading || (canAutoLoadModels && modelsQuery.isFetching)
+  const modelsErrorText = manualModelsError ?? (
+    !activeManualModels && modelsQuery.isError && !isApiError(modelsQuery.error, 401)
+      ? formatModelLoadError(modelsQuery.error)
+      : null
+  )
 
   useEffect(() => {
     if (!expired) return
+    activeModelFetch.current?.abort()
+    activeModelFetch.current = null
+    setManualModels(null)
+    setManualModelsLoading(false)
+    setManualModelsError(null)
     if (secretInput.current) secretInput.current.value = ''
     setShowSecret(false)
   }, [expired])
@@ -181,6 +225,7 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
     return () => {
       input.value = ''
       activeAction.current?.abort()
+      activeModelFetch.current?.abort()
     }
   }, [])
 
@@ -189,14 +234,75 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
     setShowSecret(false)
   }
 
+  function resetManualModels() {
+    activeModelFetch.current?.abort()
+    activeModelFetch.current = null
+    setManualModels(null)
+    setManualModelsLoading(false)
+    setManualModelsError(null)
+  }
+
   function selectProvider(id) {
     const saved = configs.find((config) => config.provider === id)
     setProvider(id)
     setModel(saved?.default_model ?? '')
     setParams({ ...defaultParams, ...saved?.default_params, seed: saved?.default_params?.seed ?? '' })
     clearSecret()
+    resetManualModels()
     setErrors({})
     setMessage(null)
+  }
+
+  async function loadModels() {
+    if (!enabled || expired || !provider) return false
+    const typedKey = secretInput.current?.value.trim() ?? ''
+    setManualModelsError(null)
+
+    if (typedKey) {
+      if (typedKey.length < 8 || typedKey.length > 512) {
+        setManualModelsError('Enter an API key of 8–512 characters to load models.')
+        return false
+      }
+      activeModelFetch.current?.abort()
+      const controller = new AbortController()
+      const { signal } = controller
+      activeModelFetch.current = controller
+      setManualModelsLoading(true)
+      try {
+        // Keep the unsaved API key out of React Query cache/mutation state.
+        const result = await request(
+          (token) => fetchAiProviderModels(token, projectId, provider, { api_key: typedKey }, signal),
+          signal,
+        )
+        if (signal.aborted) return false
+        setManualModels({
+          provider,
+          models: Array.isArray(result?.models) ? result.models : [],
+          source: result?.source ?? 'provided_key',
+        })
+        return true
+      } catch (error) {
+        if (signal.aborted) return false
+        if (isApiError(error, 401)) {
+          clearSecret()
+        } else {
+          setManualModelsError(formatModelLoadError(error))
+        }
+        return false
+      } finally {
+        if (activeModelFetch.current === controller) activeModelFetch.current = null
+        if (!signal.aborted) setManualModelsLoading(false)
+      }
+    }
+
+    if (canAutoLoadModels) {
+      resetManualModels()
+      const result = await modelsQuery.refetch()
+      return result.isSuccess
+    }
+
+    setManualModelsError('Enter an API key above and select Load models, or type a model ID manually.')
+    return false
   }
 
   async function retryVault() {
@@ -265,7 +371,10 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
     // Keep the payload out of React Query mutation state, which stores mutation variables.
     void runAction('save', (token, signal) => upsertAiConfig(token, projectId, provider, {
       api_key: apiKey, default_model: defaultModel, default_params: validation.values,
-    }, signal), updateConfig, clearSecret)
+    }, signal), updateConfig, () => {
+      clearSecret()
+      resetManualModels()
+    })
   }
 
   function rotate(id) {
@@ -342,8 +451,23 @@ function ProviderConfiguration({ projectId, session, onExpire, onRefresh }) {
               </fieldset>
               <div data-tour="ai-config-model" className="space-y-2">
                 <label htmlFor="ai-model" className="text-sm font-medium text-zinc-200">Model identifier</label>
-                <input id="ai-model" type="text" required value={model} autoComplete="off"
-                  onChange={(event) => setModel(event.target.value)} className={inputClass} {...fieldErrorProps('default_model', errors)} />
+                <ModelPicker
+                  key={provider || 'none'}
+                  value={model}
+                  onChange={setModel}
+                  models={availableModels}
+                  source={modelsSource}
+                  hasLoaded={modelsLoaded}
+                  loading={modelsLoading}
+                  disabled={!enabled || pending || expired}
+                  providerSelected={Boolean(provider)}
+                  canAutoLoad={canAutoLoadModels}
+                  errorText={modelsErrorText}
+                  onLoadModels={loadModels}
+                  inputClass={inputClass}
+                  buttonClass={buttonClass}
+                  errorProps={fieldErrorProps('default_model', errors)}
+                />
                 <FieldError field="default_model" errors={errors} />
               </div>
               <div data-tour="ai-config-key" className="space-y-2">

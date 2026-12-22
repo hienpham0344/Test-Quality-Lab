@@ -36,6 +36,20 @@ def test_normalize_experiment_config_deduplicates_and_computes_run_count() -> No
     assert normalized.run_count == 2 * 2 * 2 * 3
 
 
+def test_normalize_experiment_config_rejects_numeric_model_id() -> None:
+    raw = ExperimentConfigInput(
+        source_id=uuid.uuid4(),
+        source_revision=1,
+        function_names=["add"],
+        models=[ModelTargetInput(provider=ProviderId.GROQ, model="2")],
+        strategies=[StrategyCode.L1],
+    )
+    with pytest.raises(AppError) as exc_info:
+        normalize_experiment_config(raw, available_functions={"add": 1})
+    assert exc_info.value.code == ErrorCode.INPUT_INVALID
+    assert "model" in exc_info.value.fields
+
+
 def test_normalize_experiment_config_enforces_1000_run_ceiling() -> None:
     assert MAX_PLANNED_RUNS == 1000
     raw = ExperimentConfigInput(
@@ -130,7 +144,7 @@ def test_csv_only_rechecks_source_policy_hash_and_ast(code,digest_matches):
     digest = hashlib.sha256(code.encode()).hexdigest() if digest_matches else "0"*64
     dataset = DatasetVersion(dataset_id=cfg.dataset_id,revision=1,selected_rows=[2],
         input_rows=[{"row_number":2,"function_name":"add","python_source":code}],
-        rows=[{"row_number":2,"source_sha256":digest,"status":"valid"}])
+        rows=[{"row_number":2,"source_sha256":digest,"status":"valid","has_embedded_source":True}])
     with pytest.raises(AppError) as rejected:
         resolve_selected_rows(cfg,dataset,None)
     assert rejected.value.code == ErrorCode.INPUT_INVALID

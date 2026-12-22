@@ -296,7 +296,7 @@ def _cell(
     mean_val: float | None = None
     pooled_val: float | None = None
     if pool and values:
-        raw_mean = round(sum(values) / len(values), 2)
+        raw_mean = round(sum(values) / len(values), 4 if unit == "seconds" else 2)
         mean_val = 0.0 if raw_mean == 0.0 else raw_mean
     if complete_ratio and pooled_den:
         raw_pooled = round((sum(numerators) / pooled_den) * 100.0, 2)
@@ -457,6 +457,14 @@ class StrategySummaryService:
                         evaluated_at=rec.evaluated_at,
                         backed_by_record=True,
                     )
+
+            if selected_exec is not None and selected_exec.status.upper() != "COMPLETED":
+                state = selected_exec.status.upper()
+                projections["execution_duration"] = MetricProjection(
+                    state=state if state in {"FAILED", "TIMEOUT"} else "N/A",
+                    unit="seconds", reason="Execution did not complete", execution_id=selected_exec.id,
+                    backed_by_record="execution_duration" in projections,
+                )
 
             total_cases: int | None = None
             completed_cases: int | None = None

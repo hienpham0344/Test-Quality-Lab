@@ -1,9 +1,10 @@
 import base64
+import json
 import uuid
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -15,6 +16,7 @@ from app.main import app
 from app.modules.ai_config.dependencies import get_vault
 from app.modules.auth.dependencies import current_user
 from app.modules.auth.models import User
+from app.modules.datasets.models import DatasetVersion
 from app.modules.datasets.service import DatasetService
 from app.modules.experiments.models import ExperimentSnapshot
 from app.modules.projects.service import ProjectService
@@ -77,6 +79,7 @@ def exp_api():
                     "input_data": "[1]",
                     "expected_output": "1",
                 },
+                {"row_number": 4, "function_name": "subtract", "input_data": "[3, 1]"},
             ],
         )
         assert ds_v1 is not None
@@ -135,7 +138,7 @@ def test_validate_create_freeze_and_immutability_under_mutations(exp_api) -> Non
         "function_names": ["add", "subtract"],
         "dataset_id": str(dataset_id),
         "dataset_revision": dataset_rev,
-        "selected_rows": [2],
+        "selected_rows": [2, 4],
         "models": [{"provider": "groq", "model": "llama-3.3-70b-versatile"}],
         "strategies": ["L1", "L2"],
         "repeats": 2,
@@ -224,6 +227,11 @@ def test_validate_create_freeze_and_immutability_under_mutations(exp_api) -> Non
     )
     with Session(engine) as db:
         SourceService(db).add_version(exp_api["owner_id"], project_id, source_id, SOURCE_V2)
+        linked = DatasetService(db).link_reference(
+            exp_api["owner_id"], project_id, dataset_id, source_id, 2
+        )
+        assert linked is not None
+        cfg_payload["dataset_revision"] = linked.revision
     v2_l1 = client.post(
         f"/api/v1/projects/{project_id}/prompts/L1/versions",
         json={"user_template": "Updated L1 v2 template for {function_name}:\n{function_code}"},
@@ -375,6 +383,36 @@ def _approve_fixture(api, strategy="L1", **protocol):
     assert client.post(f"{versions}/{draft.json()['version']}/approve").status_code == 200
 
 
+@pytest.mark.parametrize("linked,origin,expected", [
+    (False, None, 200), (True, None, 422), (True, "embedded", 200), (False, "reference", 422),
+])
+def test_csv_only_validates_legacy_dataset_rows(exp_api, linked, origin, expected):
+    cfg = _csv_config(exp_api)
+    _approve_fixture(exp_api)
+    with Session(exp_api["engine"]) as db:
+        version = db.scalar(select(DatasetVersion).where(
+            DatasetVersion.dataset_id == uuid.UUID(cfg["dataset_id"]),
+            DatasetVersion.revision == cfg["dataset_revision"],
+        ))
+        rows = [{k: v for k, v in row.items() if k not in {"has_embedded_source", "source_origin"}}
+                for row in version.rows]
+        if origin:
+            for row in rows:
+                row["source_origin"] = origin
+        db.execute(update(DatasetVersion).where(DatasetVersion.id == version.id).values(
+            rows=rows, reference_source_id=exp_api["source_id"] if linked else None,
+            reference_revision=1 if linked else None,
+        ))
+        db.commit()
+    base = f"/api/v1/projects/{exp_api['project_id']}/experiments"
+    result = exp_api["client"].post(f"{base}/validate", json=cfg)
+    assert result.status_code == expected
+    if expected == 200:
+        assert result.json()["run_count"] == 2
+    else:
+        assert "selected_rows" in result.json()["detail"]["fields"]
+
+
 def test_csv_only_distinguishes_source_identity_and_renders_each_case(exp_api,tmp_path):
     import hashlib
 
@@ -419,7 +457,7 @@ def test_csv_only_distinguishes_source_identity_and_renders_each_case(exp_api,tm
         vault = app.dependency_overrides[get_vault]()
         service = GenerationService(db,vault=vault)
         launch = service.start_generation(exp_api["owner_id"],exp_api["project_id"],GenerationStartInput(snapshot_id=sid,request_id="csv"))
-        adapter = MockLLMAdapter(steps=[MockSuccess(content="def test_add():\n    assert add(1) > 0\n")]*2)
+        adapter = MockLLMAdapter(steps=[MockSuccess(content=json.dumps({"test_module": "def test_add():\n    assert add(1) > 0\n"}))]*2)
         worker = GenerationExecutionService(db,vault=vault,registry=MockLLMAdapter.build_registry(adapter),
                                            settings=Settings(artifact_dir=str(tmp_path)))
         assert worker.execute_job(launch.job_id).status == "COMPLETED"
@@ -440,7 +478,9 @@ def test_rows_must_belong_to_selected_functions_on_every_write(exp_api,with_sour
     base = f"/api/v1/projects/{exp_api['project_id']}/experiments"
     cfg = _csv_config(exp_api)
     if with_source:
-        cfg.update(source_id=str(exp_api["source_id"]),source_revision=1)
+        cfg.update(source_id=str(exp_api["source_id"]), source_revision=1,
+                   dataset_id=str(exp_api["dataset_id"]), dataset_revision=exp_api["dataset_rev"],
+                   selected_rows=[2])
     invalid = {**cfg,"function_names":["subtract"]}
     exp = client.post(base,json={"name":"Valid","config":cfg}).json()
     path = f"{base}/{exp['id']}"

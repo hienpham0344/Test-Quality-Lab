@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ast
 import hashlib
 import json
 import uuid
@@ -12,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.clock import utcnow
 from app.core.exceptions import AppError, ErrorCode
 from app.core.logging import redact_secrets
+from app.core.python_syntax import parse_artifact
 from app.core.srs_contracts import DispatchState
 from app.modules.audit.service import AuditAction, AuditService
 from app.modules.evaluation.assertions import analyze_assertions, score_assertion_quality
@@ -334,12 +334,14 @@ class EvaluationService:
             received = 0
             valid_count = 0
             latest_valid = False
+            artifact_code = None
             latest_reason: str | None = None
             for att in attempts:
                 has_response = (
-                    att.response_received_at is not None
-                    or att.validation is not None
-                    or att.response_metadata is not None
+                    att.validation is not None
+                    or (att.response_metadata or {}).get("response_chars") is not None
+                    or (att.attempt_no == attempts[-1].attempt_no
+                        and gen_run.generated_code is not None)
                 )
                 if not has_response:
                     continue
@@ -348,7 +350,7 @@ class EvaluationService:
                 raw_for_attempt = (
                     (gen_run.generated_code or gen_run.parsed_code) if is_final_attempt else None
                 )
-                ok, _, reason = is_response_structurally_valid(
+                ok, extracted_code, reason = is_response_structurally_valid(
                     raw_for_attempt,
                     output_schema=output_schema,
                     validation=att.validation if isinstance(att.validation, Mapping) else None,
@@ -359,14 +361,14 @@ class EvaluationService:
                     latest_reason = reason
                 if is_final_attempt:
                     latest_valid = ok
-            artifact_code = self._artifact_code_for_run(gen_run) if latest_valid else None
+                    if ok and extracted_code:
+                        artifact_code = gen_run.parsed_code or extracted_code
             return received, valid_count, latest_valid, artifact_code, latest_reason
 
         # Legacy fallback when no GenerationAttempt rows exist for this run.
         raw_text = gen_run.generated_code if gen_run.generated_code is not None else gen_run.parsed_code
         has_response = (
             raw_text is not None
-            or gen_run.response_metadata is not None
             or (
                 isinstance(gen_run.validation, Mapping)
                 and (gen_run.validation.get("stages") or {}).get("generated") == "PASSED"
@@ -380,7 +382,7 @@ class EvaluationService:
             output_schema=output_schema,
             validation=gen_run.validation if isinstance(gen_run.validation, Mapping) else None,
         )
-        artifact_code = (gen_run.parsed_code or extracted_code) if ok else None
+        artifact_code = (gen_run.parsed_code or extracted_code) if ok and extracted_code else None
         return 1, (1 if ok else 0), ok, artifact_code, reason
 
     def _unpack_execution_evidence(
@@ -419,28 +421,18 @@ class EvaluationService:
 
         ev = execution.measurement_evidence
         if isinstance(ev, Mapping):
-            ev_source = ev.get("source_sha256") or execution.source_sha256
-            ev_artifact = ev.get("artifact_sha256") or execution.artifact_sha256
-            if (
-                expected_source_sha256 is not None
-                and ev_source is not None
-                and str(ev_source).lower() != expected_source_sha256.lower()
-            ):
-                out["hash_mismatch_reason"] = (
-                    "Execution measurement_evidence source_sha256 does not match frozen target source"
-                )
-                return out
-            if (
-                expected_artifact_sha256 is not None
-                and ev_artifact is not None
-                and str(ev_artifact).lower() != expected_artifact_sha256.lower()
-            ):
-                out["hash_mismatch_reason"] = (
-                    "Execution measurement_evidence artifact_sha256 does not match generated test artifact"
-                )
-                return out
             if ev.get("verified") is not True:
                 return out
+            for field, expected, origin in (
+                ("source_sha256", expected_source_sha256, "frozen target source"),
+                ("artifact_sha256", expected_artifact_sha256, "generated test artifact"),
+            ):
+                actual = ev.get(field)
+                if not expected or not isinstance(actual, str) or actual.lower() != expected.lower():
+                    out["hash_mismatch_reason"] = (
+                        f"Execution measurement_evidence {field} does not match {origin}"
+                    )
+                    return out
 
             raw_tools = ev.get("tool_versions")
             if isinstance(raw_tools, Mapping):
@@ -483,6 +475,8 @@ class EvaluationService:
             runner_ev = ev.get("runner")
             if isinstance(runner_ev, Mapping):
                 r_status = str(runner_ev.get("status", status)).strip().upper()
+                if status in {"FAILED", "TIMEOUT"}:
+                    r_status = status
                 dur_ms = runner_ev.get("duration_ms", execution.duration_ms)
                 out["duration"] = RunnerDurationPayload(
                     duration_ms=int(dur_ms) if dur_ms is not None else None,
@@ -492,7 +486,7 @@ class EvaluationService:
                 )
 
             cov = ev.get("coverage")
-            if isinstance(cov, Mapping):
+            if isinstance(cov, Mapping) and cov.get("verified", True) is True:
                 cov_status = str(cov.get("runner_status", "COMPLETED")).strip().upper()
                 cov_err = str(cov["error_message"]) if cov.get("error_message") else None
                 cov_ver = str(cov["tool_version"]) if cov.get("tool_version") else out["tool_versions"].get("coverage.py")
@@ -554,7 +548,7 @@ class EvaluationService:
                     )
 
             mut = ev.get("mutation")
-            if isinstance(mut, Mapping):
+            if isinstance(mut, Mapping) and mut.get("verified", True) is True:
                 try:
                     parsed_mut = parse_mutmut_report(mut)
                     if parsed_mut.tool_version:
@@ -625,7 +619,7 @@ class EvaluationService:
 
             if attempts:
                 sent_attempts = [
-                    a for a in attempts if a.dispatch_state == DispatchState.SENT.value
+                    a for a in attempts if a.dispatch_state in (DispatchState.SENT.value, DispatchState.UNKNOWN.value)
                 ]
                 for att in sent_attempts:
                     dispatched += 1
@@ -643,7 +637,7 @@ class EvaluationService:
                         ok, code, _ = is_response_structurally_valid(raw, output_schema=output_schema)
                         if ok and code:
                             try:
-                                ast.parse(code)
+                                parse_artifact(code)
                                 att_syntax_ok = True
                                 att_sha = att_sha or self._artifact_sha_for_run(gr, code)
                             except SyntaxError:
@@ -678,7 +672,7 @@ class EvaluationService:
             syntax_ok = False
             if code_to_parse and code_to_parse.strip():
                 try:
-                    ast.parse(code_to_parse)
+                    parse_artifact(code_to_parse)
                     syntax_ok = True
                 except SyntaxError:
                     syntax_ok = False
@@ -746,6 +740,7 @@ class EvaluationService:
         payload: EvaluateRunInput | None = None,
     ) -> RunEvaluationOutput:
         self._require_project(owner_id, project_id)
+        self.repo.lock_run(project_id, run_id)
         gen_run = self._require_owned_run(project_id, run_id)
         snapshot, source_sha256, output_schema, schema_version = self._resolve_frozen_run_context(
             project_id, gen_run
@@ -911,7 +906,7 @@ class EvaluationService:
                 mutation_outcome = score_mutation_results(
                     RunLifecycleStatus.COMPLETED,
                     mut_report,
-                    execution_enabled=True,
+                    execution_enabled=False,
                 )
 
             assertion_outcome = score_assertion_quality(
@@ -981,7 +976,7 @@ class EvaluationService:
                     else None
                 ),
                 "reviews": [
-                    {"id": r.assertion_id, "label": r.rubric_label}
+                    {"id": r.assertion_id, "label": r.rubric_label, "updated_at": r.updated_at.isoformat()}
                     for r in reviews
                 ],
                 "gen_success_counts": [dispatched, successful, unverified_syntax],
@@ -1230,6 +1225,7 @@ class EvaluationService:
         payload: AssertionReviewBatchInput,
     ) -> AssertionReviewListOutput:
         self._require_project(owner_id, project_id)
+        self.repo.lock_run(project_id, run_id)
         gen_run = self._require_owned_run(project_id, run_id)
 
         known_assertion_ids: set[str] = set()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -13,12 +14,14 @@ from app.core.exceptions import AppError, ErrorCode
 from app.core.logging import redact_secrets
 from app.core.security import mask_secret
 from app.infrastructure.llm.base import (
+    DEFAULT_MODEL_LIST_TIMEOUT_SECONDS,
     GenerationParameters,
     LLMRequest,
     LLMResponse,
     LLMUsage,
     ProviderHTTPError,
     ProviderId,
+    ProviderModelOption,
     require_non_empty_secret,
     validate_model_id,
 )
@@ -142,6 +145,7 @@ class MockLLMAdapter:
                 if name and name.isidentifier()
                 else "def test_generated_case():\n    assert 1 + 1 == 2\n"
             )
+            content = json.dumps({"test_module": content})
         total_tok = outcome.prompt_tokens + outcome.completion_tokens
         return LLMResponse(
             provider=self._provider_id,
@@ -155,3 +159,13 @@ class MockLLMAdapter:
             ),
             latency_ms=outcome.latency_ms,
         )
+
+    def list_models(
+        self,
+        api_key: SecretStr | None = None,
+        *,
+        timeout_seconds: float = DEFAULT_MODEL_LIST_TIMEOUT_SECONDS,
+    ) -> list[ProviderModelOption]:
+        if api_key is not None:
+            require_non_empty_secret(api_key)
+        return []

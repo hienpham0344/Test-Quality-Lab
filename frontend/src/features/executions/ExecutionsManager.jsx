@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   X,
 } from 'lucide-react'
 import {
@@ -23,6 +24,7 @@ import {
   triggerExecution,
   withSessionRefresh,
 } from '../../services/api'
+import { useRunOrdinals } from '../reports/use-run-ordinals'
 import { ExecutionCard } from './ExecutionCard'
 import { CancelExecutionModal } from './CancelExecutionModal'
 import { ExecutionDetailModal } from './ExecutionDetailModal'
@@ -109,7 +111,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
     retry: false,
     gcTime: 0,
     refetchInterval: ({ state }) =>
-      expired || [401, 403, 404, 501].includes(state.error?.status) ? false : 10000, // Background poll every 10s for active runs
+      expired || [401, 403, 404, 501].includes(state.error?.status) ? false : 5000,
     refetchOnWindowFocus: !expired,
     refetchOnReconnect: !expired,
   })
@@ -194,6 +196,8 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
   ])
 
   const executions = useMemo(() => executionsQuery.data || [], [executionsQuery.data])
+  const ordinals = useRunOrdinals(projectId, requestAuthed,
+    !expired && executions.some((item) => item.generation_run_id && item.ordinal == null))
 
   const siblingExecutionCount = useMemo(() => {
     if (!selectedForInspect?.generation_run_id) return 1
@@ -208,7 +212,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
     return executions.filter((exec) => {
       // Tab filter
       if (filterTab === 'ACTIVE') {
-        if (!['RUNNING', 'QUEUED', 'PENDING', 'CANCELLING'].includes(exec.status)) {
+        if (!['RUNNING', 'QUEUED', 'PENDING', 'PAUSED', 'CANCELLING'].includes(exec.status)) {
           return false
         }
       } else if (filterTab === 'COMPLETED') {
@@ -352,30 +356,59 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
     }
   }
 
+  const sandboxEnabled = useMemo(
+    () => executions.some((e) => e.sandbox_policy?.execution_enabled === true),
+    [executions],
+  )
+
   return (
     <div className="space-y-6">
-      {/* Sandbox Security Gate Notice (NFR-SEC-002): execution is disabled, runs end BLOCKED */}
-      <section
-        data-tour="executions-banner"
-        aria-labelledby="sandbox-notice-title"
-        className="rounded-lg border border-amber-800 bg-amber-950/30 p-4"
-      >
-        <div className="flex items-start gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-900/50 border border-amber-700/60 text-amber-300">
-            <ShieldAlert size={20} aria-hidden="true" />
+      {/* Sandbox Security Gate Notice (NFR-SEC-002) */}
+      {sandboxEnabled ? (
+        <section
+          data-tour="executions-banner"
+          aria-labelledby="sandbox-notice-title"
+          className="rounded-lg border border-emerald-800/70 bg-emerald-950/25 p-4"
+        >
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-emerald-900/40 border border-emerald-700/60 text-emerald-300">
+              <ShieldCheck size={20} aria-hidden="true" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 id="sandbox-notice-title" className="text-sm font-semibold text-emerald-200">
+                Sandbox execution policy: Isolated Docker runtime active
+              </h2>
+              <ul className="list-disc pl-4 text-xs text-emerald-300/90 leading-relaxed space-y-0.5">
+                <li>Runs execute via the authenticated host launcher inside a digest-pinned container (<span className="font-mono">network=none</span>, UID <span className="font-mono">65534</span>, read-only rootfs, custom seccomp).</li>
+                <li>Resource limits enforce 1 CPU, 1 GiB RAM, 128 PIDs, <span className="font-mono">noexec</span> tmpfs, and a 60s deadline.</li>
+                <li>Verified JUnit, statement/branch coverage, and AST mutation scores are recorded per execution.</li>
+              </ul>
+            </div>
           </div>
-          <div className="space-y-1.5">
-            <h2 id="sandbox-notice-title" className="text-sm font-semibold text-amber-200">
-              Sandbox execution policy: Running generated tests is disabled
-            </h2>
-            <ul className="list-disc pl-4 text-xs text-amber-300/90 leading-relaxed space-y-0.5">
-              <li>Execution of generated tests is disabled until the sandbox security review passes. Untrusted Python execution is currently disabled.</li>
-              <li>Runs you start are recorded with the status <span className="font-semibold">BLOCKED</span>. No code is executed.</li>
-              <li>Coverage and mutation metrics for these runs show <span className="font-mono">N/A</span>, not zero.</li>
-            </ul>
+        </section>
+      ) : (
+        <section
+          data-tour="executions-banner"
+          aria-labelledby="sandbox-notice-title"
+          className="rounded-lg border border-amber-800 bg-amber-950/30 p-4"
+        >
+          <div className="flex items-start gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-900/50 border border-amber-700/60 text-amber-300">
+              <ShieldAlert size={20} aria-hidden="true" />
+            </div>
+            <div className="space-y-1.5">
+              <h2 id="sandbox-notice-title" className="text-sm font-semibold text-amber-200">
+                Sandbox execution policy: Running generated tests is disabled
+              </h2>
+              <ul className="list-disc pl-4 text-xs text-amber-300/90 leading-relaxed space-y-0.5">
+                <li>Execution of generated tests is disabled until the sandbox security review passes. Untrusted Python execution is currently disabled.</li>
+                <li>Runs you start are recorded with the status <span className="font-semibold">BLOCKED</span>. No code is executed.</li>
+                <li>Coverage and mutation metrics for these runs show <span className="font-mono">N/A</span>, not zero.</li>
+              </ul>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
+      )}
 
       {/* Feedback Alert */}
       {feedback && (
@@ -542,12 +575,19 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
         </div>
       )}
 
+      {executionsQuery.isSuccess && (
+        <p className="font-mono text-xs text-zinc-400">
+          {executions.filter((item) => item.status === 'QUEUED').length} queued · {' '}
+          {executions.filter((item) => item.status === 'CANCELLED').length} cancelled
+        </p>
+      )}
       {/* Executions List */}
       <div data-tour="executions-list" className="space-y-4">
         {filteredExecutions.map((exec) => (
           <ExecutionCard
             key={exec.id}
             execution={exec}
+            generationOrdinal={ordinals?.get(exec.generation_run_id)}
             onCancelClick={(target) => setSelectedForCancel(target)}
             onInspectClick={(target) => void handleInspectClick(target)}
           />
@@ -594,6 +634,7 @@ function ExecutionsManagerInner({ session, projectId, onExpire, onRefresh, linke
           runsError={generationQuery.isError ? generationQuery.error : null}
           onRetryRuns={() => void generationQuery.refetch()}
           onConfirm={handleConfirmTrigger}
+          sandboxEnabled={sandboxEnabled}
           onClose={() => {
             setIsTriggerModalOpen(false)
             setPreselectedRunId(null)

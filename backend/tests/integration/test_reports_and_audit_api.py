@@ -269,6 +269,13 @@ class TestReportsAndExportsApi:
         assert runs_csv_res.status_code == 200
         assert runs_csv_res.headers["content-type"].startswith("text/csv")
         assert "attachment" in runs_csv_res.headers["content-disposition"]
+        alias = api.client.get(
+            f"/api/v1/projects/{project_id}/reports/exports/results.csv",
+            headers=bearer(owner_tokens),
+        )
+        assert alias.status_code == 200
+        assert alias.content == runs_csv_res.content
+        assert alias.headers["content-disposition"] == runs_csv_res.headers["content-disposition"]
         raw_runs_csv = runs_csv_res.text
         assert "\r\n" in raw_runs_csv
         assert "gsk_abcdefghijklmnop123456" not in raw_runs_csv

@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app.core.security import CredentialVault
 from app.infrastructure.database.session import get_db
 from app.jobs.tasks import execute_generation_job
-from app.modules.ai_config.dependencies import get_vault
+from app.modules.ai_config.dependencies import get_vault, require_owned_project
 from app.modules.auth.dependencies import current_user
 from app.modules.auth.models import User
 from app.modules.generation.schemas import (
@@ -45,6 +45,7 @@ def start_generation(
     payload: GenerationStartInput,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
+    _owned: None = Depends(require_owned_project),
     vault: CredentialVault = Depends(get_vault),
 ) -> GenerationLaunchOutput:
     return GenerationService(

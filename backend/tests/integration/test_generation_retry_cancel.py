@@ -2,14 +2,15 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
-from sqlalchemy.pool import StaticPool
 
 from app.core.config import Settings
 from app.core.security import CredentialVault
@@ -70,9 +71,9 @@ def _finalize_all_prompts(client: TestClient, project_id: uuid.UUID) -> None:
 
 @pytest.fixture
 def gen_qa_api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    engine = create_engine(
-        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
-    )
+    # Concurrent ownership checks run before the launch lock. Each request needs
+    # its own connection and transaction while sharing the same database.
+    engine = create_engine(f"sqlite:///{tmp_path / 'generation.sqlite'}")
     Base.metadata.create_all(engine)
     vault = CredentialVault(f"k1:{TEST_KEY}")
     artifact_dir = tmp_path / "artifacts"
@@ -163,6 +164,7 @@ def gen_qa_api(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
             "ds_a_rev": ds_a_rev,
         }
     app.dependency_overrides.clear()
+    engine.dispose()
 
 
 def _create_and_freeze_snapshot(
@@ -259,12 +261,12 @@ def test_transient_503_retries_only_remaining_runs_and_writes_verified_artifacts
     adapter = MockLLMAdapter(
         ProviderId.GROQ,
         steps=[
-            MockSuccess(content="def test_div_r1():\n    assert divide(6, 2) == 3.0\n"),
+            MockSuccess(content=json.dumps({"test_module": "def test_div_r1():\n    assert divide(6, 2) == 3.0\n"})),
             MockHTTPError(
                 status_code=503, body="Service temporarily overloaded", reflect_api_key=True
             ),
-            MockSuccess(content="def test_div_r2():\n    assert divide(8, 2) == 4.0\n"),
-            MockSuccess(content=f"# leaked {secret}\ndef test_div_r3():\n    assert divide(9, 3) == 3\n"),
+            MockSuccess(content=json.dumps({"test_module": "def test_div_r2():\n    assert divide(8, 2) == 4.0\n"})),
+            MockSuccess(content=json.dumps({"test_module": f"# leaked {secret}\ndef test_div_r3():\n    assert divide(9, 3) == 3\n"})),
         ],
     )
     registry = MockLLMAdapter.build_registry(adapter)
@@ -315,6 +317,94 @@ def test_transient_503_retries_only_remaining_runs_and_writes_verified_artifacts
         text = artifact_file.read_text(encoding="utf-8")
         assert secret not in text
         assert hashlib.sha256(text.encode("utf-8")).hexdigest() == run_item["artifact_sha256"]
+
+
+@pytest.mark.parametrize("retry_after,delay", [(None, 60), (1.25, 2), (7200, 7200)])
+def test_rate_limit_retry_waits_for_cooldown(gen_qa_api, monkeypatch, retry_after, delay):
+    from app.modules.generation import cooldown
+
+    now = 100.0
+    monkeypatch.setattr(cooldown, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(cooldown, "_expiries", {})
+    client = gen_qa_api["client"]
+    pid = gen_qa_api["proj_a_id"]
+    snap_id = _create_and_freeze_snapshot(client, pid, gen_qa_api["src_a_id"], repeats=1)
+    start = client.post(f"/api/v1/projects/{pid}/generation",
+                        json={"snapshot_id": snap_id, "request_id": "req-cooldown"})
+    assert start.status_code == 202
+    job_id = uuid.UUID(start.json()["job_id"])
+    adapter = MockLLMAdapter(ProviderId.GROQ, steps=[
+        MockHTTPError(status_code=429, body="Rate limited", retry_after=retry_after),
+        MockSuccess(content=json.dumps({"test_module": "def test_ok(): assert divide(4, 2) == 2"})),
+    ])
+    with Session(gen_qa_api["engine"]) as db:
+        service = GenerationExecutionService(
+            db, vault=gen_qa_api["vault"], registry=MockLLMAdapter.build_registry(adapter),
+            settings=gen_qa_api["settings"].model_copy(update={"redis_url": ""}),
+        )
+        with pytest.raises(TransientGenerationError) as retry:
+            service.execute_job(job_id)
+        assert retry.value.countdown == delay
+        now += retry.value.countdown
+        assert service.execute_job(job_id).status == "COMPLETED"
+        assert len(adapter.calls) == 2
+
+
+@pytest.mark.parametrize("cancel_during_wait", [False, True])
+def test_pacing_between_dispatches_is_cancellable(gen_qa_api, monkeypatch, cancel_during_wait):
+    from app.modules.generation import service
+
+    client = gen_qa_api["client"]
+    pid = gen_qa_api["proj_a_id"]
+    base = f"/api/v1/projects/{pid}/generation"
+    snap_id = _create_and_freeze_snapshot(client, pid, gen_qa_api["src_a_id"], repeats=3)
+    start = client.post(base, json={"snapshot_id": snap_id, "request_id": "req-pacing"})
+    assert start.status_code == 202
+    job_id = uuid.UUID(start.json()["job_id"])
+    now = 100.0
+    calls = []
+    waits = []
+
+    def record_call(_request, _index):
+        nonlocal now
+        calls.append(now)
+        now += 2  # Simulate time spent waiting for the provider.
+
+    def sleep(seconds):
+        nonlocal now
+        assert not db.in_transaction()
+        assert 0 < seconds <= 1
+        waits.append(seconds)
+        now += seconds
+        if cancel_during_wait:
+            assert len(waits) == 1
+            cancelled = client.post(f"{base}/jobs/{job_id}/cancel")
+            assert cancelled.json()["status"] == "CANCELLED"
+
+    monkeypatch.setattr(service, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    success = MockSuccess(
+        content=json.dumps({"test_module": "def test_ok(): assert divide(4, 2) == 2"}),
+        on_call=record_call,
+    )
+    adapter = MockLLMAdapter(ProviderId.GROQ, steps=[success] * 3)
+    settings = gen_qa_api["settings"].model_copy(update={
+        "redis_url": "", "generation_min_interval_seconds": 10.25,
+    })
+    with Session(gen_qa_api["engine"], expire_on_commit=False) as db:
+        job = GenerationExecutionService(
+            db, vault=gen_qa_api["vault"], registry=MockLLMAdapter.build_registry(adapter),
+            settings=settings,
+        ).execute_job(job_id)
+    runs = client.get(base).json()["runs"]
+    if cancel_during_wait:
+        assert job.status == "CANCELLED"
+        assert calls == [100.0]
+        assert [run["status"] for run in runs] == ["COMPLETED", "CANCELLED", "CANCELLED"]
+        assert all(not run["attempts"] for run in runs[1:])
+    else:
+        assert job.status == "COMPLETED"
+        assert calls == [100.0, 112.25, 124.5]
+        assert sum(waits) == 20.5
 
 
 def test_401_reflected_key_is_redacted_failed_and_timeout_marks_timeout(gen_qa_api) -> None:
@@ -420,9 +510,9 @@ def test_mid_batch_cancellation_stops_remaining_queued_runs_and_multi_project_is
         ProviderId.GROQ,
         steps=[
             MockSuccess(
-                content="def test_run_1():\n    assert divide(2, 2) == 1\n", on_call=cancel_during_first_run
+                content=json.dumps({"test_module": "def test_run_1():\n    assert divide(2, 2) == 1\n"}), on_call=cancel_during_first_run
             ),
-            MockSuccess(content="def test_should_not_run():\n    assert True\n"),
+            MockSuccess(content=json.dumps({"test_module": "def test_should_not_run():\n    assert True\n"})),
         ],
     )
     with Session(gen_qa_api["engine"]) as db:

@@ -107,6 +107,7 @@ const mockExecutions = [
   },
   {
     id: 'exec-2',
+    ordinal: 27, queue_position: 6,
     project_id: 'proj-123',
     suite_name: 'MBPP Standard Evaluation',
     dataset_name: 'MBPP Subset',
@@ -306,6 +307,10 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
     expect(container.textContent).toContain('Regression Baseline Suite')
     expect(container.textContent).toContain('Cancelled Run Test')
     expect(container.textContent).toContain('Timeout Stress Test')
+    expect(container.textContent).toContain('1 queued')
+    expect(container.textContent).toContain('1 cancelled')
+    expect(container.textContent).toContain('Ordinal 27')
+    expect(container.textContent).toContain('Queue position 6')
 
     // Badges
     expect(container.querySelector('[data-testid="status-badge-running"]')).not.toBeNull()
@@ -1226,6 +1231,35 @@ describe('ExecutionsManager and Cancellation UI (Sprint 5 / UC-08)', () => {
       expect(container.textContent).toContain('This run was not found, or you no longer have access to it.')
     })
     expect(container.textContent).toContain('Regression Baseline Suite')
+  })
+
+  it('shows measured static quality and unavailable runtime metrics on a blocked card', async () => {
+    const blocked = {
+      ...mockExecutions[2],
+      id: 'exec-static',
+      status: 'BLOCKED',
+      passed_cases: 0,
+      failed_cases: 0,
+      metrics: {
+        structural_validity: 100,
+        syntax_validity: 100,
+        assertion_quality: 0,
+        coverage: 'N/A',
+        mutation_score: 'N/A',
+      },
+    }
+    fetchMock.mockImplementation(async (url) =>
+      Response.json(url.includes('/api/v1/projects/proj-123/executions') ? [mockExecutions[0], blocked] : []),
+    )
+    await renderExecutionsManager()
+
+    const card = container.querySelector('[data-testid="execution-card-exec-static"]')
+    const metric = (name) => card.querySelector(`[data-testid="metric-${name}"]`).textContent
+    expect(metric('structural-validity')).toBe('100.0%')
+    expect(metric('syntax-validity')).toBe('100.0%')
+    expect(metric('assertion-quality')).toBe('0.0%')
+    expect(metric('coverage')).toBe('N/A')
+    expect(metric('mutation-score')).toBe('N/A')
   })
 
   it('renders BLOCKED runs with their own badge, explanation and N/A metrics', async () => {

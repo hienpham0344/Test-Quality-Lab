@@ -1,3 +1,5 @@
+import { summarizeCases } from './case-evidence'
+import { OracleSummary } from '../evaluations/OracleProvenancePanel'
 import { Modal } from '../../components/common/Modal'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -36,6 +38,10 @@ import { formatDuration, isCancellable } from './execution-status'
 import { BlockedRunNotice, RunErrorNotice } from './ExecutionCard'
 import { formatDate } from '../../lib/format-date'
 
+function isActiveExecutionStatus(status) {
+  return isCancellable(status) || status === 'CANCELLING'
+}
+
 function metricRecordToDisplay(record) {
   if (!record) return 'N/A'
   if (record.state === 'MEASURED') {
@@ -48,7 +54,7 @@ function metricRecordToDisplay(record) {
   return 'N/A'
 }
 
-function mapEvaluationToMetrics(evaluation) {
+function mapEvaluationToMetrics(evaluation, snapshotSuccess) {
   const byName = indexMetricsByCanonicalName(evaluation?.metric_records || [])
   const syntaxValidity = metricRecordToDisplay(byName.syntax_validity)
   return {
@@ -65,7 +71,9 @@ function mapEvaluationToMetrics(evaluation) {
     assertion_score: metricRecordToDisplay(byName.assertion_quality),
     assertion_quality: metricRecordToDisplay(byName.assertion_quality),
     execution_duration: metricRecordToDisplay(byName.execution_duration),
-    generation_success_rate: metricRecordToDisplay(byName.generation_success_rate),
+    generation_success_rate: byName.generation_success_rate
+      ? metricRecordToDisplay(byName.generation_success_rate)
+      : snapshotSuccess ?? 'N/A',
   }
 }
 
@@ -96,6 +104,7 @@ export function ExecutionDetailModal({
   siblingExecutionCount = 1,
   onClose,
   onCancelClick,
+  cancelLabel = 'Cancel Run',
 }) {
   const [activeTab, setActiveTab] = useState('all') // 'all' | 'quality' | 'cases' | 'logs'
   const [testCaseFilter, setTestCaseFilter] = useState('all') // 'all' | 'PASSED' | 'FAILED' | 'TIMEOUT'
@@ -122,6 +131,10 @@ export function ExecutionDetailModal({
   const refreshInFlightRef = useRef(null)
   const expiredSessionRef = useRef(null)
   const hasExpiredRef = useRef(false)
+  const prevExecutionRef = useRef({
+    id: execution?.id ?? execution?.generation_run_id ?? null,
+    status: execution?.status ?? null,
+  })
 
   useEffect(() => {
     sessionRef.current = session
@@ -136,6 +149,21 @@ export function ExecutionDetailModal({
       hasExpiredRef.current = false
     }
   }, [session?.accessToken])
+
+  useEffect(() => {
+    const prev = prevExecutionRef.current
+    const currentId = execution?.id ?? execution?.generation_run_id ?? null
+    const currentStatus = execution?.status ?? null
+    if (
+      prev.id === currentId &&
+      isActiveExecutionStatus(prev.status) &&
+      currentStatus &&
+      !isActiveExecutionStatus(currentStatus)
+    ) {
+      setRetryCount((count) => count + 1)
+    }
+    prevExecutionRef.current = { id: currentId, status: currentStatus }
+  }, [execution?.id, execution?.generation_run_id, execution?.status])
 
   useEffect(() => {
     if (!shouldFetchEvaluation) {
@@ -217,40 +245,12 @@ export function ExecutionDetailModal({
   }, [execution?.id, execution?.generation_run_id, effectiveProjectId, hasAccessToken, retryCount])
 
   const cases = useMemo(() => execution?.cases || [], [execution?.cases])
+  const recordedCaseCount = cases.length || (execution?.total_cases === 0 ? 0 : 'N/A')
   const logs = execution?.logs || []
-  const cancellable = isCancellable(execution?.status)
+  const cancellable = Boolean(onCancelClick) && execution?.can_cancel !== false &&
+    (isCancellable(execution?.status) || (execution?.job_id && !execution.execution_id && execution.status === 'PAUSED'))
 
-  // SRS v1.2 Appendix D Runtime Pass Rate: Passed / (Passed + Failed + Error) * 100
-  // Excludes Skipped and Timeout; returns N/A when denominator is 0 or runner did not execute.
-  const caseCounts = useMemo(() => {
-    let passed = 0
-    let failed = 0
-    let error = 0
-    let timeout = 0
-    let skipped = 0
-
-    for (const c of cases) {
-      const s = (c.status || '').toUpperCase()
-      if (s === 'PASSED') passed++
-      else if (s === 'FAILED') failed++
-      else if (s === 'ERROR') error++
-      else if (s === 'TIMEOUT') timeout++
-      else skipped++
-    }
-
-    const total = cases.length
-    const execStatus = (execution?.status || '').toUpperCase()
-    const runnerDidNotExecute =
-      ['BLOCKED', 'QUEUED', 'PENDING'].includes(execStatus) ||
-      (execStatus === 'CANCELLED' && !execution?.started_at)
-    const denominator = passed + failed + error
-    const passRate =
-      !runnerDidNotExecute && denominator > 0
-        ? ((passed / denominator) * 100).toFixed(1)
-        : null
-
-    return { total, passed, failed, error, timeout, skipped, denominator, passRate }
-  }, [cases, execution?.status, execution?.started_at])
+  const caseCounts = useMemo(() => summarizeCases(execution), [execution])
 
   // Filter test cases based on status and search
   const filteredCases = useMemo(() => {
@@ -276,7 +276,8 @@ export function ExecutionDetailModal({
     if (evalState.status !== 'loaded' || !evalState.data) {
       return {
         ...execution,
-        metrics: {},
+        // Older blocked executions may only have static metrics from the run.
+        metrics: execution.status === 'BLOCKED' ? execution.metrics : {},
         coverage_details: null,
         mutation_details: null,
         assertion_details: null,
@@ -285,7 +286,7 @@ export function ExecutionDetailModal({
     const evaluation = evalState.data
     return {
       ...execution,
-      metrics: mapEvaluationToMetrics(evaluation),
+      metrics: mapEvaluationToMetrics(evaluation, execution.metrics?.generation_success_rate),
       coverage_details: evaluation.coverage_details ?? null,
       mutation_details: evaluation.mutation_details ?? null,
       assertion_details: evaluation.assertion_details ?? null,
@@ -302,7 +303,9 @@ export function ExecutionDetailModal({
         execution.metrics.coverage ?? execution.metrics.line_coverage,
         execution.metrics.mutation_score,
         execution.metrics.assertion_score ?? execution.metrics.assertion_quality,
-        execution.metrics.validity,
+        execution.metrics.structural_validity,
+        execution.metrics.syntax_validity ?? execution.metrics.validity,
+        execution.metrics.generation_success_rate,
       ]
     : []
   const hasSummaryMetrics = summaryMetricValues.some(
@@ -310,7 +313,7 @@ export function ExecutionDetailModal({
   )
 
   const showNotEvaluated =
-    evalState.status === 'not_evaluated' ||
+    (evalState.status === 'not_evaluated' && !(execution.status === 'BLOCKED' && hasSummaryMetrics)) ||
     (!shouldFetchEvaluation && execution.generation_run_id == null && !hasSummaryMetrics)
   const showAmbiguityWarning =
     evalState.status === 'loaded' &&
@@ -343,7 +346,7 @@ export function ExecutionDetailModal({
                   className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium text-red-200 border border-red-800 bg-red-950 hover:bg-red-900 hover:text-white transition cursor-pointer"
                 >
                   <Ban size={13} />
-                  <span>Cancel Run</span>
+                  <span>{cancelLabel}</span>
                 </button>
               )}
               <button
@@ -396,7 +399,7 @@ export function ExecutionDetailModal({
               }`}
             >
               <FileCode size={13} className="text-emerald-400" />
-              <span>Test Cases ({cases.length})</span>
+              <span>Test Cases ({recordedCaseCount})</span>
             </button>
             <button
               type="button"
@@ -578,7 +581,7 @@ export function ExecutionDetailModal({
             )}
 
             {/* Key Metrics Breakdown */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 p-4 rounded-lg border border-carbon-700 bg-carbon-900 tabular-nums">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 rounded-lg border border-carbon-700 bg-carbon-900 tabular-nums">
               <ExecutionMetricBadge
                 label="Line Coverage"
                 value={effectiveExecution.metrics?.coverage}
@@ -596,7 +599,12 @@ export function ExecutionDetailModal({
               />
               <ExecutionMetricBadge
                 label="Assertion Quality"
-                value={effectiveExecution.metrics?.assertion_score}
+                value={effectiveExecution.metrics?.assertion_quality ?? effectiveExecution.metrics?.assertion_score}
+                isRate={true}
+              />
+              <ExecutionMetricBadge
+                label="Structural Validity"
+                value={effectiveExecution.metrics?.structural_validity}
                 isRate={true}
               />
               <ExecutionMetricBadge
@@ -604,12 +612,19 @@ export function ExecutionDetailModal({
                 value={effectiveExecution.metrics?.syntax_validity ?? effectiveExecution.metrics?.validity}
                 isRate={true}
               />
+              <ExecutionMetricBadge
+                label="Generation Success"
+                value={effectiveExecution.metrics?.generation_success_rate}
+                isRate={true}
+              />
               <div className="flex flex-col gap-1">
                 <span className="text-xs text-zinc-400">Total Cases</span>
+                {(execution.passed_cases == null || execution.failed_cases == null) &&
+                  <span className="text-xs text-zinc-400">N/A · Case counts not reported for {execution.status}</span>}
                 <div className="flex flex-wrap items-center gap-1 text-xs font-mono text-zinc-100 pt-0.5 tabular-nums">
-                  <span className="text-emerald-400 font-semibold">{execution.passed_cases || 0} passed</span>
+                  <span className="text-emerald-400 font-semibold">{execution.passed_cases ?? 'N/A'} passed</span>
                   <span className="text-zinc-500">/</span>
-                  <span className="text-red-400">{execution.failed_cases || 0} failed</span>
+                  <span className="text-red-400">{execution.failed_cases ?? 'N/A'} failed</span>
                   {(execution.error_cases > 0 || caseCounts.error > 0) && (
                     <>
                       <span className="text-zinc-500">/</span>
@@ -622,10 +637,18 @@ export function ExecutionDetailModal({
                       <span className="text-amber-400">{execution.timeout_cases} timeout</span>
                     </>
                   )}
-                  <span className="text-zinc-400">({execution.total_cases} total)</span>
+                  <span className="text-zinc-400">({execution.total_cases ?? 'N/A'} total)</span>
                 </div>
               </div>
             </div>
+
+            {execution.run_status && <p className="text-xs text-zinc-300">Generation run · {execution.run_status}
+              {execution.execution_id && <> · Execution · {execution.status}</>}</p>}
+            {execution.artifact_sha256 && <p className="break-all font-mono text-xs text-zinc-300">Artifact SHA-256 · {execution.artifact_sha256}</p>}
+            {execution.oracle && <section aria-label="Oracle provenance" className="space-y-2">
+              <h4 className="text-sm text-zinc-200">Oracle provenance</h4>
+              <OracleSummary execution={execution} />
+            </section>}
 
             {/* Metadata Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-slate-300">
@@ -639,7 +662,7 @@ export function ExecutionDetailModal({
               </div>
               <div className="rounded border border-slate-800 bg-slate-950/40 p-3 space-y-1">
                 <p className="text-slate-400">Started At:</p>
-                <p className="text-white">{execution.started_at ? formatDate(execution.started_at) : 'In Queue'}</p>
+                <p className="text-white">{execution.started_at ? formatDate(execution.started_at) : `N/A · ${execution.status} · Start time not recorded`}</p>
               </div>
               <div className="rounded border border-slate-800 bg-slate-950/40 p-3 space-y-1">
                 <p className="text-slate-400">Completed / Closed At:</p>
@@ -648,7 +671,7 @@ export function ExecutionDetailModal({
                     ? formatDate(execution.completed_at)
                     : execution.cancelled_at
                       ? `Cancelled at ${formatDate(execution.cancelled_at)}`
-                      : 'Active / Pending'}
+                      : `N/A · ${execution.status} · End time not recorded`}
                 </p>
               </div>
             </div>
@@ -674,10 +697,9 @@ export function ExecutionDetailModal({
               <div className="space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 tabular-nums">
                   <h4 className="text-xs font-semibold text-zinc-300 uppercase tracking-wider">
-                    Executed Test Cases ({cases.length})
+                    Executed Test Cases ({recordedCaseCount})
                   </h4>
-                  {cases.length > 0 && (
-                    <div className="flex items-center gap-2 text-xs tabular-nums">
+                  <div data-testid="case-pass-rate" className="flex items-center gap-2 text-xs tabular-nums">
                       <span className="text-zinc-400">Pass Rate:</span>
                       {caseCounts.passRate !== null ? (
                         <>
@@ -690,11 +712,10 @@ export function ExecutionDetailModal({
                         </>
                       ) : (
                         <span className="rounded border border-carbon-600 bg-carbon-800 px-1.5 py-0.5 font-mono text-zinc-400">
-                          N/A
+                          {caseCounts.state} · {caseCounts.reason}
                         </span>
                       )}
-                    </div>
-                  )}
+                  </div>
                 </div>
 
                 {/* Pass/Fail Progress Bar */}
@@ -848,11 +869,11 @@ export function ExecutionDetailModal({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-carbon-700/80 font-mono text-[11px] tabular-nums">
-                        {filteredCases.map((c) => {
+                        {filteredCases.map((c, index) => {
                           const rowStatus = (c.status || 'SKIPPED').toUpperCase()
                           return (
                             <tr
-                              key={c.id}
+                              key={c.id ?? `${c.name}-${index}`}
                               className="hover:bg-carbon-800/70 transition group"
                             >
                               <td className="px-3.5 py-2 text-zinc-100 font-medium">
@@ -899,7 +920,7 @@ export function ExecutionDetailModal({
                                 <button
                                   type="button"
                                   onClick={() => setSelectedTestCase(c)}
-                                  data-testid={`inspect-case-btn-${c.id}`}
+                                  data-testid={`inspect-case-btn-${c.id ?? index}`}
                                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-carbon-600 bg-carbon-800 text-[11px] text-zinc-200 hover:text-white hover:bg-carbon-700 transition cursor-pointer"
                                   title="Inspect test case details, input/output, and traceback"
                                 >

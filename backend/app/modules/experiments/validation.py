@@ -8,6 +8,7 @@ from app.core.exceptions import AppError, ErrorCode
 from app.core.srs_contracts import MAX_PLANNED_RUNS, MAX_TARGET_FUNCTIONS
 from app.infrastructure.llm import ProviderId, validate_model_id
 from app.modules.datasets.models import DatasetVersion
+from app.modules.datasets.service import with_source_origin
 from app.modules.experiments.frozen import FrozenTargetKey, target_key_from_row
 from app.modules.experiments.schemas import ExperimentConfigInput, ModelTargetInput
 from app.modules.prompts.models import StrategyCode
@@ -219,7 +220,7 @@ def resolve_selected_rows(
             )
         row = {
             **data,
-            **result,
+            **with_source_origin(result, dataset),
             "function_name": name,
             "python_source": data.get("python_source"),
             "dataset_id": str(dataset.dataset_id),
@@ -227,7 +228,7 @@ def resolve_selected_rows(
         }
         if source_sha256 is None:
             try:
-                if not result.get("source_sha256"):
+                if not row["has_embedded_source"] or not result.get("source_sha256"):
                     raise ValueError("Missing source digest")
                 key = target_key_from_row(row)
                 if key.target_source_sha256 not in inspected:
@@ -245,9 +246,12 @@ def resolve_selected_rows(
             targets.setdefault(key, []).append(number)
             row["target_source_sha256"] = key.target_source_sha256
         else:
+            if result.get("source_sha256") != source_sha256:
+                raise AppError(ErrorCode.INPUT_INVALID, "Dataset source digest mismatch",
+                               {"selected_rows": f"Source mismatch at row {number}"})
             row["target_source_sha256"] = source_sha256
         rows.append(row)
-    if source_sha256 is None and names - {key.function_name for key in targets}:
+    if names - {row["function_name"] for row in rows}:
         raise AppError(
             ErrorCode.INPUT_INVALID,
             "Selected functions have no CSV cases",

@@ -1,7 +1,8 @@
-"""Shared pytest fixtures for opaque-box API & Compose E2E tests."""
+"""Shared pytest fixtures for API & Compose E2E tests."""
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import uuid
@@ -78,3 +79,66 @@ def project(client: E2EClient) -> dict:
         name=f"E2E Project {uuid.uuid4().hex[:8]}",
         description="Isolated opaque-box E2E test project",
     )
+
+
+@pytest.fixture()
+def runner_fault(client: E2EClient, project: dict, run_compose):
+    """Simulate terminal runner faults in the disposable Compose DB, never a measurement."""
+    project_id = project["id"]
+
+    def seed(run_id: str, status: str) -> str:
+        code, reason = {
+            "FAILED": ("RUNNER_ERROR", "Runner exited without structured results"),
+            "TIMEOUT": ("RUNNER_TIMEOUT", "Suite exceeded 60 seconds"),
+        }[status]
+        blocked = client.trigger_execution_and_wait(project_id, generation_run_id=run_id)
+        assert blocked["status"] == "BLOCKED"
+        assert blocked["error"]["code"] == "SANDBOX_DISABLED"
+        error = {**blocked["error"], "stage": "runner", "code": code, "message": reason}
+        # Scope the fault to this test's own, unexecuted row. The public API accepts
+        # only execution_id and must compute the metric and reason itself.
+        run_compose(
+            "exec",
+            "-T",
+            "backend",
+            "python",
+            "-c",
+            """
+import json
+import sys
+from uuid import UUID
+
+from sqlalchemy import text
+from app.infrastructure.database.session import SessionLocal
+from app.modules.execution.models import Execution
+
+project, run, execution, status, error = sys.argv[1:]
+table = Execution.__table__
+with SessionLocal.begin() as db:
+    if db.scalar(text("SELECT current_database()")) != "test_quality_lab_e2e":
+        raise RuntimeError("Runner fault requires the disposable E2E database")
+    result = db.execute(
+        table.update().where(
+            table.c.project_id == UUID(project),
+            table.c.generation_run_id == UUID(run),
+            table.c.id == UUID(execution),
+            table.c.status == "BLOCKED",
+            table.c.measurement_evidence.is_(None),
+        ).values(status=status, error_info=json.loads(error))
+    )
+    if result.rowcount != 1:
+        raise RuntimeError("Expected one blocked E2E execution")
+""",
+            project_id,
+            run_id,
+            blocked["id"],
+            status,
+            json.dumps(error),
+        )
+        execution = client.get_execution(project_id, blocked["id"])
+        assert execution["status"] == status
+        assert execution["error"]["code"] == code
+        assert execution["error"]["message"] == reason
+        return execution["id"]
+
+    return seed

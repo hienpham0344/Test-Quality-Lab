@@ -187,8 +187,9 @@ def check_metric_eligibility(
             reason=failure_reason or "Run failed before metric evaluation could complete",
         )
 
-    if metric_name in DYNAMIC_RUNTIME_METRICS and not (
-        execution_enabled or has_verified_runtime_trace
+    # Enabling execution cannot turn an unverified mutation report into a measurement.
+    if metric_name in DYNAMIC_RUNTIME_METRICS and not has_verified_runtime_trace and (
+        not execution_enabled or metric_name == MetricName.MUTATION_SCORE
     ):
         return MetricOutcome(
             metric_name=metric_name,
@@ -503,7 +504,7 @@ def score_execution_duration(
             reason=trace.error_message or "Execution runner failed",
             details=details,
         )
-    if trace.duration_ms is None:
+    if runner_state != "COMPLETED" or trace.duration_ms is None:
         return MetricOutcome(
             metric_name=MetricName.EXECUTION_DURATION,
             state=MetricState.NOT_APPLICABLE,
@@ -512,7 +513,7 @@ def score_execution_duration(
         )
     if isinstance(trace.duration_ms, bool) or not isinstance(trace.duration_ms, int) or trace.duration_ms < 0:
         raise ValueError(f"Invalid runner duration_ms: {trace.duration_ms!r}")
-    seconds = round(trace.duration_ms / 1000.0, 2)
+    seconds = trace.duration_ms / 1000.0
     return MetricOutcome(
         metric_name=MetricName.EXECUTION_DURATION,
         state=MetricState.MEASURED,

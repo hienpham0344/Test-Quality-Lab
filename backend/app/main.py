@@ -14,7 +14,7 @@ app.add_middleware(
     allow_origins=[origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()],
     allow_credentials=False,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Content-Type", "Authorization"],
+    allow_headers=["Content-Type", "Authorization", "X-Filename"],
     # Content-Disposition lets the browser read the CSV export filename (FR-RPT-005).
     expose_headers=["X-Total-Count", "Content-Disposition"],
 )

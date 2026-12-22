@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from app.core.python_syntax import parse_artifact
 from app.modules.evaluation.eligibility import (
     MetricOutcome,
     MetricState,
@@ -53,6 +54,17 @@ def extract_python_code(raw_output: str | None) -> ExtractedPythonCode:
     stripped = raw_output.strip()
     if not stripped:
         return ExtractedPythonCode(code="", extracted_from_fence=False)
+
+    # Legacy records may contain only the raw JSON wrapper, which is itself valid Python.
+    if stripped.startswith("{") and '"test_module"' in stripped:
+        try:
+            wrapper = json.loads(stripped)
+        except (ValueError, RecursionError):
+            wrapper = None
+        if isinstance(wrapper, dict) and "test_module" in wrapper:
+            module = wrapper["test_module"]
+            raw_output = module if isinstance(module, str) else ""
+            stripped = raw_output.strip()
 
     # If the text does not start with a markdown fence and already parses as valid Python AST,
     # preserve it as raw Python so embedded backticks inside string literals are untouched.
@@ -125,25 +137,43 @@ def is_non_empty_test_body(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return any(not _is_placeholder_stmt(stmt) for stmt in stmts)
 
 
-def _references_target_function(tree: ast.Module, target_function: str) -> bool:
-    """Check whether any Call or callable reference outside imports invokes target_function."""
-    for node in tree.body:
-        if isinstance(node, (ast.Import, ast.ImportFrom)):
+def _body_nodes(fn: ast.FunctionDef | ast.AsyncFunctionDef):
+    pending: list[ast.AST] = list(fn.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             continue
-        for sub in ast.walk(node):
-            if isinstance(sub, (ast.Import, ast.ImportFrom)):
-                continue
-            if isinstance(sub, ast.Call):
-                if isinstance(sub.func, ast.Name) and sub.func.id == target_function:
-                    return True
-                if isinstance(sub.func, ast.Attribute) and sub.func.attr == target_function:
-                    return True
-                for arg in sub.args:
-                    if isinstance(arg, ast.Name) and arg.id == target_function:
-                        return True
-                    if isinstance(arg, ast.Attribute) and arg.attr == target_function:
-                        return True
+        yield node
+        pending.extend(ast.iter_child_nodes(node))
+
+
+def _has_assertion(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    for node in _body_nodes(fn):
+        if isinstance(node, ast.Assert):
+            return True
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr in {"raises", "warns"}
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "pytest"):
+            return True
     return False
+
+
+def _references_target_function(tree: ast.Module, target_function: str) -> bool:
+    """Only calls in test bodies count. Defaults and decorators execute on import."""
+    tests = {node for fn in iter_test_functions(tree) for node in _body_nodes(fn)}
+    linked = False
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        def target(expr: ast.expr) -> bool:
+            return (isinstance(expr, ast.Name) and expr.id == target_function) or (
+                isinstance(expr, ast.Attribute) and expr.attr == target_function
+            )
+        if target(node.func) and node not in tests:
+            return False
+        if node in tests and (target(node.func) or any(target(arg) for arg in node.args)):
+            linked = True
+    return linked
 
 
 def validate_generated_test_code(
@@ -168,9 +198,9 @@ def validate_generated_test_code(
         )
 
     try:
-        tree = ast.parse(extracted.code)
-    except SyntaxError as exc:
-        err_detail = f"Line {exc.lineno}: {exc.msg}"
+        tree = parse_artifact(extracted.code)
+    except (SyntaxError, ValueError, RecursionError, OverflowError) as exc:
+        err_detail = f"Line {exc.lineno}: {exc.msg}" if isinstance(exc, SyntaxError) else "Invalid module"
         return ValidityAnalysis(
             is_valid=False,
             syntax_valid=False,
@@ -188,7 +218,7 @@ def validate_generated_test_code(
     valid_tests: list[str] = []
     empty_tests: list[str] = []
     for fn in test_nodes:
-        if is_non_empty_test_body(fn):
+        if is_non_empty_test_body(fn) and _has_assertion(fn):
             valid_tests.append(fn.name)
         else:
             empty_tests.append(fn.name)
@@ -219,7 +249,7 @@ def validate_generated_test_code(
             test_functions=valid_tests,
             empty_test_functions=empty_tests,
             syntax_error=None,
-            reason=f"Placeholder pass/... test bodies are structurally invalid: {names}",
+            reason=f"Placeholder pass/... or test bodies without assertions are structurally invalid: {names}",
         )
 
     cleaned_target = target_function.strip() if target_function else None
@@ -265,8 +295,31 @@ _JSON_TYPE_CHECKS: dict[str, Any] = {
 }
 
 
+def _unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON fields")
+    return result
+
+
 def _minimal_schema_check(instance: Any, schema: Mapping[str, Any], path: str = "$") -> str | None:
     """Dependency-free subset of JSON Schema (type, required, properties, items, enum)."""
+    supported = {"type", "required", "properties", "items", "enum", "const", "additionalProperties",
+                 "minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties",
+                 "minimum", "maximum", "title", "description", "examples", "default", "$schema"}
+    if schema.keys() - supported:
+        return "Schema requires the jsonschema validator"
+    if "const" in schema and instance != schema["const"]:
+        return f"{path} must match const"
+    for kind, suffix in ((str, "Length"), (list, "Items"), (dict, "Properties")):
+        if isinstance(instance, kind) and not (
+            schema.get("min" + suffix, 0) <= len(instance) <= schema.get("max" + suffix, len(instance))
+        ):
+            return f"{path} violates size limits"
+    if type(instance) in (float, int) and not (
+        schema.get("minimum", instance) <= instance <= schema.get("maximum", instance)
+    ):
+        return f"{path} violates numeric limits"
     expected = schema.get("type")
     if isinstance(expected, str):
         check = _JSON_TYPE_CHECKS.get(expected)
@@ -282,13 +335,17 @@ def _minimal_schema_check(instance: Any, schema: Mapping[str, Any], path: str = 
         for key in schema.get("required") or []:
             if key not in instance:
                 return f"{path}.{key} is required"
-        props = schema.get("properties")
-        if isinstance(props, Mapping):
-            for key, sub in props.items():
-                if key in instance and isinstance(sub, Mapping):
-                    err = _minimal_schema_check(instance[key], sub, f"{path}.{key}")
-                    if err:
-                        return err
+        props = schema.get("properties", {})
+        for key, value in instance.items():
+            sub = props.get(key, schema.get("additionalProperties", True))
+            if sub is False:
+                return f"{path}.{key} is forbidden"
+            if isinstance(sub, Mapping):
+                err = _minimal_schema_check(value, sub, f"{path}.{key}")
+                if err:
+                    return err
+    if isinstance(instance, list) and instance and schema.get("items") is False:
+        return f"{path} must be empty"
     if isinstance(instance, list) and isinstance(schema.get("items"), Mapping):
         for idx, item in enumerate(instance):
             err = _minimal_schema_check(item, schema["items"], f"{path}[{idx}]")
@@ -303,7 +360,10 @@ def _validate_against_output_schema(instance: Any, schema: Mapping[str, Any]) ->
     except ImportError:
         return _minimal_schema_check(instance, schema)
     try:
-        validator = validator_for(dict(schema))(dict(schema))
+        from referencing import Registry
+        cls = validator_for(dict(schema))
+        cls.check_schema(dict(schema))
+        validator = cls(dict(schema), registry=Registry())
         error = next(iter(validator.iter_errors(instance)), None)
     except Exception as exc:  # noqa: BLE001 — a broken schema never validates a response
         return f"invalid output_schema ({type(exc).__name__})"
@@ -320,7 +380,7 @@ def is_response_structurally_valid(
 
     Returns (schema_valid, extracted_artifact_code, reason).
     """
-    if validation is not None:
+    if validation is not None and output_schema is None:
         if "schema_valid" in validation:
             ok = bool(validation["schema_valid"])
             extracted = extract_python_code(raw_output)
@@ -346,22 +406,26 @@ def is_response_structurally_valid(
     if not stripped:
         return False, None, "Received empty response payload"
 
-    if output_schema is not None and stripped.startswith("{"):
+    if output_schema is not None:
         try:
-            parsed_json = json.loads(stripped)
-        except ValueError as exc:
+            parsed_json = json.loads(stripped, object_pairs_hook=_unique_fields)
+            json.dumps(parsed_json, allow_nan=False, ensure_ascii=False).encode()
+        except (ValueError, RecursionError) as exc:
             return False, None, f"Response is not valid JSON matching output_schema ({exc})"
         if not isinstance(parsed_json, dict):
             return False, None, "JSON response must be an object matching output_schema"
         schema_error = _validate_against_output_schema(parsed_json, output_schema)
         if schema_error is not None:
             return False, None, f"Response failed output_schema validation: {schema_error}"
-        for candidate_key in ("test_code", "pytest_code", "code", "module"):
+        for candidate_key in ("test_module", "test_code", "pytest_code", "code", "module"):
             val = parsed_json.get(candidate_key)
             if isinstance(val, str) and val.strip():
-                return True, extract_python_code(val).code, None
-        first_str = next((v for v in parsed_json.values() if isinstance(v, str) and v.strip()), None)
-        return True, (extract_python_code(first_str).code if first_str else None), None
+                code = extract_python_code(val).code
+                if code.strip():
+                    return True, code, None
+        if "test_module" in parsed_json:
+            return False, None, "Response contains no Python test module"
+        return True, None, None
 
     extracted = extract_python_code(raw_output)
     code = extracted.code.strip()

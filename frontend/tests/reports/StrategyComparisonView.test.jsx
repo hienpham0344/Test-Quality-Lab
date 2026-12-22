@@ -152,18 +152,30 @@ describe('StrategyComparisonView (FR-EVL-006, FR-RPT-004, FE-03, BR-11)', () => 
     const visibleRows = getAll('[data-testid="strategy-group"]')[0].querySelectorAll('tbody tr')
     expect([...visibleRows].map((tr) => tr.dataset.testid)).toEqual(['strategy-row-L1'])
     expect(get('[data-testid="chart-value-line_coverage-L2"]')).toBeNull()
-    expect(get('[data-testid="chart-value-line_coverage-L1"]')).not.toBeNull()
-
+    expect(get('[data-testid="chart-value-line_coverage-L1"]')).toBeNull()
+    expect(get('[data-testid="strategy-comparison-charts"]')).toBeNull()
+    expect(get('[data-testid="comparability-status"]').textContent).toBe('COMPARABLE')
+    expect(get('[data-testid="strategy-chart-withheld"]').textContent).toContain('at least two strategies')
+    expect(get('[data-testid="strategy-baseline-select"]').disabled).toBe(true)
+    expect(get('[data-testid="export-comparison-csv-btn"]').disabled).toBe(true)
     await act(async () => get('[data-testid="export-comparison-csv-btn"]').click())
-    expect(onExportCsv).toHaveBeenLastCalledWith({
-      model: 'model-a',
-      baselineStrategy: 'L2',
-      strategies: ['L1', 'L3', 'L4', 'L5'],
-    })
+    expect(onExportCsv).toHaveBeenCalledOnce()
 
     // Toggle off L1 as well so 0 visible strategy rows remain in model-a -> disables export
     await act(async () => get('[data-testid="strategy-toggle-L1"]').click())
     expect(get('[data-testid="strategy-filter-empty"]')).not.toBeNull()
+    expect(get('[data-testid="export-comparison-csv-btn"]').disabled).toBe(true)
+  })
+
+  it('limits charts to functions and metrics with two valid strategies', async () => {
+    await render({ summary })
+    await act(async () => changeSelect(get('[data-testid="strategy-function-filter"]'), 'add'))
+    expect(getAll('[data-testid="strategy-group"]')).toHaveLength(2)
+    await act(async () => changeSelect(get('[data-testid="strategy-metric-filter"]'), 'mutation_score'))
+    expect(get('[data-testid="chart-value-line_coverage-L1"]')).toBeNull()
+    expect(get('[data-testid="chart-value-mutation_score-L1"]')).not.toBeNull()
+    await act(async () => changeSelect(get('[data-testid="strategy-function-filter"]'), 'sub'))
+    expect(get('[data-testid="strategy-comparison-charts"]')).toBeNull()
     expect(get('[data-testid="export-comparison-csv-btn"]').disabled).toBe(true)
   })
 
@@ -215,6 +227,7 @@ describe('StrategyComparisonView (FR-EVL-006, FR-RPT-004, FE-03, BR-11)', () => 
     expect(matrix.textContent).toContain('1.25 s')
     expect(get('[data-testid="chart-value-execution_duration-L1"]').textContent).toContain('1.25 s')
     expect(get('[data-testid="chart-value-syntax_validity-L1"]').textContent).toContain('0.0%')
-    expect(get('[data-testid="chart-value-assertion_quality-L1"]').textContent).toContain('N/A')
+    expect(get('[data-testid="chart-value-assertion_quality-L1"]')).toBeNull()
+    expect(matrix.querySelectorAll('[data-kind="na"]')).toHaveLength(2)
   })
 })

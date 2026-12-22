@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertCircle, ShieldAlert } from 'lucide-react'
+import { AlertCircle, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { Link, useOutletContext, useParams } from 'react-router-dom'
 import { ListSkeleton } from '../../components/common/ListSkeleton'
 import { ProjectPageHeader } from '../../components/projects/ProjectPageHeader'
@@ -33,7 +33,31 @@ export function evaluationErrorMessage(error) {
   return 'The evaluation service is not available right now. Try again later.'
 }
 
-function SandboxNotice() {
+const DYNAMIC_METRICS = new Set([
+  'pytest_collection',
+  'runtime_pass_rate',
+  'line_coverage',
+  'branch_coverage',
+  'mutation_score',
+  'execution_duration',
+])
+
+function SandboxNotice({ hasLiveRuntimeEvidence = false }) {
+  if (hasLiveRuntimeEvidence) {
+    return (
+      <div role="note" className="flex items-start gap-3 rounded-lg border border-emerald-800/70 bg-emerald-950/25 p-4 text-xs text-emerald-100">
+        <ShieldCheck size={17} aria-hidden="true" className="mt-0.5 shrink-0 text-emerald-300" />
+        <div className="space-y-1">
+          <p className="font-medium text-emerald-200">Verified sandbox runtime measurements available.</p>
+          <p className="leading-relaxed text-emerald-100/80">
+            Runs executed through the isolated Docker sandbox report verified pytest collection, runtime pass rate,
+            statement and branch coverage, AST mutation score, and execution duration alongside static validity and
+            human-reviewed assertion quality. Runs without a completed sandbox execution continue to show N/A.
+          </p>
+        </div>
+      </div>
+    )
+  }
   return (
     <div role="note" className="flex items-start gap-3 rounded-lg border border-amber-800 bg-amber-950/30 p-4 text-xs text-amber-100">
       <ShieldAlert size={17} aria-hidden="true" className="mt-0.5 shrink-0 text-amber-300" />
@@ -143,7 +167,7 @@ function SnapshotGenerationSuccess({ snapshotIds, projectId, requestAuthed }) {
   )
 }
 
-function RunsTable({ runs, evaluationQueries, selectedId, onSelect, onEvaluate, evaluatingId }) {
+function RunsTable({ runs, evaluationQueries, selectedId, onSelect, onEvaluate, evaluatingIds }) {
   return (
     <div data-tour="evaluations-table" className="overflow-x-auto rounded-lg border border-carbon-700 bg-carbon-850">
       <table className="w-full min-w-[92rem] text-left text-xs">
@@ -192,10 +216,10 @@ function RunsTable({ runs, evaluationQueries, selectedId, onSelect, onEvaluate, 
                       {selectedId === run.id ? 'Hide details' : 'View details'}
                     </button>
                   ) : query?.isSuccess && (
-                    <button type="button" onClick={() => onEvaluate(run)} disabled={evaluatingId !== null}
+                    <button type="button" onClick={() => onEvaluate(run)} disabled={evaluatingIds.has(run.id)}
                       aria-label={`Evaluate run ${run.function_name} ${run.strategy} repeat ${run.repeat}`}
                       className={buttonClass + ' cursor-pointer bg-zinc-100 text-zinc-950 hover:bg-white'}>
-                      {evaluatingId === run.id ? 'Evaluating…' : 'Evaluate'}
+                      {evaluatingIds.has(run.id) ? 'Evaluating…' : 'Evaluate'}
                     </button>
                   )}
                 </td>
@@ -212,16 +236,24 @@ function EvaluationsDashboard({ projectId, session, onExpire, onRefresh }) {
   const queryClient = useQueryClient()
   const [page, setPage] = useState(0)
   const [selectedId, setSelectedId] = useState(null)
-  const [evaluatingId, setEvaluatingId] = useState(null)
+  const [evaluatingIds, setEvaluatingIds] = useState(() => new Set())
+  const [pendingReevals, setPendingReevals] = useState({})
   const [feedback, setFeedback] = useState(null)
   const [expired, setExpired] = useState(false)
-  const evaluating = useRef(false)
+  const evaluating = useRef(new Map())
+  const pageController = useRef(null)
   const sessionRef = useRef(session)
   const onRefreshRef = useRef(onRefresh)
   const onExpireRef = useRef(onExpire)
   const refreshInFlightRef = useRef(null)
   const expiredSessionRef = useRef(null)
   const hasExpiredRef = useRef(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    pageController.current = controller
+    return () => controller.abort()
+  }, [])
 
   useEffect(() => {
     sessionRef.current = session
@@ -248,7 +280,7 @@ function EvaluationsDashboard({ projectId, session, onExpire, onRefresh }) {
     }
     const refreshHandler = onRefreshRef.current
     const refreshSession = refreshHandler && (async (staleSession) => {
-      if (!staleSession?.accessToken || hasExpiredRef.current || expiredSessionRef.current) return null
+      if (signal?.aborted || !staleSession?.accessToken || hasExpiredRef.current || expiredSessionRef.current) return null
       if (sessionRef.current && sessionRef.current !== staleSession && sessionRef.current.accessToken) {
         attemptedSession = sessionRef.current
         return sessionRef.current
@@ -322,21 +354,81 @@ function EvaluationsDashboard({ projectId, session, onExpire, onRefresh }) {
   const snapshotIds = [...new Set(runs.map((run) => run.snapshot_id).filter(Boolean))]
   const selectedIndex = pageRuns.findIndex((run) => run.id === selectedId)
   const selectedEvaluation = selectedIndex >= 0 ? evaluationQueries[selectedIndex]?.data : null
+  const selectedScopeKey = selectedEvaluation?.execution_id ?? 'run'
+  const selectedPendingScopes = pendingReevals[selectedId]
+  const pendingReeval = selectedPendingScopes?.[selectedScopeKey] ?? Object.values(selectedPendingScopes ?? {})[0]
+
+  // Table evaluations and the whole review PUT → POST cycle share one owner per run.
+  function acquireEvaluation(runId, signal) {
+    const owners = evaluating.current
+    if (signal.aborted || owners.has(runId)) return null
+    function release() {
+      if (owners.get(runId) !== release) return
+      signal.removeEventListener('abort', release)
+      owners.delete(runId)
+      setEvaluatingIds(new Set(owners.keys()))
+    }
+    owners.set(runId, release)
+    signal.addEventListener('abort', release, { once: true })
+    setEvaluatingIds(new Set(owners.keys()))
+    return release
+  }
+
+  async function evaluateAndCache(runId, executionId, signal) {
+    const scopeKey = executionId ?? 'run'
+    const payload = executionId ? { execution_id: executionId } : undefined
+    const data = await requestAuthed((token) => evaluateRun(token, projectId, runId, payload, signal), signal)
+    if (signal.aborted) return
+    const queryKey = evaluationKey(projectId, runId)
+    // An older background GET must not replace the freshly evaluated metrics.
+    await queryClient.cancelQueries({ queryKey, exact: true })
+    if (signal.aborted) return
+    queryClient.setQueryData(queryKey, data)
+    setPendingReevals((current) => {
+      const scopes = current[runId]
+      if (!scopes?.[scopeKey]) return current
+      const nextScopes = { ...scopes }
+      delete nextScopes[scopeKey]
+      const next = { ...current }
+      if (Object.keys(nextScopes).length) next[runId] = nextScopes
+      else delete next[runId]
+      return next
+    })
+  }
+
+  async function reevaluateReview(runId, executionId, signal) {
+    const scopeKey = executionId ?? 'run'
+    try {
+      await evaluateAndCache(runId, executionId, signal)
+    } catch {
+      if (signal.aborted) return
+      setPendingReevals((current) => ({
+        ...current,
+        [runId]: {
+          ...current[runId],
+          [scopeKey]: { executionId, message: 'Review saved, but re-evaluation failed. The score may be out of date.' },
+        },
+      }))
+    }
+  }
 
   async function evaluate(run) {
-    if (evaluating.current) return
-    evaluating.current = true
-    setEvaluatingId(run.id)
+    const { signal } = pageController.current
+    const release = acquireEvaluation(run.id, signal)
+    if (!release) return
+    const runIndex = pageRuns.findIndex((item) => item.id === run.id)
+    const executionId = (runIndex >= 0 ? evaluationQueries[runIndex]?.data?.execution_id : null)
+      ?? run.latest_execution_id
+      ?? null
     setFeedback(null)
     try {
-      const data = await requestAuthed((token) => evaluateRun(token, projectId, run.id))
-      queryClient.setQueryData(evaluationKey(projectId, run.id), data)
+      await evaluateAndCache(run.id, executionId, signal)
+      if (signal.aborted) return
       setFeedback({ message: `Run ${run.function_name} (${run.strategy}, repeat ${run.repeat}) evaluated.` })
     } catch (error) {
-      setFeedback({ error: true, message: evaluationErrorMessage(error) })
+      if (!signal.aborted) setFeedback({ error: true, message: evaluationErrorMessage(error) })
     } finally {
-      evaluating.current = false
-      setEvaluatingId(null)
+      release()
     }
   }
 
@@ -349,7 +441,13 @@ function EvaluationsDashboard({ projectId, session, onExpire, onRefresh }) {
     <section className="mx-auto max-w-7xl space-y-5 px-4 py-6 sm:px-8 lg:py-8">
       <ProjectPageHeader projectId={projectId} title="Evaluations"
         description="Per-run quality metrics across all 10 SRS v1.2 Appendix D indicators with state, reason and tool provenance." />
-      <SandboxNotice />
+      <SandboxNotice
+        hasLiveRuntimeEvidence={pageEvaluations.some((ev) =>
+          (ev?.metric_records || []).some(
+            (m) => DYNAMIC_METRICS.has(m.metric_name) && m.state === 'MEASURED',
+          ),
+        )}
+      />
       <MetricStateLegend />
 
       {runsQuery.isPending && <ListSkeleton label="Loading evaluations…" columns={6} className="rounded-lg border border-carbon-700 bg-carbon-850" />}
@@ -375,7 +473,7 @@ function EvaluationsDashboard({ projectId, session, onExpire, onRefresh }) {
             className={`text-sm ${feedback?.error ? 'text-red-300' : 'text-emerald-300'}`}>{feedback?.message ?? ''}</p>
           <RunsTable runs={pageRuns} evaluationQueries={evaluationQueries} selectedId={selectedId}
             onSelect={(id) => setSelectedId((current) => (current === id ? null : id))}
-            onEvaluate={evaluate} evaluatingId={evaluatingId} />
+            onEvaluate={evaluate} evaluatingIds={evaluatingIds} />
           {pageCount > 1 && (
             <nav aria-label="Evaluation pages" className="flex items-center justify-between gap-3 text-xs text-zinc-300 tabular-nums">
               <button type="button" onClick={() => changePage(currentPage - 1)} disabled={currentPage === 0}
@@ -386,8 +484,18 @@ function EvaluationsDashboard({ projectId, session, onExpire, onRefresh }) {
             </nav>
           )}
           {selectedEvaluation && (
-            <EvaluationDetail run={pageRuns[selectedIndex]} evaluation={selectedEvaluation}
-              projectId={projectId} requestAuthed={requestAuthed} />
+            <EvaluationDetail key={selectedId} run={pageRuns[selectedIndex]} evaluation={selectedEvaluation}
+              projectId={projectId} requestAuthed={requestAuthed}
+              evaluationLock={{
+                busy: evaluatingIds.has(selectedId),
+                // Bind to the page signal so closing Details mid-POST keeps the lock until POST settles.
+                acquire: () => acquireEvaluation(selectedId, pageController.current.signal),
+              }}
+              onReviewSaved={() => reevaluateReview(selectedId, selectedEvaluation.execution_id ?? null, pageController.current.signal)}
+              pendingReeval={pendingReeval && {
+                message: pendingReeval.message,
+                onRetry: () => reevaluateReview(selectedId, pendingReeval.executionId, pageController.current.signal),
+              }} />
           )}
           <SnapshotGenerationSuccess snapshotIds={snapshotIds} projectId={projectId} requestAuthed={requestAuthed} />
         </>

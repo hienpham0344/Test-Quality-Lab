@@ -46,6 +46,22 @@ def api():
     engine.dispose()
 
 
+def test_python_upload_preflight_allows_filename(api):
+    client, project_id, _, _ = api
+    response = client.options(
+        f"/api/v1/projects/{project_id}/sources",
+        headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type, x-filename",
+        },
+    )
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+    allowed = response.headers["access-control-allow-headers"].lower().split(",")
+    assert "x-filename" in {name.strip() for name in allowed}
+
+
 def test_paste_upload_and_read_immutable_versions(api):
     client, project_id, _, _ = api
     base = f"/api/v1/projects/{project_id}/sources"

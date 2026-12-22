@@ -5,7 +5,8 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import AppError, ErrorCode
@@ -33,6 +34,13 @@ class EvaluationRepository:
 
     def get_snapshot_run(self, snapshot_run_id: uuid.UUID) -> ExperimentSnapshotRun | None:
         return self.db.get(ExperimentSnapshotRun, snapshot_run_id)
+
+    def lock_run(self, project_id: uuid.UUID, run_id: uuid.UUID) -> None:
+        where = (GenerationRun.project_id == project_id, GenerationRun.id == run_id)
+        if self.db.get_bind().dialect.name == "sqlite":
+            self.db.execute(update(GenerationRun).where(*where).values(status=GenerationRun.status))
+        else:
+            self.db.scalar(select(GenerationRun.id).where(*where).with_for_update())
 
     def get_generation_run(self, run_id: uuid.UUID) -> GenerationRun | None:
         return self.db.get(GenerationRun, run_id)
@@ -149,9 +157,16 @@ class EvaluationRepository:
                 provenance=provenance,
                 evaluated_at=evaluated_at,
             )
-            self.db.add(record)
             persisted.append(record)
-        self.db.flush()
+        try:
+            with self.db.begin_nested():
+                self.db.add_all(persisted)
+                self.db.flush()
+        except IntegrityError:
+            existing = self.list_batch_by_evaluation_key(project_id, evaluation_key)
+            if not existing:
+                raise
+            return existing
         return persisted
 
     def get_latest_metrics_for_run(

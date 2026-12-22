@@ -1,9 +1,45 @@
 import io
+import json
 import logging
 
+import pytest
 from uvicorn.logging import AccessFormatter
 
-from app.core.logging import RedactingLogFilter, install_log_redaction, redact_secrets
+from app.core.logging import REDACTED, RedactingLogFilter, install_log_redaction, redact_secrets
+
+
+def test_python_key_arguments_survive_plain_and_json_redaction():
+    code = "def rank(xs, items): return sorted(xs, key=len), min(items, key=str.lower)"
+    assert redact_secrets(code) == code
+    wrapped = json.dumps({"test_module": code})
+    assert redact_secrets(wrapped) == wrapped
+    assert redact_secrets("/v1?key=synthetic") == "/v1?key=[REDACTED]"
+
+
+@pytest.mark.parametrize("field", [
+    "api_key", "secret-key", "private_key", "accessKey", "client_secret", "access_token",
+    "refresh_token", "auth-token", "id_token", "password", "passwd", "authorization",
+    "credential", "credentials", "secret", "bearer",
+])
+def test_duplicate_and_embedded_json_values_are_all_scrubbed(field):
+    raw = f'{{"{field}":{{"nested":["first"]}},"{field}":"second","{field}":"[REDACTED]"}}'
+    nested = json.dumps({"outer": [raw]})
+    for result in (redact_secrets(raw), json.loads(redact_secrets(nested))["outer"][0]):
+        assert json.loads(result, object_pairs_hook=list) == [(field, REDACTED)] * 3
+    assert redact_secrets(f"{field}=synthetic") == f"{field}={REDACTED}"
+
+
+def test_duplicate_parent_cannot_hide_sensitive_json_fields():
+    raw = r'{"row":{"access\u005ftoken":"first"},"row":{"safe":true}}'
+    clean = redact_secrets(raw)
+    assert "first" not in clean and REDACTED in clean
+    assert json.loads(clean)["row"] == {"safe": True}
+
+
+def test_nested_json_in_prefixed_log_string_masks_whole_secret_objects():
+    raw = json.dumps({"message": 'payload={"credentials":{"value":"first"},"id_token":["second"]}'})
+    message = json.loads(redact_secrets(raw))["message"]
+    assert json.loads(message.removeprefix("payload=")) == {"credentials": REDACTED, "id_token": REDACTED}
 
 
 def test_redact_secrets_scrubs_headers_provider_prefixes_and_extra_values() -> None:

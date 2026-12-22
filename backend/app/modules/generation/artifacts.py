@@ -15,9 +15,11 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from app.core.python_syntax import parse_artifact
 from app.modules.evaluation.validity import (
     extract_python_code,
     is_non_empty_test_body,
+    is_response_structurally_valid,
     validate_generated_test_code,
 )
 from app.modules.prompts.protocol import DEFAULT_SCHEMA_VERSION
@@ -104,7 +106,9 @@ def _fail(stages: dict[str, StageState], stage: str, reason: str, **kwargs: Any)
     return ArtifactCheck(stages=stages, failed_stage=stage, reason=reason, **kwargs)
 
 
-def check_generated_output(raw_response: str, target_function: str | None) -> ArtifactCheck:
+def check_generated_output(
+    raw_response: str, target_function: str | None, output_schema: dict[str, Any] | None = None
+) -> ArtifactCheck:
     """Runs every static stage on one raw model response. Never raises for bad model output."""
     stages = {name: StageState.SKIPPED for name in STAGES}
     stages["generated"] = StageState.PASSED
@@ -112,7 +116,12 @@ def check_generated_output(raw_response: str, target_function: str | None) -> Ar
 
     try:
         payload = raw_response.strip()
-        if payload.startswith("{"):
+        if output_schema is not None:
+            valid, module, reason = is_response_structurally_valid(payload, output_schema=output_schema)
+            if not valid or not module:
+                return _fail(stages, "parsed", reason or "Missing test module", parsed_code=None)
+            payload = module
+        elif payload.startswith("{"):
             try:
                 wrapper = json.loads(payload)
             except json.JSONDecodeError:
@@ -153,7 +162,7 @@ def check_generated_output(raw_response: str, target_function: str | None) -> Ar
     stages["parsed"] = StageState.PASSED
 
     try:
-        tree = ast.parse(parsed_code)
+        tree = parse_artifact(parsed_code)
     except (RecursionError, ValueError, OverflowError):
         return _fail(
             stages,

@@ -1,4 +1,4 @@
-# Test Quality Lab — User Guide
+# LLM Test Quality Lab — User Guide
 
 This guide walks through every page of the Carbon Dark workbench (`SRS v1.2`). It explains the 4-group project navigation, Python and CSV input workflows (including independent `CSV_ONLY` mode), prompt protocol requirements (`TBD-04`), how to interpret oracle provenance (`reference-observed` vs `DATASET_UNVERIFIED`) and all 10 `Phụ lục D` metrics (`0.0` vs `N/A` vs `FAILED` vs `TIMEOUT`), and how to troubleshoot common CSV errors.
 
@@ -47,7 +47,8 @@ Workspace-wide **Audit Log** (`/audit`) is accessible from the main navigation t
 
 ### Signing In (`/login`, `/signup`, `/verify-email`, `/forgot-password`, `/reset-password`)
 - Register with a valid email and a password of **12–1024 characters**, then open the verification link (valid for **24 hours**; use Mailpit at `http://localhost:8025` locally).
-- Access sessions last **1 hour** and refresh automatically for **1 day**; **Forgot password** sends a **30-minute** single-use reset link and revokes older sessions upon reset.
+- Access tokens expire after **1 hour**. The browser keeps the rotating refresh token in memory only for security. Its **1 day** TTL allows automatic refresh while the tab stays open. A full browser reload or closing the tab clears it and requires signing in again.
+- **Forgot password** sends a **30-minute** single-use reset link and revokes older sessions upon reset.
 
 ### Overview (`/workspace`) & Projects (`/projects`, `/projects/:id`)
 - Create a project (`Alt + N`, name **1–120 Unicode characters**), search/sort/switch between card and table views, edit project metadata (with unsaved-change protection), and inspect append-only **History** revisions and **Experiments** summaries.
@@ -81,4 +82,4 @@ Workspace-wide **Audit Log** (`/audit`) is accessible from the main navigation t
 ### Executions (`/projects/:id/executions`), Evaluations (`/projects/:id/evaluations`) & Results (`/projects/:id/results`)
 - **Executions**: Shows `BLOCKED` (`SANDBOX_DISABLED`) while untrusted execution is locked, along with frozen snapshot hashes, safe `1 MiB` log streams, and oracle provenance (`DATASET_UNVERIFIED` / `UNAVAILABLE`). Test case modals show `"Not recorded"` rather than guessing unexecuted outputs or coverage lines (while preserving explicit JSON `null`).
 - **Evaluations**: Evaluates and displays all **10 `Phụ lục D` metrics** (`Structural Validity`, `Syntax Validity`, `Pytest Collection`, `Runtime Pass Rate`, `Statement Coverage`, `Branch Coverage`, `Mutation Score`, `Assertion Quality`, `Execution Duration`, and snapshot `Generation Success Rate`) with tool/formula provenance and human **Assertion Rubric** review controls (`EFFECTIVE`, `WEAK`, `TRIVIAL`, `INCORRECT`, `N/A`). Note that `Assertion Quality` remains `N/A` until assertions exist and are reviewed.
-- **Results**: Filter-scoped KPI cards match your active history filters (including `search`). **Strategy comparison** pools only runs with identical target code, model, dataset selection, parameters, `schema_version`, `prompt_version`, and tool versions (`COMPARABLE` vs `INCOMPARABLE` vs `INSUFFICIENT_EVIDENCE`) and never declares a winner. **Export** downloads server-built formula-safe CSVs (`runs.csv`, `strategy-comparison.csv`). **Delete** (`UC-13`) refuses active runs and atomically removes the run, linked executions, metrics, assertion reviews, and queued on-disk artifacts.
+- **Results**: Filter-scoped KPI cards match your active history filters (including `search`). **Strategy comparison** pools only runs with identical target code, model, dataset selection, parameters, `schema_version`, `prompt_version`, and tool versions (`COMPARABLE` vs `INCOMPARABLE` vs `INSUFFICIENT_EVIDENCE`) and never declares a winner. **Export** downloads formula-safe CSVs (`runs.csv` with 137 columns and `strategy-comparison.csv`). History export is disabled while the search settles or when you see `0 matching runs`. Clear filters to export matching data. **Delete** (`UC-13`) refuses active runs and atomically removes the run, linked executions, metrics, assertion reviews, and queued on-disk artifacts.

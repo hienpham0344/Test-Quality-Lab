@@ -18,6 +18,8 @@ from app.infrastructure.llm import (
 
 
 def test_validate_model_id_accepts_provider_slugs_and_blocks_injection() -> None:
+    assert validate_model_id("2b-model") == "2b-model"
+    assert validate_model_id("openai/gpt-oss-120b") == "openai/gpt-oss-120b"
     assert validate_model_id("llama-3.3-70b-versatile") == "llama-3.3-70b-versatile"
     assert validate_model_id("meta-llama/llama-3.3-70b-instruct:free") == (
         "meta-llama/llama-3.3-70b-instruct:free"
@@ -27,6 +29,14 @@ def test_validate_model_id_accepts_provider_slugs_and_blocks_injection() -> None
         with pytest.raises(AppError) as exc_info:
             validate_model_id(bad)
         assert exc_info.value.code == ErrorCode.INPUT_INVALID
+
+
+@pytest.mark.parametrize("model", ["2", "123", "2.0"])
+def test_validate_model_id_requires_a_letter(model: str) -> None:
+    with pytest.raises(AppError) as exc_info:
+        validate_model_id(model)
+    assert exc_info.value.code == ErrorCode.INPUT_INVALID
+    assert "at least one letter" in exc_info.value.fields["model"]
 
 
 def test_groq_adapter_formats_openai_payload_and_parses_usage() -> None:
@@ -194,3 +204,149 @@ def test_retry_after_accepts_delta_and_http_date():
     assert parse_retry_after(format_datetime(now - timedelta(days=1), usegmt=True)) == 0
     for invalid in (None, "not a date", "-5", "NaN", "inf"):
         assert parse_retry_after(invalid) is None
+
+
+def test_groq_adapter_list_models_filters_inactive_and_requires_key() -> None:
+    captured: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["url"] = str(request.url)
+        captured["auth"] = request.headers.get("Authorization")
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"id": "llama-3.3-70b-versatile", "active": True, "context_window": 131072},
+                    {"id": "deprecated-model", "active": False, "context_window": 8192},
+                    {"id": "bad model with spaces", "active": True},
+                    {"id": 2, "active": True},
+                    {"id": "2", "active": True},
+                    {"id": "gemma2-9b-it", "active": True, "name": "Gemma 2 9B"},
+                    {"id": "gemma2-9b-it", "active": True, "name": "Duplicate"},
+                ]
+            },
+        )
+
+    adapter = GroqAdapter(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(AppError) as missing:
+        adapter.list_models(None)
+    assert missing.value.code == ErrorCode.CREDENTIAL_MISSING
+
+    models = adapter.list_models(SecretStr("gsk_list_secret_12345678"))
+    assert captured["url"] == "https://api.groq.com/openai/v1/models"
+    assert captured["auth"] == "Bearer gsk_list_secret_12345678"
+    assert [m.id for m in models] == ["gemma2-9b-it", "llama-3.3-70b-versatile"]
+    assert models[0].label == "Gemma 2 9B"
+    assert models[1].context_length == 131072
+
+
+def test_openrouter_adapter_list_models_supports_public_and_optional_key() -> None:
+    seen_auth: list[str | None] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_auth.append(request.headers.get("Authorization"))
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": "openai/gpt-4o-mini",
+                        "name": "GPT-4o mini",
+                        "context_length": 128000,
+                    },
+                    {
+                        "id": "anthropic/claude-3.5-sonnet",
+                        "name": "Claude 3.5 Sonnet",
+                        "context_length": 200000,
+                    },
+                ]
+            },
+        )
+
+    adapter = OpenRouterAdapter(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    public_models = adapter.list_models(None)
+    authed_models = adapter.list_models(SecretStr("sk-or-v1-secret-12345678"))
+
+    assert seen_auth == [None, "Bearer sk-or-v1-secret-12345678"]
+    assert [m.id for m in public_models] == [
+        "anthropic/claude-3.5-sonnet",
+        "openai/gpt-4o-mini",
+    ]
+    assert public_models[1].label == "GPT-4o mini"
+    assert authed_models[0].context_length == 200000
+
+
+def test_gemini_adapter_list_models_uses_header_strips_prefix_and_paginates() -> None:
+    seen_requests: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_requests.append((str(request.url), request.headers.get("x-goog-api-key")))
+        if "pageToken=page2" in str(request.url):
+            return httpx.Response(
+                200,
+                json={
+                    "models": [
+                        {
+                            "name": "models/gemini-2.5-pro",
+                            "displayName": "Gemini 2.5 Pro",
+                            "inputTokenLimit": 1048576,
+                            "supportedGenerationMethods": ["generateContent"],
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "models": [
+                    {
+                        "name": "models/gemini-2.5-flash",
+                        "displayName": "Gemini 2.5 Flash",
+                        "inputTokenLimit": 1048576,
+                        "supportedGenerationMethods": ["generateContent", "countTokens"],
+                    },
+                    {
+                        "name": "models/text-embedding-004",
+                        "displayName": "Embedding",
+                        "supportedGenerationMethods": ["embedContent"],
+                    },
+                    {
+                        "name": "models/tunedModels/bad:name",
+                        "supportedGenerationMethods": ["generateContent"],
+                    },
+                ],
+                "nextPageToken": "page2",
+            },
+        )
+
+    adapter = GeminiAdapter(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    models = adapter.list_models(SecretStr("AIza-test-key-12345678"))
+
+    assert len(seen_requests) == 2
+    assert all("AIza-test-key-12345678" not in url for url, _ in seen_requests)
+    assert all(key == "AIza-test-key-12345678" for _, key in seen_requests)
+    assert [m.id for m in models] == ["gemini-2.5-flash", "gemini-2.5-pro"]
+    assert models[0].label == "Gemini 2.5 Flash"
+    assert models[0].context_length == 1048576
+
+
+def test_list_models_scrubs_secret_and_tags_timeout_and_http_status() -> None:
+    secret = "gsk_super_secret_reflect_999999"
+
+    def error_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, text=f"Invalid key {secret}")
+
+    err_adapter = GroqAdapter(client=httpx.Client(transport=httpx.MockTransport(error_handler)))
+    with pytest.raises(AppError) as http_err:
+        err_adapter.list_models(SecretStr(secret))
+    assert secret not in http_err.value.message
+    assert http_err.value.fields.get("upstream_status") == "401"
+
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout(f"Timed out with {secret}", request=request)
+
+    to_adapter = GroqAdapter(client=httpx.Client(transport=httpx.MockTransport(timeout_handler)))
+    with pytest.raises(AppError) as timeout_err:
+        to_adapter.list_models(SecretStr(secret))
+    assert secret not in timeout_err.value.message
+    assert timeout_err.value.fields.get("reason") == "timeout"

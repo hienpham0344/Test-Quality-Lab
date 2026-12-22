@@ -8,11 +8,15 @@ import httpx
 from pydantic import SecretStr
 
 from app.infrastructure.llm.base import (
+    DEFAULT_MODEL_LIST_TIMEOUT_SECONDS,
     LLMRequest,
     LLMResponse,
     ProviderId,
+    ProviderModelOption,
+    execute_json_get,
     execute_json_post,
     parse_openai_chat_response,
+    parse_openai_models_response,
     require_non_empty_secret,
     validate_model_id,
 )
@@ -69,3 +73,27 @@ class OpenRouterAdapter:
             client=self._client,
         )
         return parse_openai_chat_response(ProviderId.OPENROUTER, model, data, latency_ms)
+
+    def list_models(
+        self,
+        api_key: SecretStr | None = None,
+        *,
+        timeout_seconds: float = DEFAULT_MODEL_LIST_TIMEOUT_SECONDS,
+    ) -> list[ProviderModelOption]:
+        raw_secret = require_non_empty_secret(api_key) if api_key is not None else None
+        headers = {
+            "Accept": "application/json",
+            "HTTP-Referer": self._app_url,
+            "X-Title": self._app_title,
+        }
+        if raw_secret:
+            headers["Authorization"] = f"Bearer {raw_secret}"
+        data = execute_json_get(
+            provider=ProviderId.OPENROUTER,
+            url=f"{self._base_url}/models",
+            headers=headers,
+            timeout_seconds=timeout_seconds,
+            raw_secret=raw_secret,
+            client=self._client,
+        )
+        return parse_openai_models_response(ProviderId.OPENROUTER, data)

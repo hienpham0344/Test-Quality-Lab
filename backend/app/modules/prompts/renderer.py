@@ -8,20 +8,11 @@ from dataclasses import dataclass
 from string import Formatter
 
 from app.core.exceptions import AppError, ErrorCode
-from app.core.logging import REDACTED, redact_secrets
-
-_SECRET_ASSIGNMENT = re.compile(
-    r"""(?i)(\b(?:api[_-]?key|secret|password|access_token|refresh_token|token)\b["']?\s*[:=]\s*)"""
-    r"""(?:(["'])(?:\\.|(?!\2)[^\\\r\n])+\2|[^\s,;]+)"""
-)
+from app.core.logging import redact_secrets
 
 
 def scrub_text(text: str, extra_secrets: Sequence[str] = ()) -> str:
-    def replace(match: re.Match[str]) -> str:
-        quote = match.group(2) or ""
-        return f"{match.group(1)}{quote}{REDACTED}{quote}"
-
-    return _SECRET_ASSIGNMENT.sub(replace, redact_secrets(text, extra_secrets))
+    return redact_secrets(text, extra_secrets)
 
 
 def reject_prompt_secrets(**fields: str | None) -> None:

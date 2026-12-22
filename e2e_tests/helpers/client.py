@@ -17,7 +17,7 @@ import httpx
 
 DEFAULT_PASSWORD = "E2ETestPassword!123"
 DEFAULT_SYSTEM_TEMPLATE = (
-    "You are a concise Python pytest generator. Output only valid Python pytest code."
+    "Return a JSON object with one test_module string containing the Python pytest code."
 )
 DEFAULT_USER_TEMPLATE = (
     "Target: {function_name}\n"

@@ -28,8 +28,8 @@ class ProviderCooldown:
                 pass
 
     @staticmethod
-    def key(owner_id: uuid.UUID, provider: str, model: str) -> str:
-        digest = hashlib.sha256(f"{owner_id}:{provider}:{model}".encode()).hexdigest()
+    def key(credential_id: uuid.UUID, provider: str, model: str) -> str:
+        digest = hashlib.sha256(f"{credential_id}:{provider}:{model}".encode()).hexdigest()
         return f"tql:generation:cooldown:{digest}"
 
     def remaining(self, key: str) -> float:
@@ -46,22 +46,27 @@ class ProviderCooldown:
                 pass
         return 0.0
 
-    def pause(self, key: str, retry_after: float | None) -> None:
+    def pause(self, key: str, retry_after: float | None) -> int:
+        """Return a retry floor covering both local and shared cooldowns."""
         seconds = 60 if retry_after is None else math.ceil(min(86400, max(1, retry_after)))
         now = time.monotonic()
         with _lock:
             for old in [k for k, end in _expiries.items() if end <= now]:
                 del _expiries[old]
             _expiries[key] = max(_expiries.get(key, 0), now + seconds)
+            seconds = math.ceil(_expiries[key] - now)
         if self.redis is not None:
             try:
                 # Extend an existing pause, never shorten a concurrently observed one.
-                self.redis.eval(
-                    "if redis.call('ttl',KEYS[1]) < tonumber(ARGV[1]) then "
-                    "redis.call('set',KEYS[1],'1','EX',ARGV[1]) end",
+                ttl_ms = self.redis.eval(
+                    "if redis.call('pttl',KEYS[1]) < tonumber(ARGV[1])*1000 then "
+                    "redis.call('set',KEYS[1],'1','EX',ARGV[1]) end "
+                    "return redis.call('pttl',KEYS[1])",
                     1,
                     key,
                     str(seconds),
                 )
+                seconds = max(seconds, math.ceil(cast(int, ttl_ms) / 1000))
             except (RedisError, OSError, ValueError):
                 pass
+        return seconds

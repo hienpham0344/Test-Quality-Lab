@@ -88,9 +88,9 @@ def s3_env(tmp_path, monkeypatch):
     )
     mock_step = MockSuccess(
         content=(
-            "def test_add_and_clamp():\n"
+            json.dumps({"test_module": "def test_add_and_clamp():\n"
             "    assert add(2, 3) == 5\n"
-            "    assert clamp(15, 0, 10) == 10\n"
+            "    assert clamp(15, 0, 10) == 10\n"})
         )
     )
     registry = MockLLMAdapter.build_registry(
@@ -599,7 +599,8 @@ def test_interleaved_project_edits_and_multiple_snapshots_preserve_all_historica
                     "function_name": "add",
                     "input_data": "[1, 2]",
                     "expected_output": "3",
-                }
+                },
+                {"row_number": 3, "function_name": "clamp", "input_data": "[5, 0, 10]"},
             ]
         },
     ).json()
@@ -705,6 +706,11 @@ def test_interleaved_project_edits_and_multiple_snapshots_preserve_all_historica
     source_v2 = src_v2_res.json()
     assert source_v2["revision"] == 2
     assert source_v2["sha256"] != snap_1["source_sha256"]
+    relinked = client.post(
+        f"/api/v1/projects/{project_id}/datasets/{dataset_id}/reference",
+        json={"source_id": source_id, "revision": 2},
+    )
+    assert relinked.status_code == 200
 
     assert (
         client.patch(
@@ -715,8 +721,8 @@ def test_interleaved_project_edits_and_multiple_snapshots_preserve_all_historica
                     "source_revision": 2,
                     "function_names": ["add", "clamp"],
                     "dataset_id": dataset_id,
-                    "dataset_revision": ds_selected["revision"],
-                    "selected_rows": [2],
+                    "dataset_revision": relinked.json()["revision"],
+                    "selected_rows": [2, 3],
                     "models": [{"provider": "groq", "model": "llama-3.3-70b-versatile"}],
                     "strategies": ["L1", "L2", "L3"],
                     "repeats": 1,

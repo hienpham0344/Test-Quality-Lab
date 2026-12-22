@@ -42,7 +42,7 @@ export function VerifyEmailPage() {
         {status === 'unavailable' && <button className="rounded bg-indigo-600 px-4 py-2" onClick={() => { if (tokenRef.current)
         void submitToken(tokenRef.current); }}>Try again</button>}
         <div className="flex flex-wrap gap-x-4 gap-y-2">
-          {status === 'invalid' && <Link className="text-indigo-300 underline" to="/resend-verification">Resend verification</Link>}
+          {(status === 'invalid' || status === 'unavailable') && <Link className="text-indigo-300 underline" to="/resend-verification">Resend verification</Link>}
           <Link className="text-indigo-300 underline" to="/login">Back to sign in</Link>
         </div>
       </section>

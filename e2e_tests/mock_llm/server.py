@@ -31,7 +31,7 @@ def _extract_target_function(prompt_text: str) -> str:
 def _build_test_code(prompt_text: str) -> str:
     if "[MOCK:SYNTAX_ERROR]" in prompt_text:
         return "def test_broken(:\n    pass\n"
-    if "[MOCK:NO_CALL]" in prompt_text:
+    if "[MOCK:NO_CALL]" in prompt_text or "[MOCK:MISSING_TARGET]" in prompt_text:
         return "def test_noop():\n    assert 1 == 1\n"
 
     fn = _extract_target_function(prompt_text)
@@ -150,7 +150,10 @@ class MockLLMHandler(BaseHTTPRequestHandler):
             return
 
         model = str(payload.get("model") or "llama-3.3-70b-versatile")
-        content = _build_test_code(prompt_text)
+        if "[MOCK:MALFORMED_JSON]" in prompt_text or "[MOCK:INVALID_JSON]" in prompt_text:
+            content = '{"test_module":'
+        else:
+            content = json.dumps({"test_module": _build_test_code(prompt_text)})
         prompt_tokens = max(1, len(prompt_text.split()))
         completion_tokens = max(1, len(content.split()))
         self._send_json(

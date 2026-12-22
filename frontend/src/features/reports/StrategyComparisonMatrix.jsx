@@ -33,7 +33,7 @@ function SummaryCell({ cell, groupStatus, metric }) {
         className={`inline-flex rounded border px-1.5 py-0.5 font-mono text-[11px] tabular-nums ${VALUE_CLASS[shown.kind]}`}>
         {shown.text}
       </span>
-      <div className="font-mono text-[10px] text-zinc-400 tabular-nums">n = {cell?.valid_samples ?? 0}</div>
+      <div className="font-mono text-[10px] text-zinc-400 tabular-nums">n = {cell?.valid_samples ?? 'N/A'}</div>
       {range && <div className="font-mono text-[10px] text-zinc-500 tabular-nums">range {range}</div>}
       {pooled && <div className="font-mono text-[10px] text-zinc-500 tabular-nums">pooled {pooled}</div>}
       {excluded.length > 0 && (
