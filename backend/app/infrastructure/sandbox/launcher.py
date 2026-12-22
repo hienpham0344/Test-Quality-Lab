@@ -14,7 +14,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import IO, Any, Protocol
+from typing import IO, Any, Protocol, TypedDict
 from urllib.parse import urlsplit
 
 import httpx
@@ -91,7 +91,7 @@ class LaunchResult:
 
 
 LaunchOutcome = LaunchResult
-_RESULT = TypeAdapter(LaunchResult)
+_RESULT: TypeAdapter[LaunchResult] = TypeAdapter(LaunchResult)
 RUN_PATH = "/v1/executions/run"
 MAX_CODE_BYTES = 1024 * 1024
 
@@ -179,6 +179,19 @@ class _BoundedCapture:
         return data.decode("utf-8", errors="replace")
 
 
+class _RunnerTicket(TypedDict):
+    ticket_version: int
+    execution_id: str
+    nonce: str
+    hmac_secret: str
+    workspace_dir: str
+    tmp_dir: str
+    source_sha256: str
+    artifact_sha256: str
+    max_mutants: int
+    per_mutant_timeout_seconds: float
+
+
 class DockerSandboxLauncher:
     """Runs one ephemeral container with the approved policy; always kills and removes it."""
 
@@ -231,7 +244,7 @@ class DockerSandboxLauncher:
             workspace_host_path=request.workspace_host_path,
             command=request.command,
         )
-        ticket = None
+        ticket: _RunnerTicket | None = None
         if request.command is None:
             if not is_pinned_image(self.image):
                 raise SandboxDisabledError("The runner requires a digest-pinned image")
@@ -346,10 +359,13 @@ class RemoteHttpSandboxLauncher:
                         raise EvidenceError("Oversized launcher response")
                     data.extend(chunk)
                 # Bind the reply to this request even on a private HTTP bridge.
-                expected = request_signature(self._secret, "RESPONSE", path, timestamp, nonce, data)
+                response_body = bytes(data)
+                expected = request_signature(
+                    self._secret, "RESPONSE", path, timestamp, nonce, response_body,
+                )
                 if not hmac.compare_digest(response.headers.get("X-TQL-Signature", ""), expected):
                     raise EvidenceError("Unauthenticated launcher response")
-                return bytes(data)
+                return response_body
 
     def terminate(self, container_name: str) -> str | None:
         if not is_container_name(container_name):

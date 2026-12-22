@@ -95,8 +95,10 @@ class ExecutionRepository:
         batches: dict[tuple[uuid.UUID, uuid.UUID | None], dict[str, MetricRecord]] = {}
         snapshots: dict[uuid.UUID, uuid.UUID] = {}
         for record, snapshot_id in self.db.execute(query):
-            batch = batches.setdefault((record.run_id, record.execution_id), {})
-            batch.setdefault(record.metric_name, record)
+            if record.run_id is None:
+                continue
+            run_batch = batches.setdefault((record.run_id, record.execution_id), {})
+            run_batch.setdefault(record.metric_name, record)
             snapshots[record.run_id] = snapshot_id
 
         result: dict[uuid.UUID, dict[str, MetricRecord]] = {}
